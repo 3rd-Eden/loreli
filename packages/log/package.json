@@ -1,0 +1,17 @@
+{
+  "name": "@loreli/log",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Structured, session-aware logging for Loreli packages.",
+  "main": "src/index.js",
+  "dependencies": {
+    "winston": "^3.17.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "MIT"
+}

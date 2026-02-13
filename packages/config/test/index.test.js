@@ -1,0 +1,385 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Config, defaults, validate, loadEnv } from '../src/index.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = join(__dirname, 'fixtures', 'loreli.yml');
+const ENV_FIXTURE = join(__dirname, 'fixtures', '.env.test');
+
+describe('loreli/config', function loreliConfig() {
+  describe('defaults', function defaultsModule() {
+    it('exports a plain object with all known keys', function hasKeys() {
+      assert.equal(typeof defaults, 'object');
+      assert.equal(defaults.theme, 'transformers');
+      assert.deepEqual(defaults.reviewers, []);
+      assert.equal(defaults.model, 'balanced');
+      assert.equal(defaults.merge.method, 'squash');
+      assert.equal(defaults.merge.gate, 'auto');
+      assert.equal(defaults.merge.base, 'main');
+      assert.equal(defaults.timeouts.stall, 600000);
+      assert.equal(defaults.timeouts.shutdown, 60000);
+      assert.equal(defaults.timeouts.poll, 2000);
+      assert.equal(defaults.log.level, 'info');
+      assert.equal(defaults.log.maxSize, 10 * 1024 * 1024);
+      assert.equal(defaults.log.maxFiles, 3);
+      assert.equal(defaults.labels.track, true);
+      assert.deepEqual(defaults.labels.extra, []);
+      assert.equal(defaults.tmux.session, 'loreli');
+      assert.equal(defaults.tmux.capture, 500);
+    });
+  });
+
+  describe('#validate', function validateFn() {
+    it('returns empty object for null input', function nullInput() {
+      assert.deepEqual(validate(null), {});
+    });
+
+    it('returns empty object for non-object input', function nonObject() {
+      assert.deepEqual(validate('string'), {});
+    });
+
+    it('strips unknown keys', function stripsUnknown() {
+      const result = validate({ theme: 'pokemon', unknown: 'value' });
+      assert.equal(result.theme, 'pokemon');
+      assert.equal(result.unknown, undefined);
+    });
+
+    it('validates string fields', function validatesStrings() {
+      const result = validate({ theme: 123, model: 'fast' });
+      assert.equal(result.theme, undefined);
+      assert.equal(result.model, 'fast');
+    });
+
+    it('validates reviewers as string array', function validatesReviewers() {
+      const result = validate({ reviewers: ['alice', 42, 'bob'] });
+      assert.deepEqual(result.reviewers, ['alice', 'bob']);
+    });
+
+    it('validates nested merge object', function validatesMerge() {
+      const result = validate({ merge: { method: 'rebase', gate: 'human', base: 'develop' } });
+      assert.equal(result.merge.method, 'rebase');
+      assert.equal(result.merge.gate, 'human');
+      assert.equal(result.merge.base, 'develop');
+    });
+
+    it('validates nested timeout numbers', function validatesTimeouts() {
+      const result = validate({ timeouts: { stall: 'not-a-number', shutdown: 5000 } });
+      assert.equal(result.timeouts.stall, undefined);
+      assert.equal(result.timeouts.shutdown, 5000);
+    });
+
+    it('validates nested log object', function validatesLog() {
+      const result = validate({ log: { level: 'debug', maxSize: 1024, maxFiles: 5 } });
+      assert.equal(result.log.level, 'debug');
+      assert.equal(result.log.maxSize, 1024);
+      assert.equal(result.log.maxFiles, 5);
+    });
+
+    it('validates nested tmux object', function validatesTmux() {
+      const result = validate({ tmux: { session: 'custom', capture: 1000 } });
+      assert.equal(result.tmux.session, 'custom');
+      assert.equal(result.tmux.capture, 1000);
+    });
+
+    it('validates nested labels object', function validatesLabels() {
+      const result = validate({ labels: { track: false, extra: ['team:platform'] } });
+      assert.equal(result.labels.track, false);
+      assert.deepEqual(result.labels.extra, ['team:platform']);
+    });
+
+    it('filters non-string values from labels.extra', function filtersLabelExtra() {
+      const result = validate({ labels: { extra: ['valid', 42, null, 'also-valid'] } });
+      assert.deepEqual(result.labels.extra, ['valid', 'also-valid']);
+    });
+
+    it('ignores labels.track when not a boolean', function ignoresNonBoolTrack() {
+      const result = validate({ labels: { track: 'yes' } });
+      assert.equal(result.labels.track, undefined);
+    });
+  });
+
+  describe('Config', function configClass() {
+    it('constructs with empty layers', function constructsEmpty() {
+      const config = new Config();
+      assert.deepEqual(config.file, {});
+      assert.deepEqual(config.overrides, {});
+      assert.equal(config.found, false);
+    });
+
+    describe('#get', function getFn() {
+      it('returns defaults when no layers set', function returnsDefaults() {
+        const config = new Config();
+        assert.equal(config.get('theme'), 'transformers');
+        assert.equal(config.get('merge.method'), 'squash');
+        assert.equal(config.get('timeouts.stall'), 600000);
+      });
+
+      it('resolves file layer over defaults', function fileOverDefaults() {
+        const config = new Config();
+        config.file = { theme: 'pokemon' };
+        assert.equal(config.get('theme'), 'pokemon');
+        // Unset keys still fall through to defaults
+        assert.equal(config.get('model'), 'balanced');
+      });
+
+      it('resolves overrides over file layer', function overridesOverFile() {
+        const config = new Config();
+        config.file = { theme: 'pokemon' };
+        config.overrides = { theme: 'marvel' };
+        assert.equal(config.get('theme'), 'marvel');
+      });
+
+      it('resolves nested keys with dot notation', function nestedDot() {
+        const config = new Config();
+        config.file = { merge: { method: 'rebase' } };
+        assert.equal(config.get('merge.method'), 'rebase');
+        assert.equal(config.get('merge.gate'), 'auto');
+      });
+
+      it('returns undefined for completely unknown paths', function unknownPath() {
+        const config = new Config();
+        assert.equal(config.get('nonexistent.deep.path'), undefined);
+      });
+    });
+
+    describe('#get (env layer)', function getEnv() {
+      let savedLogLevel;
+      let savedToken;
+
+      beforeEach(function saveEnv() {
+        savedLogLevel = process.env.LORELI_LOG_LEVEL;
+        savedToken = process.env.GITHUB_TOKEN;
+      });
+
+      afterEach(function restoreEnv() {
+        if (savedLogLevel !== undefined) process.env.LORELI_LOG_LEVEL = savedLogLevel;
+        else delete process.env.LORELI_LOG_LEVEL;
+        if (savedToken !== undefined) process.env.GITHUB_TOKEN = savedToken;
+        else delete process.env.GITHUB_TOKEN;
+      });
+
+      it('resolves LORELI_LOG_LEVEL from env over defaults', function envOverDefaults() {
+        process.env.LORELI_LOG_LEVEL = 'debug';
+        const config = new Config();
+        assert.equal(config.get('log.level'), 'debug');
+      });
+
+      it('file layer takes precedence over env', function fileOverEnv() {
+        process.env.LORELI_LOG_LEVEL = 'debug';
+        const config = new Config();
+        config.file = { log: { level: 'warn' } };
+        assert.equal(config.get('log.level'), 'warn');
+      });
+
+      it('overrides take precedence over env', function overridesOverEnv() {
+        process.env.LORELI_LOG_LEVEL = 'debug';
+        const config = new Config();
+        config.overrides = { log: { level: 'error' } };
+        assert.equal(config.get('log.level'), 'error');
+      });
+
+      it('resolves GITHUB_TOKEN from env via github.token path', function githubTokenEnv() {
+        process.env.GITHUB_TOKEN = 'ghp_test123';
+        const config = new Config();
+        assert.equal(config.get('github.token'), 'ghp_test123');
+      });
+
+      it('returns undefined for github.token when GITHUB_TOKEN is not set', function githubTokenMissing() {
+        delete process.env.GITHUB_TOKEN;
+        const config = new Config();
+        assert.equal(config.get('github.token'), undefined);
+      });
+
+      it('overrides take precedence over GITHUB_TOKEN env', function githubTokenOverride() {
+        process.env.GITHUB_TOKEN = 'ghp_from_env';
+        const config = new Config();
+        config.overrides = { github: { token: 'ghp_override' } };
+        assert.equal(config.get('github.token'), 'ghp_override');
+      });
+    });
+
+    describe('#load', function loadFn() {
+      it('loads config from a fixture file via hub.read', async function loadsFromHub() {
+        const content = await readFile(FIXTURE, 'utf8');
+        // Minimal hub that returns the fixture content — tests Config's
+        // parsing and validation, not the hub itself (hub is tested separately).
+        const fixture = { async read() { return { content }; } };
+
+        const config = new Config();
+        const found = await config.load(fixture, 'owner/repo');
+        assert.equal(found, true);
+        assert.equal(config.found, true);
+        assert.equal(config.get('theme'), 'pokemon');
+        assert.deepEqual(config.get('reviewers'), ['alice', 'bob']);
+        assert.equal(config.get('merge.method'), 'rebase');
+      });
+
+      it('loads from a real hub when GITHUB_TOKEN is available', async function loadsFromRealHub(t) {
+        if (!process.env.GITHUB_TOKEN) {
+          t.skip('GITHUB_TOKEN not set');
+          return;
+        }
+        const { GitHubHub } = await import('../../hub/src/index.js');
+        const realHub = new GitHubHub({ token: process.env.GITHUB_TOKEN });
+
+        const config = new Config();
+        const testRepo = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/loreli-agents';
+        // Test repo may not have loreli.yml, so just verify load doesn't throw
+        const found = await config.load(realHub, testRepo);
+        assert.equal(typeof found, 'boolean');
+      });
+
+      it('returns false when file does not exist', async function noFile() {
+        const fixture = { async read() { throw new Error('Not found'); } };
+
+        const config = new Config();
+        const found = await config.load(fixture, 'owner/repo');
+        assert.equal(found, false);
+        assert.equal(config.found, false);
+        assert.equal(config.get('theme'), 'transformers');
+      });
+
+      it('returns false for unparseable YAML', async function badYaml() {
+        // Tab character causes the YAML parser to throw
+        const fixture = { async read() { return { content: '\t: value' }; } };
+
+        const config = new Config();
+        const found = await config.load(fixture, 'owner/repo');
+        assert.equal(found, false);
+      });
+    });
+
+    describe('#merge', function mergeFn() {
+      it('applies overrides on top of file and defaults', function appliesOverrides() {
+        const config = new Config();
+        config.file = { theme: 'pokemon', model: 'powerful' };
+        config.merge({ theme: 'digimon' });
+        assert.equal(config.get('theme'), 'digimon');
+        assert.equal(config.get('model'), 'powerful');
+      });
+
+      it('ignores null or non-object input', function ignoresNull() {
+        const config = new Config();
+        config.merge(null);
+        assert.deepEqual(config.overrides, {});
+        config.merge('string');
+        assert.deepEqual(config.overrides, {});
+      });
+
+      it('validates overrides through schema', function validatesOverrides() {
+        const config = new Config();
+        config.merge({ theme: 123, model: 'fast' });
+        // theme was invalid (number), so only model should be set
+        assert.equal(config.get('theme'), 'transformers');
+        assert.equal(config.get('model'), 'fast');
+      });
+    });
+
+    describe('#toJSON', function toJsonFn() {
+      it('returns a fully resolved config object', function fullyResolved() {
+        const config = new Config();
+        config.file = { theme: 'pokemon' };
+        config.merge({ model: 'fast' });
+
+        const json = config.toJSON();
+        assert.equal(json.theme, 'pokemon');
+        assert.equal(json.model, 'fast');
+        assert.equal(json.merge.method, 'squash');
+        assert.equal(json.merge.gate, 'auto');
+        assert.equal(json.timeouts.stall, 600000);
+        assert.equal(json.log.level, 'info');
+        assert.equal(json.tmux.session, 'loreli');
+        assert.deepEqual(json.reviewers, []);
+      });
+
+      it('includes file and override values in output', async function includesLayers() {
+        const content = await readFile(FIXTURE, 'utf8');
+        const hub = {
+          async read() { return { content }; }
+        };
+
+        const config = new Config();
+        await config.load(hub, 'owner/repo');
+        config.merge({ model: 'fast' });
+
+        const json = config.toJSON();
+        assert.equal(json.theme, 'pokemon');
+        assert.equal(json.model, 'fast');
+        assert.deepEqual(json.reviewers, ['alice', 'bob']);
+        assert.equal(json.merge.method, 'rebase');
+        assert.equal(json.merge.gate, 'human');
+        assert.equal(json.merge.base, 'develop');
+      });
+    });
+  });
+
+  describe('loadEnv', function loadEnvFn() {
+    let savedToken;
+    let savedLogLevel;
+    let savedCustom;
+
+    beforeEach(function saveEnv() {
+      savedToken = process.env.GITHUB_TOKEN;
+      savedLogLevel = process.env.LORELI_LOG_LEVEL;
+      savedCustom = process.env.CUSTOM_VAR;
+    });
+
+    afterEach(function restoreEnv() {
+      if (savedToken !== undefined) process.env.GITHUB_TOKEN = savedToken;
+      else delete process.env.GITHUB_TOKEN;
+      if (savedLogLevel !== undefined) process.env.LORELI_LOG_LEVEL = savedLogLevel;
+      else delete process.env.LORELI_LOG_LEVEL;
+      if (savedCustom !== undefined) process.env.CUSTOM_VAR = savedCustom;
+      else delete process.env.CUSTOM_VAR;
+    });
+
+    it('loads variables from a .env file into process.env', function loadsVars() {
+      delete process.env.GITHUB_TOKEN;
+      delete process.env.LORELI_LOG_LEVEL;
+      delete process.env.CUSTOM_VAR;
+
+      const loaded = loadEnv(ENV_FIXTURE);
+      assert.equal(loaded, true);
+      assert.equal(process.env.GITHUB_TOKEN, 'ghp_fixture_token_123');
+      assert.equal(process.env.LORELI_LOG_LEVEL, 'debug');
+      assert.equal(process.env.CUSTOM_VAR, 'hello');
+    });
+
+    it('returns false when the file does not exist', function missingFile() {
+      const loaded = loadEnv(join(__dirname, 'fixtures', '.env.nonexistent'));
+      assert.equal(loaded, false);
+    });
+
+    it('integrates with Config.get() for mapped env vars', function configIntegration() {
+      delete process.env.GITHUB_TOKEN;
+      delete process.env.LORELI_LOG_LEVEL;
+
+      loadEnv(ENV_FIXTURE);
+      const config = new Config();
+
+      assert.equal(config.get('github.token'), 'ghp_fixture_token_123');
+      assert.equal(config.get('log.level'), 'debug');
+    });
+
+    it('does not overwrite existing process.env values', function noOverwrite() {
+      process.env.GITHUB_TOKEN = 'ghp_already_set';
+
+      loadEnv(ENV_FIXTURE);
+
+      // Node's loadEnvFile does not overwrite existing vars
+      assert.equal(process.env.GITHUB_TOKEN, 'ghp_already_set');
+    });
+
+    it('returns true for a valid file even with no new vars to set', function alreadySet() {
+      process.env.GITHUB_TOKEN = 'ghp_already_set';
+      process.env.LORELI_LOG_LEVEL = 'warn';
+      process.env.CUSTOM_VAR = 'existing';
+
+      const loaded = loadEnv(ENV_FIXTURE);
+      assert.equal(loaded, true);
+    });
+  });
+});

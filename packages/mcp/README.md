@@ -1,0 +1,226 @@
+# loreli/mcp
+
+MCP server for agentic team orchestration via GitHub. Exposes orchestration tools, manages agent lifecycle, and provides a CLI entry point.
+
+## Quick Start
+
+```bash
+# Start the MCP server (stdio transport)
+loreli mcp
+
+# List available tools via CLI
+loreli tools list
+
+# Call a tool directly
+loreli tools bootstrap --repo owner/repo
+loreli tools team_status
+loreli tools health_check
+```
+
+All MCP tools are automatically available as CLI commands through `@mcp-layer/cli`. Run `loreli --help` for the full list.
+
+## API Reference
+
+### `Loreli` Class
+
+The main server class following the uprising bootstrap pattern.
+
+```js
+import { Loreli } from 'loreli/mcp';
+
+const loreli = new Loreli();
+await loreli.start();  // connects stdio transport
+```
+
+#### `loreli.loadInstructions()` -> string
+
+Loads the `instructions.md` file that is returned to MCP clients via the protocol's `instructions` field. This gives connected agents context about how Loreli works, its workflow, and review expectations.
+
+#### `loreli.tools(tools)`
+
+Register tool definitions. Each tool is `{ title, description, schema, exec }`.
+
+#### `loreli.prompts(prompts)` / `loreli.resources(resources)`
+
+Register prompt and resource definitions.
+
+#### `loreli.start(transport?)` -> McpServer
+
+Start the server. Defaults to stdio transport.
+
+## MCP Tools
+
+All tools are visible at all times. No progressive disclosure — every tool is available from the first connection.
+
+### Bootstrap & Environment
+
+| Tool | Description |
+|------|-------------|
+| `bootstrap` | Initialize orchestration for a target GitHub repo. Validates access, discovers/scaffolds templates, creates project board. Idempotent — safe to re-run. |
+| `environment` | Report detected environment: tmux, backends, providers, review strategy. |
+
+### Team Management
+
+| Tool | Description |
+|------|-------------|
+| `add_agent` | Add an agent. Params: `provider` (openai, anthropic, multi), `role` (planner, action, reviewer), `model`, `theme`. |
+| `list_agents` | Show all agents with state, identity, role. |
+| `start_planning` | Activate planner agents to analyze the repo and create draft work items. Accepts an `objective` to guide the planner. |
+| `start_work` | Begin action/review cycle. Action agents claim issues, do work, create PRs. Review agents are auto-assigned via yin/yang pairing. |
+| `team_status` | Dashboard: issues, PRs, agent states, review loops, PRs awaiting human review, and GitHub API rate limits. |
+| `escalate` | Signal a concern or feature idea to the planner queue. Creates a draft on the project board. |
+
+### Human Gate
+
+| Tool | Description |
+|------|-------------|
+| `gate` | Hand off a PR to human reviewers. Requests review, assigns users, posts summary comment tagging reviewers. Kills agents to conserve resources. |
+| `watch` | Check a gated PR for new human feedback. Filters out agent comments. Returns comments posted after the gate timestamp. |
+
+### Agent Lifecycle
+
+| Tool | Description |
+|------|-------------|
+| `health_check` | Check if agents are alive and responsive. Query one or all. |
+| `shutdown_agent` | Graceful shutdown with timeout. Sends request, agent finishes current work, then cleanup. Escalates to force_kill. |
+| `force_kill` | Immediately terminate a stuck agent. Kills tmux pane, cleans up session. Last resort. |
+
+## Bootstrap Repair
+
+Bootstrap is an idempotent repair operation. Every invocation discovers which required files exist and scaffolds any that are missing. Safe to re-run.
+
+```mermaid
+flowchart TD
+  Discover["hub.discover(repo)"] --> Check{"Missing files?"}
+  Check -->|yes| Scaffold["hub.scaffold(repo, files)"]
+  Check -->|no| Load
+  Scaffold --> Load["config.load(hub, repo)"]
+  Load --> Merge["config.merge(args)"]
+  Merge --> Session["storage.init(session, config)"]
+  Session --> Report["Report: found + scaffolded"]
+```
+
+### Required Files
+
+| File | Scaffold Source | Discover Key |
+|------|----------------|--------------|
+| `.github/pull_request_template.md` | `scaffolding/pull-request.md` | `pr` |
+| `.github/ISSUE_TEMPLATE/` | `scaffolding/ISSUE_TEMPLATE/` | `issue` |
+| `loreli.yml` | `scaffolding/loreli.yml` | `config` |
+
+## Scaffolding Templates
+
+Default templates for empty repos, read from `scaffolding/`:
+
+- `pull-request.md` — PR template with Summary, Changes, Testing, Issue Reference, Sign-off
+- `ISSUE_TEMPLATE/task.yml` — YAML-based issue form with Objective, Acceptance Criteria, Scope, Dependencies, Complexity
+- `ISSUE_TEMPLATE/config.yml` — Issue template configuration (blank issues enabled)
+- `loreli.yml` — Default config with all keys documented via inline comments
+
+Issue templates use the [new YAML-based issue form workflow](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository) instead of the deprecated single-file Markdown format.
+
+## Orchestrator
+
+The `Orchestrator` class manages the full lifecycle:
+
+1. **Plan** — Planner creates drafts on project board, reviewer challenges
+2. **Promote** — Approved drafts become real issues
+3. **Action** — Agents claim issues, create PRs
+4. **Review** — Cross-provider adversarial review
+5. **Gate** (optional) — Hand off to human reviewers, kill agents
+6. **Merge** — Dual sign-off triggers merge (auto), or human merges (human gate)
+
+### Orchestrator Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Init: bootstrap
+    Init --> Planning: start_planning(objective)
+    Planning --> Promoting: drafts approved
+    Promoting --> Working: start_work
+    Working --> Reviewing: PR opened
+    Reviewing --> Working: feedback
+    Reviewing --> Gating: dual sign-off
+    Gating --> Merged: auto-merge
+    Gating --> AwaitingHuman: human gate
+    AwaitingHuman --> Merged: human merges
+    AwaitingHuman --> Rework: human comments
+    Rework --> Reviewing: fresh agent
+    Merged --> [*]
+```
+
+### One-Shot Relay
+
+For one-shot backends (Codex), the orchestrator captures the agent's terminal output after it exits and posts it as a GitHub comment. Output longer than 12,000 characters is truncated. ANSI escape codes are stripped.
+
+### Stall Detection
+
+The orchestrator monitors agents for inactivity. When an agent stalls beyond the `timeouts.stall` threshold (default 10 minutes), it progresses through: nudge -> alert -> reassign.
+
+### Human Merge Gate
+
+```mermaid
+sequenceDiagram
+    participant Action as ActionAgent
+    participant Reviewer as ReviewAgent
+    participant GH as GitHub PR
+    participant Orch as Orchestrator
+    participant Human as Human Reviewer
+
+    Action->>GH: Opens PR
+    Reviewer->>GH: Reviews PR
+    Action->>GH: Addresses feedback
+    Reviewer->>GH: Approves
+    Action->>GH: Signs off
+    Orch->>Orch: config.get merge.gate
+    alt gate = auto
+        Orch->>GH: Merge PR
+    else gate = human
+        Orch->>GH: Request review + assign reviewers
+        Orch->>GH: Post summary comment @tagging reviewers
+        Orch->>Orch: Kill both agents
+        Note over GH: awaiting_human
+        Human->>GH: Merge OR comment
+        alt human merges
+            Note over GH: Done
+        else human comments
+            Orch->>Orch: Spawn fresh agent
+            Action->>GH: Address feedback + push
+            Orch->>GH: Re-request + re-assign
+            Orch->>Orch: Kill agent
+        end
+    end
+```
+
+The gate is activated when `loreli.yml` has a non-empty `reviewers` list or `merge.gate` is set to `human`.
+
+## CLI
+
+The CLI is powered by `@mcp-layer/cli`, which automatically exposes all MCP tools as CLI commands.
+
+```bash
+# Start the MCP server (required when used as MCP server)
+loreli mcp
+
+# All tools are available as subcommands
+loreli tools list
+loreli tools bootstrap --repo owner/repo
+loreli tools add_agent --provider anthropic --role action
+loreli tools team_status
+loreli tools health_check --name optimus-0
+
+# Default (no args) shows help
+loreli
+```
+
+## Error Handling
+
+| Scenario | Behavior |
+|----------|----------|
+| Spawn fails | Identity released, session cleaned, error propagated |
+| Agent stalls | Nudge -> alert -> reassign after timeout |
+| Shutdown timeout | Escalates to force_kill after 60s |
+| No backends found | Clear error with installation guidance |
+| Hub unavailable | Tool returns error with guidance |
+| No planner agents | `start_planning` returns error |
+| No unclaimed issues | `start_work` returns "no unclaimed issues" message |

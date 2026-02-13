@@ -1,0 +1,14 @@
+{
+  "name": "@loreli/tmux",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Zero-dependency Node.js tmux wrapper with pane-level control.",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@loreli/mcp",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "MCP server for agentic team orchestration via GitHub.",
+  "main": "src/index.js",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@mcp-layer/cli": "^1.0.0",
+    "@mcp-layer/attach": "^1.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "MIT"
+}

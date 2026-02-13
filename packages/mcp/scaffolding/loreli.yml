@@ -1,0 +1,37 @@
+# loreli.yml — repo-level orchestration config
+# See https://www.npmjs.com/package/loreli for full documentation.
+
+# --- Identity ---
+theme: transformers          # transformers | pokemon | marvel | digimon
+
+# --- Merge gate ---
+reviewers: []                # GitHub usernames; empty = auto-merge
+merge:
+  method: squash             # squash | merge | rebase
+  gate: auto                 # auto | human (inferred from reviewers if omitted)
+  base: main                 # default PR base branch
+
+# --- Agent defaults ---
+model: balanced              # fast | balanced | powerful | exact model string
+
+# --- Timeouts (ms) ---
+timeouts:
+  stall: 600000              # 10 min — agent stall detection
+  shutdown: 60000            # 1 min — graceful shutdown before force kill
+  poll: 2000                 # poll interval during shutdown
+
+# --- Logging ---
+log:
+  level: info                # error | warn | info | debug | trace
+  maxSize: 10485760          # 10 MB per log file
+  maxFiles: 3                # rotation file count
+
+# --- Labels ---
+labels:
+  track: true                 # enable provider/model label tracking
+  extra: []                   # additional labels applied to all loreli items
+
+# --- Tmux ---
+tmux:
+  session: loreli            # tmux session name
+  capture: 500               # history lines for pane capture

@@ -1,0 +1,10 @@
+# Test fixture — partial config to test merge behavior
+theme: pokemon
+reviewers:
+  - alice
+  - bob
+merge:
+  method: rebase
+  gate: human
+  base: develop
+model: powerful

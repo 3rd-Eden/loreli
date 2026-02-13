@@ -1,0 +1,28 @@
+{
+  "name": "loreli",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Agentic team orchestration via GitHub — an MCP server that coordinates AI agents using issues, PRs, and reviews as the communication layer.",
+  "exports": {
+    "./tmux": "./packages/tmux/src/index.js",
+    "./log": "./packages/log/src/index.js",
+    "./hub": "./packages/hub/src/index.js",
+    "./identity": "./packages/identity/src/index.js",
+    "./agent": "./packages/agent/src/index.js",
+    "./mcp": "./packages/mcp/src/index.js",
+    "./config": "./packages/config/src/index.js"
+  },
+  "bin": {
+    "loreli": "./bin/loreli.js"
+  },
+  "scripts": {
+    "test": "node --test --experimental-test-coverage packages/*/test/*.test.js"
+  },
+  "dependencies": {
+    "@mcp-layer/cli": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "MIT"
+}
