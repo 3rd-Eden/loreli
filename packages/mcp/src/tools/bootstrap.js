@@ -1,9 +1,11 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Config } from '../../../config/src/index.js';
-import { hub as createHub, definitions } from '../../../hub/src/index.js';
-import { logger, bind } from '../../../log/src/index.js';
+import { Config, check } from 'loreli/config';
+import { hub as createHub, definitions } from 'loreli/hub';
+import { logger, bind } from 'loreli/log';
+import { models } from 'loreli/agent';
+import { ENTRY, CODEX_TOML, CONFIGS } from 'loreli/workspace';
 
 const log = logger('bootstrap');
 
@@ -47,6 +49,8 @@ export default {
      * @returns {Promise<object>} Bootstrap result with environment info and templates.
      */
     async exec(args, ctx) {
+      check.repo(args.repo);
+      if (args.theme) check.theme(args.theme);
       const { repo } = args;
       log.info(`bootstrapping: ${repo}`);
 
@@ -69,8 +73,23 @@ export default {
 
       log.info(`backends: ${backends.map(function name(b) { return b.name; }).join(', ') || 'none'}, strategy: ${strategy}`);
 
-      // 2. Discover existing files
-      const templates = await ctx.hub.discover(repo);
+      // 2. Discover existing files (inlined from hub.discover)
+      const templates = { pr: null, issue: null, codeowners: null, contributing: null, config: null };
+      const checks = [
+        ['.github/pull_request_template.md', 'pr'],
+        ['.github/PULL_REQUEST_TEMPLATE.md', 'pr'],
+        ['.github/ISSUE_TEMPLATE', 'issue'],
+        ['CODEOWNERS', 'codeowners'],
+        ['CONTRIBUTING.md', 'contributing'],
+        ['loreli.yml', 'config']
+      ];
+
+      for (const [path, key] of checks) {
+        try {
+          await ctx.hub.read(repo, path);
+          templates[key] = path;
+        } catch { /* not found */ }
+      }
 
       // 3. Scaffold any missing required files
       const scaffolded = [];
@@ -94,10 +113,29 @@ export default {
         }
       }
 
+      // Inline: scaffold() was a simple hub iteration over write()
       if (toScaffold.length) {
         log.info(`scaffolding ${toScaffold.length} files: ${scaffolded.join(', ')}`);
-        await ctx.hub.scaffold(repo, toScaffold);
+        for (const file of toScaffold) {
+          await ctx.hub.write(repo, file.path, {
+            content: file.content,
+            message: `chore: scaffold ${file.path}`
+          });
+        }
       }
+
+      // Ensure loreli is in devDependencies so agents can resolve
+      // `npx loreli mcp` from the cloned repo after npm install.
+      // Handles both cases: no package.json, and existing package.json
+      // that doesn't list loreli yet. Reads the existing file (if any),
+      // merges the devDependency, and writes back.
+      await ensureDependency(ctx.hub, repo, scaffolded);
+
+      // Ensure MCP configs exist with the loreli server entry for each
+      // supported agent CLI (Claude, Cursor, Codex). Merges into existing
+      // configs rather than overwriting, so user-configured MCP servers
+      // are preserved.
+      await ensureMcpConfigs(ctx.hub, repo, scaffolded);
 
       // 4. Load config from loreli.yml (guaranteed to exist after scaffolding)
       const config = new Config();
@@ -148,11 +186,59 @@ export default {
       ctx.repo = repo;
       ctx.sessionId = sessionId;
 
-      // Wire the orchestrator with the now-available hub and config
+      // Wire the orchestrator with the now-available hub, config, and repo
       if (ctx.orchestrator) {
         ctx.orchestrator.hub = ctx.hub;
         ctx.orchestrator.cfg = ctx.config;
         ctx.orchestrator.sessionId = sessionId;
+        ctx.orchestrator.repo = repo;
+        ctx.orchestrator.clientIdentity = ctx.clientIdentity ?? null;
+      }
+
+      // Wire workflow instances with the now-available hub
+      if (ctx.planner) ctx.planner.hub = ctx.hub;
+      if (ctx.action) ctx.action.hub = ctx.hub;
+      if (ctx.review) ctx.review.hub = ctx.hub;
+
+      // Register review workflow reactor handlers with the orchestrator
+      if (ctx.review && ctx.orchestrator) {
+        const handlers = ctx.review.reactor();
+        for (const [name, handler] of Object.entries(handlers)) {
+          ctx.orchestrator.register(name, handler);
+        }
+      }
+
+      // Register planner workflow reactor handlers
+      if (ctx.planner && ctx.orchestrator) {
+        const handlers = ctx.planner.reactor();
+        for (const [name, handler] of Object.entries(handlers)) {
+          ctx.orchestrator.register(name, handler);
+        }
+      }
+
+      // Wire workflow event listeners to orchestrator events
+      for (const workflow of [ctx.planner, ctx.action, ctx.review].filter(Boolean)) {
+        const listeners = workflow.events();
+        for (const [event, handler] of Object.entries(listeners)) {
+          ctx.orchestrator?.on(event, handler);
+        }
+      }
+
+      // Dynamically update the add_agent tool description with discovered
+      // backends and model aliases so MCP clients see what's available.
+      if (ctx.server?.updateTool) {
+        const backendList = backends.map(function name(b) { return `${b.name} (${b.provider})`; }).join(', ');
+        const modelList = models.list().join(', ');
+        const providerList = providers.join(', ');
+
+        ctx.server.updateTool('add_agent', {
+          description: [
+            'Add an agent to the team. Acquires a themed identity, selects a backend, and prepares the agent for spawning.',
+            `Available backends: ${backendList || 'none (MCP sampling only)'}.`,
+            `Model aliases: ${modelList}.`,
+            `Providers: ${providerList || 'none detected'}.`
+          ].join(' ')
+        });
       }
 
       // 8. Build found list
@@ -198,10 +284,128 @@ export default {
           text: JSON.stringify({
             backends: backendRegistry.available(),
             providers: backendRegistry.providers(),
-            tmux: (await import('../../../tmux/src/index.js')).Tmux.available()
+            tmux: (await import('loreli/tmux')).Tmux.available()
           }, null, 2)
         }]
       };
     }
   }
 };
+
+/**
+ * Ensure `loreli` exists in the target repo's devDependencies.
+ *
+ * - If `package.json` doesn't exist, creates one with `{ devDependencies: { loreli: "*" } }`.
+ * - If it exists but `loreli` is missing from devDependencies, reads the
+ *   current content, merges the dependency, and writes back — preserving
+ *   all existing fields.
+ * - If `loreli` is already present, does nothing.
+ *
+ * @param {object} hub - GitHub hub instance.
+ * @param {string} repo - "owner/name" repository.
+ * @param {string[]} scaffolded - Mutable list of scaffolded file descriptions (for reporting).
+ * @returns {Promise<void>}
+ */
+// MCP config constants (ENTRY, CODEX_TOML, CONFIGS) imported from @loreli/workspace
+// LORELI_TOML needs a leading newline for appending to existing TOML files
+const LORELI_TOML = `\n${CODEX_TOML}`;
+
+/**
+ * Ensure the loreli MCP server is configured in all supported agent CLI
+ * config files (.mcp.json, .cursor/mcp.json, .codex/config.toml).
+ *
+ * For each config file:
+ * - If it doesn't exist, creates it with the loreli server entry.
+ * - If it exists but loreli is missing, merges/appends the entry.
+ * - If loreli is already configured, does nothing.
+ *
+ * JSON configs are parsed, merged, and re-serialized to preserve
+ * existing server entries. TOML configs are appended (TOML sections
+ * are order-independent).
+ *
+ * @param {object} hub - GitHub hub instance.
+ * @param {string} repo - "owner/name" repository.
+ * @param {string[]} scaffolded - Mutable list of scaffolded file descriptions.
+ * @returns {Promise<void>}
+ */
+async function ensureMcpConfigs(hub, repo, scaffolded) {
+  for (const entry of CONFIGS) {
+    let existing;
+    try {
+      existing = await hub.read(repo, entry.path);
+    } catch { /* file doesn't exist */ }
+
+    if (!existing) {
+      // File doesn't exist — create from template
+      const content = await readFile(join(SCAFFOLDING, 'mcp-configs', entry.path), 'utf8');
+      await hub.write(repo, entry.path, {
+        content,
+        message: `chore: scaffold ${entry.path} with loreli MCP server`
+      });
+      scaffolded.push(entry.path);
+      log.info(`created ${entry.path} with loreli MCP server`);
+      continue;
+    }
+
+    // File exists — check if loreli is already configured
+    if (existing.content.includes(entry.marker)) {
+      log.info(`loreli already in ${entry.path} — skipping`);
+      continue;
+    }
+
+    // Merge loreli into existing config
+    if (entry.format === 'json') {
+      const config = JSON.parse(existing.content);
+      config.mcpServers = { ...config.mcpServers, loreli: ENTRY };
+      await hub.write(repo, entry.path, {
+        content: JSON.stringify(config, null, 2) + '\n',
+        message: `chore: add loreli MCP server to ${entry.path}`
+      });
+    } else {
+      // TOML: append the section (order-independent in TOML)
+      const updated = existing.content.trimEnd() + LORELI_TOML;
+      await hub.write(repo, entry.path, {
+        content: updated,
+        message: `chore: add loreli MCP server to ${entry.path}`
+      });
+    }
+
+    scaffolded.push(`${entry.path} (added loreli)`);
+    log.info(`added loreli to existing ${entry.path}`);
+  }
+}
+
+async function ensureDependency(hub, repo, scaffolded) {
+  let existing;
+  try {
+    existing = await hub.read(repo, 'package.json');
+  } catch { /* file doesn't exist */ }
+
+  if (!existing) {
+    // No package.json at all — create a minimal one
+    const content = JSON.stringify({ devDependencies: { loreli: '*' } }, null, 2) + '\n';
+    await hub.write(repo, 'package.json', {
+      content,
+      message: 'chore: scaffold package.json with loreli devDependency'
+    });
+    scaffolded.push('package.json (created with loreli)');
+    log.info('created package.json with loreli devDependency');
+    return;
+  }
+
+  // package.json exists — check if loreli is already listed
+  const pkg = JSON.parse(existing.content);
+  if (pkg.devDependencies?.loreli) {
+    log.info('loreli already in devDependencies — skipping');
+    return;
+  }
+
+  // Merge loreli into existing devDependencies
+  pkg.devDependencies = { ...pkg.devDependencies, loreli: '*' };
+  await hub.write(repo, 'package.json', {
+    content: JSON.stringify(pkg, null, 2) + '\n',
+    message: 'chore: add loreli to devDependencies'
+  });
+  scaffolded.push('package.json (added loreli to devDependencies)');
+  log.info('added loreli to existing package.json devDependencies');
+}

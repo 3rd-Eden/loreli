@@ -1,6 +1,6 @@
 import { Octokit } from '@octokit/rest';
 import { BaseHub } from './base.js';
-import { logger } from '../../log/src/index.js';
+import { logger } from 'loreli/log';
 
 const log = logger('hub');
 
@@ -41,6 +41,7 @@ function parseRetryAfter(headers) {
   const seconds = parseInt(value, 10);
   return Number.isNaN(seconds) ? null : seconds * 1000;
 }
+
 
 /**
  * Normalization functions that convert GitHub API responses into
@@ -235,6 +236,40 @@ export class GitHubHub extends BaseHub {
   }
 
   /**
+   * Wait for a mutation to settle in GitHub's eventually-consistent
+   * indices. After a write (issue create, file write, PR create, etc.)
+   * the corresponding list/get endpoint may not reflect the change
+   * immediately. This method retries a verification function until it
+   * returns truthy, using short exponential backoff.
+   *
+   * Applied automatically inside mutation methods so callers never
+   * need to add manual delays.
+   *
+   * @param {function} verify - Async function that returns truthy when settled.
+   * @param {string} label - Human-readable label for debug logging.
+   * @param {object} [opts] - Options.
+   * @param {number} [opts.retries=5] - Maximum retry attempts.
+   * @param {number} [opts.base=300] - Base delay in ms (doubles each attempt).
+   * @param {number} [opts.cap=5000] - Maximum delay per attempt in ms.
+   * @returns {Promise<void>}
+   */
+  async _settle(verify, label, { retries = 5, base = 300, cap = 5000 } = {}) {
+    for (let attempt = 0; attempt < retries; attempt++) {
+      try {
+        if (await verify()) return;
+      } catch { /* verification may throw before the resource is visible */ }
+
+      const wait = Math.min(base * Math.pow(2, attempt), cap);
+      log.debug(`settle(${label}): attempt ${attempt + 1}/${retries}, waiting ${wait}ms`);
+      await new Promise(function delay(r) { setTimeout(r, wait); });
+    }
+
+    // Final attempt — if this fails, log warning but don't throw.
+    // The resource was created; the index is just slow.
+    log.warn(`settle(${label}): gave up after ${retries} attempts — index may be stale`);
+  }
+
+  /**
    * Get current rate limit information.
    * Returns the last-observed rate limit state from GitHub API response headers.
    *
@@ -274,89 +309,270 @@ export class GitHubHub extends BaseHub {
     return [owner, name];
   }
 
+  /**
+   * Return a scoped hub that auto-appends the agent's signature to
+   * every content-producing GitHub call (comments, issues, PRs, drafts).
+   * Uses prototype delegation so no state leaks to the parent instance.
+   *
+   * @param {object} identity - Agent Identity instance with signature().
+   * @param {string} role - Agent role for the signature block.
+   * @returns {GitHubHub} Scoped hub.
+   */
+  as(identity, role) {
+    const scoped = Object.create(this);
+    scoped._identity = identity;
+    scoped._role = role;
+    return scoped;
+  }
+
+  /**
+   * Throw if a content-producing method is called on an unscoped hub.
+   * Every automated interaction must carry an identity for traceability.
+   *
+   * @param {string} method - Method name for the error message.
+   * @throws {Error} When the hub has not been scoped via as().
+   */
+  _guard(method) {
+    if (!this._identity) {
+      throw new Error(`hub.${method}() requires scoping — call hub.as(identity, role) first`);
+    }
+  }
+
+  /**
+   * Append the active agent signature to a body string.
+   *
+   * @param {string} body - Original content.
+   * @returns {string} Body with signature appended.
+   */
+  _stamp(body) {
+    const sig = this._identity?.signature?.(this._role) ?? '';
+    return sig ? `${body}${sig}` : body;
+  }
+
+  /**
+   * Merge identity labels with explicitly-passed labels.
+   * When scoped, auto-includes the agent's identity labels (loreli,
+   * provider, model, role). Deduplicates the merged set.
+   *
+   * @param {string[]} [explicit] - Caller-supplied labels.
+   * @returns {string[]|undefined} Merged labels, or undefined when empty.
+   */
+  _labels(explicit) {
+    const auto = this._identity?.labels?.(this._role) ?? [];
+    if (!auto.length) return explicit ?? undefined;
+    return [...new Set([...auto, ...(explicit ?? [])])];
+  }
+
   // --- Issues ---
 
+  /**
+   * List issues for a repository, excluding pull requests.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {object} [opts] - Filter options.
+   * @param {string} [opts.state='open'] - Issue state filter ('open', 'closed', 'all').
+   * @param {string[]} [opts.labels] - Filter by label names.
+   * @returns {Promise<Array<{number: number, title: string, body: string, state: string, author: string, url: string, labels: string[], created: string, updated: string}>>}
+   */
   async issues(repo, opts = {}) {
     log.debug(`issues: ${repo} state=${opts.state ?? 'open'}`);
     const [owner, name] = this.parse(repo);
-    const { data } = await this.client.issues.listForRepo({
+    const data = await this.client.paginate(this.client.issues.listForRepo, {
       owner, repo: name,
       state: opts.state ?? 'open',
-      labels: opts.labels?.join(',')
+      labels: opts.labels?.join(','),
+      per_page: 100
     });
     return data.filter(function notPR(i) { return !i.pull_request; }).map(normalize.issue);
   }
 
+  /**
+   * Get a single issue by number.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Issue number.
+   * @returns {Promise<{number: number, title: string, body: string, state: string, author: string, url: string, labels: string[], created: string, updated: string}>}
+   */
   async issue(repo, number) {
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.issues.get({ owner, repo: name, issue_number: number });
     return normalize.issue(data);
   }
 
+  /**
+   * Create a new issue. Requires scoping via as(identity, role).
+   * Auto-appends signature and auto-applies identity labels.
+   * Waits for the issue to be indexed by GitHub before returning.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {object} opts - Issue options.
+   * @param {string} opts.title - Issue title.
+   * @param {string} [opts.body] - Issue body.
+   * @param {string[]} [opts.labels] - Additional label names to apply.
+   * @returns {Promise<{number: number, title: string, body: string, state: string, author: string, url: string, labels: string[], created: string, updated: string}>}
+   * @throws {Error} When hub is not scoped via as().
+   */
   async open(repo, opts) {
+    this._guard('open');
     log.debug(`open issue: ${repo} title="${opts.title}"`);
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.issues.create({
       owner, repo: name,
       title: opts.title,
-      body: opts.body,
-      labels: opts.labels
+      body: this._stamp(opts.body ?? ''),
+      labels: this._labels(opts.labels)
     });
-    return normalize.issue(data);
+
+    const result = normalize.issue(data);
+    const client = this.client;
+
+    // Verify the issue is indexed by the list endpoint before returning
+    await this._settle(async function visible() {
+      const { data: list } = await client.issues.listForRepo({
+        owner, repo: name, state: 'open', per_page: 100
+      });
+      return list.some(function match(i) { return i.number === result.number; });
+    }, `issue #${result.number}`);
+
+    return result;
   }
 
+  /**
+   * Post a comment on an issue or PR. Requires scoping via as(identity, role).
+   * Auto-appends agent signature.
+   * Waits for the comment to be visible before returning.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Issue or PR number.
+   * @param {string} body - Comment body text.
+   * @returns {Promise<{id: number, body: string, author: string, created: string}>}
+   * @throws {Error} When hub is not scoped via as().
+   */
   async comment(repo, number, body) {
+    this._guard('comment');
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.issues.createComment({
-      owner, repo: name, issue_number: number, body
+      owner, repo: name, issue_number: number, body: this._stamp(body)
     });
-    return normalize.comment(data);
+
+    const result = normalize.comment(data);
+    const client = this.client;
+
+    // Verify the comment is visible in the comments list
+    await this._settle(async function visible() {
+      const { data: list } = await client.issues.listComments({
+        owner, repo: name, issue_number: number
+      });
+      return list.some(function match(c) { return c.id === data.id; });
+    }, `comment #${data.id} on issue #${number}`);
+
+    return result;
   }
 
+  /**
+   * List all comments on an issue or PR.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Issue or PR number.
+   * @returns {Promise<Array<{id: number, body: string, author: string, created: string}>>}
+   */
   async comments(repo, number) {
     const [owner, name] = this.parse(repo);
-    const { data } = await this.client.issues.listComments({
-      owner, repo: name, issue_number: number
+    const data = await this.client.paginate(this.client.issues.listComments, {
+      owner, repo: name, issue_number: number, per_page: 100
     });
     return data.map(normalize.comment);
   }
 
   // --- Pull Requests ---
 
+  /**
+   * List pull requests for a repository.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {object} [opts] - Filter options.
+   * @param {string} [opts.state='open'] - PR state filter ('open', 'closed', 'all').
+   * @returns {Promise<Array<{number: number, title: string, body: string, state: string, head: string, base: string, author: string, url: string, labels: string[], merged: boolean, created: string, updated: string}>>}
+   */
   async pulls(repo, opts = {}) {
     const [owner, name] = this.parse(repo);
-    const { data } = await this.client.pulls.list({
+    const data = await this.client.paginate(this.client.pulls.list, {
       owner, repo: name,
-      state: opts.state ?? 'open'
+      state: opts.state ?? 'open',
+      per_page: 100
     });
     return data.map(normalize.pull);
   }
 
+  /**
+   * Get a single pull request by number.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Pull request number.
+   * @returns {Promise<{number: number, title: string, body: string, state: string, head: string, base: string, author: string, url: string, labels: string[], merged: boolean, created: string, updated: string}>}
+   */
   async pull(repo, number) {
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.pulls.get({ owner, repo: name, pull_number: number });
     return normalize.pull(data);
   }
 
+  /**
+   * Create a new pull request. Requires scoping via as(identity, role).
+   * Auto-appends signature and auto-applies identity labels.
+   * Waits for the PR to be indexed before returning.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {object} opts - PR options.
+   * @param {string} opts.title - PR title.
+   * @param {string} [opts.body] - PR description.
+   * @param {string} opts.head - Source branch containing changes.
+   * @param {string} [opts.base='main'] - Target branch to merge into.
+   * @param {string[]} [opts.labels] - Additional label names to apply.
+   * @returns {Promise<{number: number, title: string, body: string, state: string, head: string, base: string, author: string, url: string, labels: string[], merged: boolean, created: string, updated: string}>}
+   * @throws {Error} When hub is not scoped via as().
+   */
   async propose(repo, opts) {
+    this._guard('propose');
     log.debug(`propose PR: ${repo} head=${opts.head} base=${opts.base ?? 'main'}`);
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.pulls.create({
       owner, repo: name,
       title: opts.title,
-      body: opts.body,
+      body: this._stamp(opts.body ?? ''),
       head: opts.head,
       base: opts.base ?? 'main'
     });
 
-    // Apply labels to the PR (PRs are issues in GitHub)
-    if (opts.labels?.length) {
-      await this.label(repo, data.number, opts.labels);
+    // Apply identity + explicit labels to the PR (PRs are issues in GitHub)
+    const merged = this._labels(opts.labels);
+    if (merged?.length) {
+      await this.label(repo, data.number, merged);
     }
 
-    return normalize.pull(data);
+    const result = normalize.pull(data);
+    const client = this.client;
+
+    // Verify the PR is indexed by the list endpoint before returning
+    await this._settle(async function visible() {
+      const { data: list } = await client.pulls.list({
+        owner, repo: name, state: 'open', per_page: 100
+      });
+      return list.some(function match(p) { return p.number === result.number; });
+    }, `PR #${result.number}`);
+
+    return result;
   }
 
+  /**
+   * Merge a pull request.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Pull request number.
+   * @param {object} [opts] - Merge options.
+   * @param {string} [opts.method='squash'] - Merge method ('merge', 'squash', 'rebase').
+   * @returns {Promise<void>}
+   */
   async merge(repo, number, opts = {}) {
     const [owner, name] = this.parse(repo);
     await this.client.pulls.merge({
@@ -365,10 +581,17 @@ export class GitHubHub extends BaseHub {
     });
   }
 
+  /**
+   * List files changed in a pull request.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Pull request number.
+   * @returns {Promise<Array<{filename: string, status: string, additions: number, deletions: number}>>}
+   */
   async files(repo, number) {
     const [owner, name] = this.parse(repo);
-    const { data } = await this.client.pulls.listFiles({
-      owner, repo: name, pull_number: number
+    const data = await this.client.paginate(this.client.pulls.listFiles, {
+      owner, repo: name, pull_number: number, per_page: 100
     });
     return data.map(function normalizeFile(f) {
       return { filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions };
@@ -377,25 +600,58 @@ export class GitHubHub extends BaseHub {
 
   // --- Reviews ---
 
+  /**
+   * Create a review on a pull request. Requires scoping via as(identity, role).
+   * Auto-appends agent signature to the review body.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Pull request number.
+   * @param {object} opts - Review options.
+   * @param {string} [opts.body] - Review body text.
+   * @param {string} [opts.event='COMMENT'] - Review event ('APPROVE', 'REQUEST_CHANGES', 'COMMENT').
+   * @param {Array<{path: string, body: string, line: number}>} [opts.comments] - Inline review comments.
+   * @returns {Promise<{id: number, body: string, state: string, author: string, submitted: string}>}
+   * @throws {Error} When hub is not scoped via as().
+   */
   async review(repo, number, opts) {
+    this._guard('review');
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.pulls.createReview({
       owner, repo: name, pull_number: number,
-      body: opts.body,
+      body: this._stamp(opts.body ?? ''),
       event: opts.event ?? 'COMMENT',
       comments: opts.comments
     });
     return normalize.review(data);
   }
 
+  /**
+   * List all reviews on a pull request.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Pull request number.
+   * @returns {Promise<Array<{id: number, body: string, state: string, author: string, submitted: string}>>}
+   */
   async reviews(repo, number) {
     const [owner, name] = this.parse(repo);
-    const { data } = await this.client.pulls.listReviews({
-      owner, repo: name, pull_number: number
+    const data = await this.client.paginate(this.client.pulls.listReviews, {
+      owner, repo: name, pull_number: number, per_page: 100
     });
     return data.map(normalize.review);
   }
 
+  /**
+   * Post an inline review comment on a specific file line in a pull request.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Pull request number.
+   * @param {object} opts - Annotation options.
+   * @param {string} opts.body - Comment text.
+   * @param {string} opts.path - Relative file path.
+   * @param {number} opts.line - Line number in the diff.
+   * @param {string} opts.commit - Commit SHA to attach the comment to.
+   * @returns {Promise<{id: number, body: string, author: string, created: string}>}
+   */
   async annotate(repo, number, opts) {
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.pulls.createReviewComment({
@@ -410,6 +666,17 @@ export class GitHubHub extends BaseHub {
 
   // --- Contents ---
 
+  /**
+   * Read a file or directory from a repository.
+   * Returns a single file object with decoded content, or an array
+   * of directory entries when the path is a directory.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {string} path - File or directory path within the repo.
+   * @param {object} [opts] - Read options.
+   * @param {string} [opts.ref] - Git ref (branch, tag, or SHA) to read from.
+   * @returns {Promise<{name: string, path: string, type: string, sha: string, content: string}|Array<{name: string, path: string, type: string, sha: string}>>}
+   */
   async read(repo, path, opts = {}) {
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.repos.getContent({
@@ -427,6 +694,19 @@ export class GitHubHub extends BaseHub {
     return { name: data.name, path: data.path, type: data.type, sha: data.sha, content };
   }
 
+  /**
+   * Create or update a file in a repository.
+   * Automatically detects whether the file exists (for SHA-based updates).
+   * Waits for the write to be readable before returning.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {string} path - File path within the repo.
+   * @param {object} opts - Write options.
+   * @param {string} opts.content - File content (UTF-8 string, base64-encoded internally).
+   * @param {string} [opts.message] - Commit message (defaults to "Update {path}").
+   * @param {string} [opts.branch] - Target branch.
+   * @returns {Promise<{path: string, sha: string}>}
+   */
   async write(repo, path, opts) {
     const [owner, name] = this.parse(repo);
     const encoded = Buffer.from(opts.content).toString('base64');
@@ -445,9 +725,27 @@ export class GitHubHub extends BaseHub {
       branch: opts.branch,
       sha
     });
-    return { path: data.content.path, sha: data.content.sha };
+
+    const result = { path: data.content.path, sha: data.content.sha };
+    const self = this;
+
+    // Verify the file is readable at its new SHA before returning
+    await this._settle(async function readable() {
+      const file = await self.read(repo, path, { ref: opts.branch });
+      return file.sha === result.sha;
+    }, `file ${path}`);
+
+    return result;
   }
 
+  /**
+   * List contents of a directory in a repository.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {object} [opts] - Tree options.
+   * @param {string} [opts.path=''] - Directory path within the repo.
+   * @returns {Promise<Array<{name: string, path: string, type: string, sha: string}>>}
+   */
   async tree(repo, opts = {}) {
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.repos.getContent({
@@ -460,6 +758,12 @@ export class GitHubHub extends BaseHub {
 
   // --- Repository ---
 
+  /**
+   * Get repository metadata.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @returns {Promise<{name: string, description: string, default_branch: string, private: boolean, url: string}>}
+   */
   async repo(repo) {
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.repos.get({ owner, repo: name });
@@ -472,12 +776,29 @@ export class GitHubHub extends BaseHub {
     };
   }
 
+  /**
+   * Get branch metadata.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {string} name - Branch name.
+   * @returns {Promise<{name: string, sha: string, protected: boolean}>}
+   */
   async branch(repo, name) {
     const [owner, repoName] = this.parse(repo);
     const { data } = await this.client.repos.getBranch({ owner, repo: repoName, branch: name });
     return { name: data.name, sha: data.commit.sha, protected: data.protected };
   }
 
+  /**
+   * Create a new branch from an existing branch or the default branch.
+   * Waits for the branch to be visible via the API before returning.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {object} opts - Fork options.
+   * @param {string} opts.name - New branch name.
+   * @param {string} [opts.from] - Source branch name (defaults to repo's default branch).
+   * @returns {Promise<{name: string, sha: string}>}
+   */
   async fork(repo, opts) {
     const [owner, name] = this.parse(repo);
     const sha = opts.from
@@ -489,11 +810,28 @@ export class GitHubHub extends BaseHub {
       ref: `refs/heads/${opts.name}`,
       sha
     });
+
+    const self = this;
+    const branchName = opts.name;
+
+    // Verify the branch is visible via the branches endpoint
+    await this._settle(async function visible() {
+      return self.branch(repo, branchName);
+    }, `branch ${branchName}`);
+
     return { name: opts.name, sha };
   }
 
   // --- Labels ---
 
+  /**
+   * Add labels to an issue or pull request.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Issue or PR number.
+   * @param {string[]} labels - Label names to add.
+   * @returns {Promise<void>}
+   */
   async label(repo, number, labels) {
     const [owner, name] = this.parse(repo);
     await this.client.issues.addLabels({
@@ -645,14 +983,17 @@ export class GitHubHub extends BaseHub {
 
   /**
    * Create a draft issue on a GitHub Projects V2 board.
+   * Requires scoping via as(identity, role). Auto-appends signature.
    *
    * @param {string} boardId - Project V2 node ID.
    * @param {object} opts
    * @param {string} opts.title - Draft title.
    * @param {string} [opts.body] - Draft body.
    * @returns {Promise<{id: string}>}
+   * @throws {Error} When hub is not scoped via as().
    */
   async draft(boardId, opts) {
+    this._guard('draft');
     const mutation = `mutation($projectId: ID!, $title: String!, $body: String) {
       addProjectV2DraftIssue(input: { projectId: $projectId, title: $title, body: $body }) {
         projectItem { id }
@@ -662,10 +1003,20 @@ export class GitHubHub extends BaseHub {
     const result = await this.client.graphql(mutation, {
       projectId: boardId,
       title: opts.title,
-      body: opts.body ?? ''
+      body: this._stamp(opts.body ?? '')
     });
 
-    return { id: result.addProjectV2DraftIssue.projectItem.id };
+    const created = { id: result.addProjectV2DraftIssue.projectItem.id };
+    const self = this;
+
+    // GraphQL project boards are especially slow to settle — use a
+    // longer base delay to avoid burning API quota on retries.
+    await this._settle(async function visible() {
+      const list = await self.drafts(boardId);
+      return list.some(function match(d) { return d.id === created.id; });
+    }, `draft ${created.id}`, { base: 500 });
+
+    return created;
   }
 
   /**
@@ -678,16 +1029,54 @@ export class GitHubHub extends BaseHub {
    * @returns {Promise<{number: number, title: string}>}
    */
   async promote(boardId, draftId, repo) {
-    // Read the draft content
-    const allDrafts = await this.drafts(boardId);
-    const target = allDrafts.find(function match(d) { return d.id === draftId; });
-    if (!target) throw new Error(`Draft "${draftId}" not found on board`);
+    // Fetch the draft content by node ID directly — avoids the list
+    // endpoint which suffers from severe GraphQL eventual consistency
+    // delays (30-60s+ for Projects V2 items).
+    const self = this;
+    let target;
 
-    // Create a real issue
-    const issue = await this.open(repo, { title: target.title, body: target.body });
+    await this._settle(async function fetchDraft() {
+      const query = `query($id: ID!) {
+        node(id: $id) {
+          ... on ProjectV2Item {
+            id
+            content {
+              ... on DraftIssue { title body }
+              __typename
+            }
+          }
+        }
+      }`;
+      const result = await self.client.graphql(query, { id: draftId });
+      const content = result.node?.content;
+      if (content?.__typename !== 'DraftIssue') return false;
+      target = { id: draftId, title: content.title, body: content.body ?? '' };
+      return true;
+    }, `promote draft ${draftId}`);
+
+    if (!target) throw new Error(`Draft "${draftId}" not found after retries`);
+
+    // Create a real issue directly — the draft body already carries the
+    // original author's signature, so we bypass open() to avoid double-stamping
+    // and the scoping guard (promote is an infrastructure/conversion method).
+    const [owner, name] = this.parse(repo);
+    const { data: issueData } = await this.client.issues.create({
+      owner, repo: name,
+      title: target.title,
+      body: target.body
+    });
+    const issue = normalize.issue(issueData);
+
+    // Wait for the issue to be indexed
+    const client = this.client;
+    await this._settle(async function visible() {
+      const { data: list } = await client.issues.listForRepo({
+        owner, repo: name, state: 'open', per_page: 100
+      });
+      return list.some(function match(i) { return i.number === issue.number; });
+    }, `promoted issue #${issue.number}`);
 
     // Add the issue to the project board
-    const [owner, name] = this.parse(repo);
     const repoQuery = `query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
         issue(number: $number) { id }
@@ -764,103 +1153,4 @@ export class GitHubHub extends BaseHub {
     });
   }
 
-  /**
-   * Return comments on a PR posted after a given timestamp.
-   * The caller is responsible for filtering out agent comments.
-   *
-   * @param {string} repo - "owner/name" repository.
-   * @param {number} number - PR number.
-   * @param {string} since - ISO timestamp; only comments after this are returned.
-   * @returns {Promise<Array<{id: number, body: string, author: string, created: string}>>}
-   */
-  async pending(repo, number, since) {
-    const all = await this.comments(repo, number);
-    return all.filter(function afterGate(c) {
-      return c.created > since;
-    });
-  }
-
-  // --- Convenience Methods ---
-
-  /**
-   * Post a claim comment on an issue.
-   *
-   * @param {string} repo - "owner/name" repository.
-   * @param {number} number - Issue number.
-   * @param {object} identity - Agent identity with a `name` property.
-   * @returns {Promise<object>} The created comment.
-   */
-  async claim(repo, number, identity) {
-    return this.comment(repo, number, `Claimed by **${identity.name}**`);
-  }
-
-  /**
-   * Determine who claimed an issue first by checking the first comment.
-   *
-   * @param {string} repo - "owner/name" repository.
-   * @param {number} number - Issue number.
-   * @returns {Promise<string|null>} Author of the first claim comment, or null.
-   */
-  async claimant(repo, number) {
-    const allComments = await this.comments(repo, number);
-    const claimComment = allComments.find(function isClaim(c) {
-      return c.body.includes('Claimed by');
-    });
-    return claimComment?.author ?? null;
-  }
-
-  /**
-   * Post a sign-off comment on a PR.
-   *
-   * @param {string} repo - "owner/name" repository.
-   * @param {number} number - PR number.
-   * @param {object} identity - Agent identity with a `name` property.
-   * @returns {Promise<object>} The created comment.
-   */
-  async signoff(repo, number, identity) {
-    return this.comment(repo, number, `Approved by **${identity.name}**`);
-  }
-
-  /**
-   * Discover existing GitHub workflow templates in a repository.
-   *
-   * @param {string} repo - "owner/name" repository.
-   * @returns {Promise<object>} Map of template types to paths found.
-   */
-  async discover(repo) {
-    const templates = { pr: null, issue: null, codeowners: null, contributing: null, config: null };
-    const checks = [
-      ['.github/pull_request_template.md', 'pr'],
-      ['.github/PULL_REQUEST_TEMPLATE.md', 'pr'],
-      ['.github/ISSUE_TEMPLATE', 'issue'],
-      ['CODEOWNERS', 'codeowners'],
-      ['CONTRIBUTING.md', 'contributing'],
-      ['loreli.yml', 'config']
-    ];
-
-    for (const [path, key] of checks) {
-      try {
-        await this.read(repo, path);
-        templates[key] = path;
-      } catch { /* not found */ }
-    }
-
-    return templates;
-  }
-
-  /**
-   * Commit scaffolding files to a repository's .github/ directory.
-   *
-   * @param {string} repo - "owner/name" repository.
-   * @param {Array<{path: string, content: string}>} files - Files to commit.
-   * @returns {Promise<void>}
-   */
-  async scaffold(repo, files) {
-    for (const file of files) {
-      await this.write(repo, file.path, {
-        content: file.content,
-        message: `chore: scaffold ${file.path}`
-      });
-    }
-  }
 }

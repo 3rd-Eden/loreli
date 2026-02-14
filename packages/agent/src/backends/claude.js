@@ -1,11 +1,38 @@
+import { writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
-import { resolve } from '../models.js';
+import { resolve, env, format } from '../models.js';
+import { logger } from 'loreli/log';
+
+const log = logger('claude');
+
+/**
+ * Interval for polling pane content during readiness detection.
+ * @type {number}
+ */
+const READY_POLL = 1000;
+
+/**
+ * Maximum time to wait for the Claude CLI to become ready.
+ * @type {number}
+ */
+const READY_TIMEOUT = 60000;
 
 /**
  * Claude Code CLI backend. Interactive: stays running in a tmux pane.
  *
- * Spawns `claude` with agent team flags. The agent remains alive across
- * the full claim-work-review-merge cycle, receiving messages via tmux send-keys.
+ * Uses `--dangerously-skip-permissions` to bypass ALL startup dialogs
+ * (workspace trust, permission bypass, "continue anyway"). This flag
+ * eliminates the need for fragile interactive dialog navigation.
+ *
+ * Uses `--mcp-config` to load the scaffolded `.mcp.json` that points
+ * back to the Loreli MCP server. The agent discovers Loreli tools
+ * automatically on startup.
+ *
+ * After the CLI is ready (welcome banner visible), prompts are
+ * delivered via file-based send (multi-line) or tmux send-keys
+ * (single-line).
  *
  * @extends CliAgent
  */
@@ -16,37 +43,153 @@ export class ClaudeBackend extends CliAgent {
    * @param {string} opts.role - Agent role.
    * @param {string} opts.cwd - Working directory.
    * @param {string} [opts.model='balanced'] - Model alias or exact string.
-   * @param {string} [opts.prompt] - Initial prompt/instructions.
+   * @param {object} [opts.config] - Config instance for model resolution.
+   * @param {string} [opts.session='loreli'] - Tmux session name.
    */
   constructor(opts) {
-    const model = resolve(opts.model ?? 'balanced', 'anthropic');
+    const model = resolve(opts.model ?? 'balanced', 'claude', 'anthropic', opts.config);
 
     super({
       ...opts,
-      command: buildCommand(opts.identity, model, opts.prompt),
+      command: buildCommand(model, opts.cwd),
       oneshot: false
     });
 
     /** @type {string} Resolved model identifier. */
     this.model = model;
+
+    /** @type {object|undefined} Backend-specific environment variables. */
+    this._env = env('claude', opts.config);
+  }
+
+  /**
+   * Spawn the Claude CLI and wait for readiness.
+   *
+   * Uses a launcher script executed via `tmux new-window` (or as the
+   * initial session window) to bypass shell initialization entirely.
+   * The user's `.zshrc` (or equivalent) may contain interactive prompts
+   * that intercept the first input and prevent Claude from starting.
+   *
+   * All trust and permission dialogs are skipped by
+   * `--dangerously-skip-permissions` in the command — no interactive
+   * navigation is needed.
+   *
+   * @returns {Promise<void>}
+   */
+  async spawn() {
+    const script = await this._script(`exec ${this.command}`, format(this._env));
+    this.paneId = await this._launch(script);
+
+    log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
+    this.transition('spawned');
+
+    await this._navigate();
+  }
+
+  /**
+   * Wait for Claude CLI to finish initializing.
+   *
+   * The `--dangerously-skip-permissions` flag still presents a TUI
+   * confirmation dialog with "No, exit" / "Yes, I accept". This method
+   * detects the dialog, navigates to "Yes, I accept" (Down arrow),
+   * and presses Enter — then waits for the welcome banner.
+   *
+   * @returns {Promise<void>}
+   */
+  async _navigate() {
+    const deadline = Date.now() + READY_TIMEOUT;
+    const name = this.identity?.name ?? '?';
+    let accepted = false;
+
+    while (Date.now() < deadline) {
+      const output = await this.tmux.capture(this.paneId);
+
+      // Detect the bypass-permissions TUI confirmation dialog.
+      // The cursor defaults to "No, exit" — we need Down then Enter
+      // to select "Yes, I accept".
+      if (!accepted && output.includes('Yes, I accept')) {
+        log.info(`${name} accepting bypass-permissions dialog`);
+        await this.tmux.keys(this.paneId, 'Down');
+        await new Promise(function pause(r) { setTimeout(r, 300); });
+        await this.tmux.keys(this.paneId, 'Enter');
+        accepted = true;
+        // Continue polling for the welcome banner
+        await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
+        continue;
+      }
+
+      // Welcome banner signals Claude is ready for prompts
+      if (output.includes('Claude Code')) {
+        // Only count it if we got past the dialog (or it never appeared)
+        if (accepted || !output.includes('Bypass Permissions')) {
+          log.info(`${name} ready — Claude Code welcome banner detected`);
+          return;
+        }
+      }
+
+      await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
+    }
+
+    log.warn(`${name} readiness timeout after ${READY_TIMEOUT}ms — proceeding anyway`);
+  }
+
+  /**
+   * Send a prompt to Claude's interactive session.
+   *
+   * Multi-line prompts are written to a Markdown file and a single-line
+   * reference is sent via tmux send-keys. This avoids newline bytes
+   * being interpreted as Enter and fragmenting the prompt.
+   *
+   * Single-line messages are sent directly via send-keys.
+   *
+   * @param {string} message - The prompt text.
+   * @returns {Promise<void>}
+   */
+  async send(message) {
+    if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
+
+    if (!message.includes('\n')) {
+      await this.tmux.send(this.paneId, message);
+      return;
+    }
+
+    const file = join(this.cwd, `.loreli-task-${Date.now()}.md`);
+    await writeFile(file, message, 'utf8');
+    log.info(`${this.identity?.name ?? '?'} prompt written to ${file}`);
+
+    await this.tmux.send(this.paneId,
+      `Read the complete task instructions from ${file} and execute them. Follow every instruction precisely.`
+    );
   }
 }
 
 /**
  * Build the claude CLI command string.
  *
- * @param {object} identity - Agent identity.
+ * Flags:
+ * - `--dangerously-skip-permissions`: bypass all trust/permission dialogs
+ * - `--mcp-config .mcp.json`: load scaffolded Loreli MCP config
+ * - `--model`: resolved model identifier
+ *
+ * No `--prompt` flag — prompts are delivered via `send()` after spawn
+ * to avoid shell injection risks from unescaped special characters.
+ *
  * @param {string} model - Resolved model identifier.
- * @param {string} [prompt] - Initial prompt.
+ * @param {string} [cwd] - Working directory (for --mcp-config path).
  * @returns {string} CLI command string.
  */
-function buildCommand(identity, model, prompt) {
+function buildCommand(model, cwd) {
   const parts = [
     'claude',
+    '--dangerously-skip-permissions',
     `--model ${model}`
   ];
 
-  if (prompt) parts.push(`--prompt "${prompt.replace(/"/g, '\\"')}"`);
+  // Only add --mcp-config when the scaffolded file exists. A missing
+  // file causes Claude CLI to hang indefinitely with zero output,
+  // blocking _navigate() for the full READY_TIMEOUT.
+  const mcpPath = cwd ? join(cwd, '.mcp.json') : null;
+  if (mcpPath && existsSync(mcpPath)) parts.push(`--mcp-config ${mcpPath}`);
 
   return parts.join(' ');
 }

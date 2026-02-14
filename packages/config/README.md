@@ -124,6 +124,30 @@ merge:
 # --- Agent defaults ---
 model: balanced              # fast | balanced | powerful | exact model string
 
+# --- Backend model overrides ---
+# Override model IDs per backend/tier/provider. See agent README for defaults.
+# backends:
+#   claude:
+#     models:
+#       fast:
+#         anthropic: claude-haiku-4-5-20251001
+#       balanced:
+#         anthropic: claude-sonnet-4-5-20250929
+#       powerful:
+#         anthropic: claude-opus-4-5-20251101
+#     env:
+#       ANTHROPIC_BASE_URL: https://your-proxy.example.com/v1
+#   codex:
+#     models:
+#       fast:
+#         openai: gpt-5-mini
+#       balanced:
+#         openai: gpt-5.1-codex
+#       powerful:
+#         openai: gpt-5.2-pro
+#     env:
+#       OPENAI_BASE_URL: https://your-proxy.example.com/v1
+
 # --- Timeouts (ms) ---
 timeouts:
   stall: 600000              # 10 min — agent stall detection
@@ -151,6 +175,16 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `theme` | `transformers` | Agent naming theme |
 | `reviewers` | `[]` | Human reviewers (empty = auto-merge) |
 | `model` | `balanced` | Default model alias |
+| `backends.claude.models.fast.anthropic` | `claude-haiku-4-5-20251001` | Claude fast tier |
+| `backends.claude.models.balanced.anthropic` | `claude-sonnet-4-5-20250929` | Claude balanced tier |
+| `backends.claude.models.powerful.anthropic` | `claude-opus-4-5-20251101` | Claude powerful tier |
+| `backends.codex.models.fast.openai` | `gpt-5-mini` | Codex fast tier |
+| `backends.codex.models.balanced.openai` | `gpt-5.1-codex` | Codex balanced tier |
+| `backends.codex.models.powerful.openai` | `gpt-5.2-pro` | Codex powerful tier |
+| `backends.cursor.models.fast.anthropic` | `sonnet-4.5` | Cursor fast anthropic |
+| `backends.cursor.models.balanced.anthropic` | `sonnet-4.5-thinking` | Cursor balanced anthropic |
+| `backends.cursor.models.powerful.anthropic` | `opus-4.6-thinking` | Cursor powerful anthropic |
+| `backends.{name}.env` | *(none)* | Backend-specific env var overrides (flat string map) |
 | `merge.method` | `squash` | PR merge method |
 | `merge.gate` | `auto` | Merge gate mode |
 | `merge.base` | `main` | Default PR base branch |
@@ -183,7 +217,71 @@ Additional env vars recognized by other packages but not routed through `Config.
 
 Copy `.env.example` from the project root to `.env` for local development. See the root README for the full list.
 
-## Validation
+## Backend Environment Variables
+
+Each backend can declare environment variable overrides in `loreli.yml` under `backends.{name}.env`. These are exported in launcher scripts before spawning the CLI agent in tmux.
+
+At runtime, the agent package's `models.env()` function merges two layers:
+
+1. **Inherited** — `process.env` vars matching the backend's known prefixes are collected automatically
+2. **Config overrides** — `backends.{name}.env` from `loreli.yml` or `config.merge()` take precedence on key collision
+
+| Backend | Inherited Prefixes |
+|---------|-------------------|
+| `claude` | `ANTHROPIC_*`, `CLAUDE_*` |
+| `codex` | `OPENAI_*`, `CODEX_*` |
+| `cursor` | `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `CURSOR_*` |
+
+This means critical variables like `ANTHROPIC_BASE_URL` (proxy URL), `ANTHROPIC_AUTH_TOKEN`, and `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` are forwarded from the orchestrator's environment into tmux-spawned agents without explicit config — but can be overridden in `loreli.yml` when needed:
+
+```yaml
+backends:
+  claude:
+    env:
+      ANTHROPIC_BASE_URL: https://your-proxy.example.com/v1
+  codex:
+    env:
+      OPENAI_BASE_URL: https://your-proxy.example.com/v1
+```
+
+The `env` section is a flat string-to-string map. Non-string values and empty objects are silently discarded by schema validation.
+
+## Input Validation (`check`)
+
+The `check` module provides strict validators for tool arguments, preventing invalid inputs before any side effects occur. All validators throw descriptive errors on invalid input and return the validated value on success.
+
+```js
+import { check } from 'loreli/config';
+
+check.repo('owner/repo');     // returns 'owner/repo'
+check.repo('invalid');         // throws: Invalid repository format
+
+check.name('optimus-0');       // returns 'optimus-0'
+check.name('x'.repeat(65));   // throws: Agent name too long
+
+check.role('action');          // returns 'action'
+check.role('admin');           // throws: Invalid role
+
+check.theme('transformers');   // returns 'transformers'
+check.provider('anthropic');   // returns 'anthropic'
+check.positive(42, 'PR');      // returns 42
+check.positive(-1, 'count');  // throws: count must be a positive number
+```
+
+### API
+
+| Function | Rule | Error |
+|----------|------|-------|
+| `check.repo(str)` | `owner/name` format, alphanumeric + `.` `-` `_` | `Invalid repository format` |
+| `check.name(str)` | `[A-Za-z0-9_-]+`, max 64 chars | `Agent name too long` / `Invalid agent name` |
+| `check.role(str)` | `planner` \| `action` \| `reviewer` | `Invalid role` |
+| `check.theme(str)` | `transformers` \| `pokemon` \| `marvel` \| `digimon` | `Invalid theme` |
+| `check.provider(str)` | `openai` \| `anthropic` \| `multi` | `Invalid provider` |
+| `check.positive(n, label)` | Finite positive number | `{label} must be a positive number` |
+
+All validators follow the pattern: required string → format check → return validated value. `null`, `undefined`, and empty strings are rejected with "required" errors.
+
+## Schema Validation
 
 The `validate(raw)` function normalizes raw YAML content:
 

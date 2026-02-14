@@ -1,15 +1,39 @@
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFile, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { Tmux } from '../src/index.js';
 
 /**
  * Integration tests for the Tmux class.
- * These tests require tmux to be installed on the system.
+ *
+ * These exercise the real tmux binary — no mocks, no stubs, no fakes.
+ * Each test creates real sessions, panes, and processes.
+ *
+ * Session names are PID-scoped to prevent collisions when multiple
+ * test runs execute in parallel.
+ *
+ * IMPORTANT: Tests are sequential ({ concurrency: 1 }) because they
+ * share a tmux server. Concurrent creates/kills on the same session
+ * name would race.
  */
 
 const SESSION = `loreli-test-${process.pid}`;
 
-describe('loreli/tmux', function loreliTmux() {
+describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
+  let tmux;
+
+  before(function setup(t) {
+    if (!Tmux.available()) {
+      t.skip('tmux not available');
+      return;
+    }
+    tmux = new Tmux();
+  });
+
+  // ── Static ──────────────────────────────────────────────
+
   describe('.available', function available() {
     it('returns a boolean indicating tmux is on PATH', function checksPath() {
       const result = Tmux.available();
@@ -19,24 +43,15 @@ describe('loreli/tmux', function loreliTmux() {
 
   describe('constructor', function constructor() {
     it('creates an instance when tmux is installed', function createsInstance() {
-      const tmux = new Tmux();
-      assert.ok(tmux instanceof Tmux);
+      const t = new Tmux();
+      assert.ok(t instanceof Tmux);
     });
   });
 
+  // ── Session lifecycle ───────────────────────────────────
+
   describe('session lifecycle', function sessionLifecycle() {
-    let tmux;
-
-    before(function setup(t) {
-      if (!Tmux.available()) {
-        t.skip('tmux not available');
-        return;
-      }
-      tmux = new Tmux();
-    });
-
     afterEach(async function cleanup() {
-      // Attempt to clean up the test session after each test
       try { await tmux.kill(SESSION); } catch { /* ignore */ }
     });
 
@@ -51,7 +66,7 @@ describe('loreli/tmux', function loreliTmux() {
         await tmux.create(SESSION);
         await assert.rejects(
           () => tmux.create(SESSION),
-          { message: /already exists|duplicate/ }
+          { message: /already exists/ }
         );
       });
     });
@@ -67,25 +82,22 @@ describe('loreli/tmux', function loreliTmux() {
       it('throws when session does not exist', async function throwsOnMissing() {
         await assert.rejects(
           () => tmux.kill('nonexistent-session-loreli-test'),
-          (err) => err instanceof Error
+          function isError(err) { return err instanceof Error; }
         );
       });
     });
 
     describe('#list', function list() {
-      it('returns an array of session names', async function listsSessions() {
+      it('returns an array containing the created session', async function listsSessions() {
         await tmux.create(SESSION);
         const sessions = await tmux.list();
         assert.ok(Array.isArray(sessions));
         assert.ok(sessions.includes(SESSION));
       });
 
-      it('returns empty array when no sessions exist', async function emptyList() {
-        // Kill all test sessions to ensure a clean state
+      it('does not include a killed session', async function excludesKilled() {
         try { await tmux.kill(SESSION); } catch { /* ignore */ }
         const sessions = await tmux.list();
-        assert.ok(Array.isArray(sessions));
-        // Our test session should not appear
         assert.ok(!sessions.includes(SESSION));
       });
     });
@@ -100,18 +112,31 @@ describe('loreli/tmux', function loreliTmux() {
         assert.equal(await tmux.has('nonexistent-session-loreli-test'), false);
       });
     });
+
+    describe('kill→recreate race', function killRecreate() {
+      it('can recreate a session immediately after killing it', async function immediateRecreate() {
+        await tmux.create(SESSION);
+        await tmux.kill(SESSION);
+        // This is the exact pattern resetTestSession() uses — the session
+        // name must be available immediately after kill returns.
+        await tmux.create(SESSION);
+        assert.equal(await tmux.has(SESSION), true);
+      });
+
+      it('survives 10 rapid kill→recreate cycles', async function rapidCycles() {
+        for (let i = 0; i < 10; i++) {
+          try { await tmux.kill(SESSION); } catch { /* may not exist on first */ }
+          await tmux.create(SESSION);
+          assert.equal(await tmux.has(SESSION), true, `cycle ${i} failed`);
+        }
+      });
+    });
   });
 
-  describe('pane management', function paneManagement() {
-    let tmux;
-    let paneId;
+  // ── Pane management (split) ─────────────────────────────
 
-    before(async function setup(t) {
-      if (!Tmux.available()) {
-        t.skip('tmux not available');
-        return;
-      }
-      tmux = new Tmux();
+  describe('pane management (split)', function paneManagement() {
+    before(async function setup() {
       await tmux.create(SESSION);
     });
 
@@ -121,15 +146,15 @@ describe('loreli/tmux', function loreliTmux() {
 
     describe('#split', function split() {
       it('creates a new pane and returns a pane ID', async function createsPane() {
-        paneId = await tmux.split(SESSION);
+        const paneId = await tmux.split(SESSION);
         assert.ok(typeof paneId === 'string');
         assert.ok(paneId.startsWith('%'));
+        await tmux.killPane(paneId);
       });
 
       it('accepts cwd option', async function acceptsCwd() {
         const id = await tmux.split(SESSION, { cwd: '/tmp' });
         assert.ok(typeof id === 'string');
-        // Cleanup
         await tmux.killPane(id);
       });
 
@@ -141,23 +166,23 @@ describe('loreli/tmux', function loreliTmux() {
     });
 
     describe('#panes', function panes() {
-      it('lists panes in a session', async function listsPanes() {
+      it('lists panes in a session with metadata', async function listsPanes() {
         const result = await tmux.panes(SESSION);
         assert.ok(Array.isArray(result));
         assert.ok(result.length >= 1);
         assert.ok(Object.hasOwn(result[0], 'id'));
+        assert.ok(Object.hasOwn(result[0], 'pid'));
+        assert.ok(Object.hasOwn(result[0], 'active'));
       });
     });
 
     describe('#send', function send() {
-      it('sends keys to a pane', async function sendsKeys() {
+      it('sends keys to a pane and output is capturable', async function sendsKeys() {
         const id = await tmux.split(SESSION);
-        // Send a simple echo command
-        await tmux.send(id, 'echo LORELI_TEST_MARKER');
-        // Give it a moment to execute
-        await new Promise(function wait(r) { setTimeout(r, 300); });
+        await tmux.send(id, 'echo LORELI_SEND_MARKER');
+        await new Promise(function wait(r) { setTimeout(r, 500); });
         const output = await tmux.capture(id);
-        assert.ok(output.includes('LORELI_TEST_MARKER'));
+        assert.ok(output.includes('LORELI_SEND_MARKER'));
         await tmux.killPane(id);
       });
     });
@@ -178,27 +203,508 @@ describe('loreli/tmux', function loreliTmux() {
         assert.equal(result, true);
         await tmux.killPane(id);
       });
+
+      it('returns false for a killed pane', async function killedPane() {
+        const id = await tmux.split(SESSION);
+        await tmux.killPane(id);
+        const result = await tmux.alive(id);
+        assert.equal(result, false);
+      });
     });
 
     describe('#killPane', function killPaneTest() {
       it('kills a specific pane', async function killsPane() {
         const id = await tmux.split(SESSION);
         await tmux.killPane(id);
-        // Pane should no longer be alive
         const result = await tmux.alive(id);
         assert.equal(result, false);
       });
     });
 
     describe('#set', function set() {
-      it('sets a pane option', async function setsOption() {
+      it('sets a pane option without error', async function setsOption() {
         const id = await tmux.split(SESSION);
-        // remain-on-exit is the critical option for one-shot backends
         await tmux.set(id, 'remain-on-exit', 'on');
-        // No assertion on the value -- if it doesn't throw, it worked
+        // If it didn't throw, the option was accepted
         assert.ok(true);
         await tmux.killPane(id);
       });
+    });
+  });
+
+  // ── Window management ───────────────────────────────────
+  //
+  // This is the pattern backends actually use. Claude and Codex both
+  // create windows with `tmux.window(session, { command: script })`
+  // rather than split + send-keys. These tests were entirely missing,
+  // which is why orchestrator tests were failing on window-related bugs.
+
+  describe('window management', function windowManagement() {
+    beforeEach(async function setup() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+      await tmux.create(SESSION);
+    });
+
+    afterEach(async function teardown() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+    });
+
+    describe('#window', function windowSuite() {
+      it('creates a new window and returns a pane ID', async function createsWindow() {
+        const paneId = await tmux.window(SESSION);
+        assert.ok(typeof paneId === 'string');
+        assert.ok(paneId.startsWith('%'));
+      });
+
+      it('accepts cwd option', async function acceptsCwd() {
+        const paneId = await tmux.window(SESSION, { cwd: '/tmp' });
+        assert.ok(paneId.startsWith('%'));
+
+        // The new window spawns a shell that needs startup time before
+        // it can accept input. Poll until pwd output appears.
+        await tmux.send(paneId, 'pwd');
+        const deadline = Date.now() + 5000;
+        let output = '';
+        while (Date.now() < deadline) {
+          await new Promise(function wait(r) { setTimeout(r, 300); });
+          output = await tmux.capture(paneId);
+          if (output.includes('/tmp') || output.includes('/private/tmp')) break;
+        }
+        assert.ok(output.includes('/tmp') || output.includes('/private/tmp'),
+          `Expected /tmp in output, got: ${output}`);
+      });
+
+      it('runs a command directly when opts.command is provided', async function runsCommand() {
+        const paneId = await tmux.window(SESSION, {
+          command: '/bin/echo LORELI_WINDOW_MARKER'
+        });
+
+        // The command exits immediately. Without remain-on-exit the pane dies.
+        // Give it a moment to execute and (potentially) be destroyed.
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        // The pane is likely dead now — which is exactly the behavior that
+        // caught the orchestrator tests off guard.
+        const isAlive = await tmux.alive(paneId);
+        assert.equal(isAlive, false,
+          'Pane should be dead after command exits (no remain-on-exit)');
+      });
+    });
+
+    describe('window with remain-on-exit (one-shot pattern)', function oneshotPattern() {
+      it('keeps pane alive after command exits so output can be captured', async function remainOnExit() {
+        // This is exactly what CodexBackend does:
+        // 1. tmux.window(session, { command: script })
+        // 2. tmux.set(paneId, 'remain-on-exit', 'on')
+        // 3. ...later... tmux.capture(paneId) to get output
+
+        const paneId = await tmux.window(SESSION, {
+          command: '/bin/echo CODEX_OUTPUT_MARKER'
+        });
+        await tmux.set(paneId, 'remain-on-exit', 'on');
+
+        // Wait for the command to finish
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        // Pane should still exist because remain-on-exit is set
+        const output = await tmux.capture(paneId);
+        assert.ok(output.includes('CODEX_OUTPUT_MARKER'),
+          `Expected marker in captured output, got: ${output}`);
+      });
+
+      it('marks pane as dead but capturable after process exits', async function deadButCapturable() {
+        const paneId = await tmux.window(SESSION, {
+          command: '/bin/echo DEAD_CAPTURE_TEST'
+        });
+        await tmux.set(paneId, 'remain-on-exit', 'on');
+
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        // alive() should report the pane's process is dead
+        const isAlive = await tmux.alive(paneId);
+        assert.equal(isAlive, false, 'Process should be dead');
+
+        // But capture should still work
+        const output = await tmux.capture(paneId);
+        assert.ok(output.includes('DEAD_CAPTURE_TEST'),
+          'Capture should still return output from dead pane with remain-on-exit');
+      });
+    });
+
+    describe('window with launcher script (backend pattern)', function launcherPattern() {
+      let tmpDir;
+
+      beforeEach(async function createTmp() {
+        tmpDir = await mkdtemp(join(tmpdir(), 'loreli-tmux-test-'));
+      });
+
+      afterEach(async function cleanupTmp() {
+        await rm(tmpDir, { recursive: true, force: true });
+      });
+
+      it('executes a launcher script like claude/codex backends do', async function launcherScript() {
+        // This replicates what both ClaudeBackend.spawn() and CodexBackend.spawn() do:
+        // 1. Write a shell script
+        // 2. tmux.window(session, { cwd, command: script })
+
+        const script = join(tmpDir, 'launcher.sh');
+        await writeFile(script, `#!/bin/sh\necho "LAUNCHER_OUTPUT"\n`, { mode: 0o755 });
+
+        const paneId = await tmux.window(SESSION, {
+          cwd: tmpDir,
+          command: script
+        });
+        await tmux.set(paneId, 'remain-on-exit', 'on');
+
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        const output = await tmux.capture(paneId);
+        assert.ok(output.includes('LAUNCHER_OUTPUT'),
+          `Expected launcher output, got: ${output}`);
+      });
+
+      it('exports environment variables from launcher script', async function launcherEnv() {
+        // Backends export env vars (ANTHROPIC_BASE_URL, OPENAI_BASE_URL) before exec.
+        // Verify the env export pattern works in a tmux window.
+
+        const script = join(tmpDir, 'env-launcher.sh');
+        await writeFile(script,
+          `#!/bin/sh\nexport LORELI_TEST_VAR="env_marker_42"\necho $LORELI_TEST_VAR\n`,
+          { mode: 0o755 }
+        );
+
+        const paneId = await tmux.window(SESSION, {
+          cwd: tmpDir,
+          command: script
+        });
+        await tmux.set(paneId, 'remain-on-exit', 'on');
+
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        const output = await tmux.capture(paneId);
+        assert.ok(output.includes('env_marker_42'),
+          `Expected env marker in output, got: ${output}`);
+      });
+    });
+  });
+
+  // ── keys() ──────────────────────────────────────────────
+  //
+  // Claude's _navigate() uses keys() to send Down/Enter to TUI dialogs.
+  // This was completely untested.
+
+  describe('#keys', function keysSuite() {
+    before(async function setup() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+      await tmux.create(SESSION);
+    });
+
+    after(async function teardown() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+    });
+
+    it('sends raw key sequences without appending Enter', async function rawKeys() {
+      const paneId = await tmux.split(SESSION);
+
+      // Type characters one at a time using keys() — no Enter appended
+      await tmux.keys(paneId, 'e', 'c', 'h', 'o', ' ', 'K', 'E', 'Y', 'S', '_', 'T', 'E', 'S', 'T');
+      // Now manually send Enter
+      await tmux.keys(paneId, 'Enter');
+
+      await new Promise(function wait(r) { setTimeout(r, 500); });
+      const output = await tmux.capture(paneId);
+      assert.ok(output.includes('KEYS_TEST'),
+        `Expected KEYS_TEST in output, got: ${output}`);
+
+      await tmux.killPane(paneId);
+    });
+  });
+
+  // ── command() ───────────────────────────────────────────
+  //
+  // Reports the current foreground process in a pane. Never tested.
+
+  describe('#command', function commandSuite() {
+    before(async function setup() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+      await tmux.create(SESSION);
+    });
+
+    after(async function teardown() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+    });
+
+    it('returns a string for the current pane command', async function returnsCommand() {
+      const paneId = await tmux.split(SESSION);
+      const cmd = await tmux.command(paneId);
+      assert.equal(typeof cmd, 'string');
+      assert.ok(cmd.length > 0, 'Should report a shell process name');
+      await tmux.killPane(paneId);
+    });
+
+    it('returns the process running in the pane', async function reportsProcess() {
+      // Run a long-lived command via window so we can check what process is there
+      const paneId = await tmux.window(SESSION, {
+        command: '/bin/sleep 30'
+      });
+
+      await new Promise(function wait(r) { setTimeout(r, 300); });
+      const cmd = await tmux.command(paneId);
+      assert.ok(cmd.includes('sleep'), `Expected 'sleep' in command, got: '${cmd}'`);
+      await tmux.killPane(paneId);
+    });
+
+    it('returns empty string for a dead pane', async function deadPane() {
+      const paneId = await tmux.split(SESSION);
+      await tmux.killPane(paneId);
+      const cmd = await tmux.command(paneId);
+      assert.equal(cmd, '');
+    });
+  });
+
+  // ── create() with options ────────────────────────────────
+
+  describe('create with options', function createWithOptions() {
+    afterEach(async function teardown() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+    });
+
+    it('accepts width and height options', async function dimensions() {
+      await tmux.create(SESSION, { width: 200, height: 50 });
+      assert.equal(await tmux.has(SESSION), true);
+    });
+
+    it('accepts a command and returns the pane ID', async function withCommand() {
+      const paneId = await tmux.create(SESSION, {
+        command: '/bin/sleep 30'
+      });
+      assert.ok(typeof paneId === 'string');
+      assert.ok(paneId.startsWith('%'));
+      assert.equal(await tmux.alive(paneId), true);
+    });
+
+    it('accepts cwd with command', async function cwdWithCommand() {
+      const paneId = await tmux.create(SESSION, {
+        cwd: '/tmp',
+        command: '/bin/sleep 30'
+      });
+      assert.ok(paneId.startsWith('%'));
+    });
+
+    it('returns void when no command is provided', async function noCommand() {
+      const result = await tmux.create(SESSION);
+      assert.equal(result, undefined);
+    });
+
+    it('auto-destroys session when command-based initial window dies', async function autoDestroy() {
+      // This is the key behavioral test: when the first agent IS the
+      // session's initial window, tmux auto-destroys the session when
+      // the process exits. No garbage default window, no orphans.
+      const paneId = await tmux.create(SESSION, {
+        command: '/bin/echo done'
+      });
+
+      // Wait for the process to exit and tmux to clean up
+      await new Promise(function wait(r) { setTimeout(r, 1000); });
+
+      assert.equal(await tmux.has(SESSION), false,
+        'Session should be auto-destroyed after the only window dies');
+    });
+
+    it('session survives when additional windows exist after initial command exits', async function survivesWithSiblings() {
+      const pane1 = await tmux.create(SESSION, {
+        command: '/bin/echo done'
+      });
+
+      // Add a second long-lived window before the first exits
+      const pane2 = await tmux.window(SESSION, {
+        command: '/bin/sleep 30'
+      });
+
+      await new Promise(function wait(r) { setTimeout(r, 1000); });
+
+      // Session should survive — pane2 is still alive
+      assert.equal(await tmux.has(SESSION), true,
+        'Session should survive while other windows exist');
+      assert.equal(await tmux.alive(pane2), true);
+    });
+  });
+
+  // ── Session tracking and lifecycle ──────────────────────
+
+  describe('session tracking', function sessionTracking() {
+    afterEach(async function teardown() {
+      // Best-effort cleanup of any sessions left behind
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+      try { await tmux.kill(`${SESSION}-2`); } catch { /* ignore */ }
+      try { await tmux.kill(`${SESSION}-3`); } catch { /* ignore */ }
+    });
+
+    describe('#owned', function ownedSuite() {
+      it('returns empty array for a fresh instance', function emptyOnNew() {
+        const fresh = new Tmux();
+        assert.deepEqual(fresh.owned(), []);
+      });
+
+      it('tracks sessions created via create()', async function tracksCreated() {
+        await tmux.create(SESSION);
+        assert.ok(tmux.owned().includes(SESSION));
+      });
+
+      it('removes sessions after kill()', async function removesKilled() {
+        await tmux.create(SESSION);
+        await tmux.kill(SESSION);
+        assert.ok(!tmux.owned().includes(SESSION));
+      });
+
+      it('does not track sessions from other instances', async function isolatedInstances() {
+        const other = new Tmux();
+        await other.create(SESSION);
+        assert.ok(!tmux.owned().includes(SESSION));
+        assert.ok(other.owned().includes(SESSION));
+        await other.kill(SESSION);
+      });
+    });
+
+    describe('#cleanup', function cleanupSuite() {
+      it('kills all sessions created by this instance', async function killsAll() {
+        const t = new Tmux();
+        await t.create(SESSION);
+        await t.create(`${SESSION}-2`);
+
+        assert.equal(t.owned().length, 2);
+
+        await t.cleanup();
+
+        assert.equal(t.owned().length, 0);
+        assert.equal(await t.has(SESSION), false);
+        assert.equal(await t.has(`${SESSION}-2`), false);
+      });
+
+      it('is safe to call when no sessions exist', async function emptyCleanup() {
+        const t = new Tmux();
+        await t.cleanup();
+        assert.deepEqual(t.owned(), []);
+      });
+
+      it('swallows errors for already-dead sessions', async function swallowsErrors() {
+        const t = new Tmux();
+        await t.create(SESSION);
+
+        // Kill behind the instance's back
+        const other = new Tmux();
+        await other.kill(SESSION);
+
+        // cleanup should not throw
+        await t.cleanup();
+        assert.deepEqual(t.owned(), []);
+      });
+    });
+
+    describe('#prune', function pruneSuite() {
+      it('kills all sessions matching the prefix', async function killsByPrefix() {
+        const t = new Tmux();
+        await t.create(SESSION);
+        await t.create(`${SESSION}-2`);
+
+        const killed = await t.prune(SESSION);
+        assert.ok(killed.includes(SESSION));
+        assert.ok(killed.includes(`${SESSION}-2`));
+        assert.equal(await t.has(SESSION), false);
+        assert.equal(await t.has(`${SESSION}-2`), false);
+      });
+
+      it('does not kill sessions that do not match the prefix', async function skipsNonMatching() {
+        const t = new Tmux();
+        await t.create(SESSION);
+        await t.create(`${SESSION}-2`);
+
+        const killed = await t.prune('nonexistent-prefix-xyzzy');
+        assert.equal(killed.length, 0);
+        assert.equal(await t.has(SESSION), true);
+        assert.equal(await t.has(`${SESSION}-2`), true);
+      });
+
+      it('returns an empty array when no sessions match', async function emptyResult() {
+        const killed = await tmux.prune('nonexistent-prefix-xyzzy');
+        assert.deepEqual(killed, []);
+      });
+    });
+  });
+
+  // ── Edge cases ──────────────────────────────────────────
+
+  describe('edge cases', function edgeCases() {
+    beforeEach(async function setup() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+      await tmux.create(SESSION);
+    });
+
+    afterEach(async function teardown() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+    });
+
+    it('capture returns empty-ish content for a brand-new pane', async function emptyCapture() {
+      const paneId = await tmux.split(SESSION);
+      const output = await tmux.capture(paneId);
+      // A new shell pane may have a prompt, but should not throw
+      assert.equal(typeof output, 'string');
+      await tmux.killPane(paneId);
+    });
+
+    it('capture throws for a non-existent pane', async function captureNonExistent() {
+      await assert.rejects(
+        () => tmux.capture('%99999'),
+        function isError(err) { return err instanceof Error; }
+      );
+    });
+
+    it('multiple windows can coexist in the same session', async function multipleWindows() {
+      const pane1 = await tmux.window(SESSION, { command: '/bin/sleep 30' });
+      const pane2 = await tmux.window(SESSION, { command: '/bin/sleep 30' });
+      const pane3 = await tmux.window(SESSION, { command: '/bin/sleep 30' });
+
+      assert.notEqual(pane1, pane2);
+      assert.notEqual(pane2, pane3);
+
+      assert.equal(await tmux.alive(pane1), true);
+      assert.equal(await tmux.alive(pane2), true);
+      assert.equal(await tmux.alive(pane3), true);
+
+      await tmux.killPane(pane1);
+      await tmux.killPane(pane2);
+      await tmux.killPane(pane3);
+    });
+
+    it('killing one window does not affect others', async function isolatedKill() {
+      const pane1 = await tmux.window(SESSION, { command: '/bin/sleep 30' });
+      const pane2 = await tmux.window(SESSION, { command: '/bin/sleep 30' });
+
+      await tmux.killPane(pane1);
+
+      assert.equal(await tmux.alive(pane1), false);
+      assert.equal(await tmux.alive(pane2), true);
+
+      await tmux.killPane(pane2);
+    });
+
+    it('set remain-on-exit BEFORE command exits preserves the pane', async function setBeforeExit() {
+      // This is the critical order for CodexBackend:
+      // window() → set(remain-on-exit) → command exits → capture()
+      // If set() comes after exit, the pane is already gone.
+
+      const paneId = await tmux.window(SESSION, {
+        command: '/bin/sh -c "sleep 1 && echo DELAYED_MARKER"'
+      });
+      // Set remain-on-exit immediately — before the process has time to finish
+      await tmux.set(paneId, 'remain-on-exit', 'on');
+
+      // Wait for the process to finish
+      await new Promise(function wait(r) { setTimeout(r, 2000); });
+
+      const output = await tmux.capture(paneId);
+      assert.ok(output.includes('DELAYED_MARKER'),
+        `Expected DELAYED_MARKER in output, got: ${output}`);
     });
   });
 });

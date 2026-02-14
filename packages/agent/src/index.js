@@ -1,12 +1,13 @@
 export { Agent } from './base.js';
 export { CliAgent } from './cli.js';
-export { Session } from './session.js';
-export { Role } from './role.js';
+export { Session, STATES, TRANSITIONS } from './session.js';
 export { BackendRegistry } from './backends/index.js';
-export { Storage } from './storage.js';
+export { Factory } from './factory.js';
 export { SamplingBackend } from './backends/sampling.js';
 export { CodexMcpBackend } from './backends/codex-mcp.js';
 export { ClaudeBackend } from './backends/claude.js';
 export { CodexBackend } from './backends/codex.js';
 export { CursorBackend } from './backends/cursor.js';
 export * as models from './models.js';
+export * as output from './output.js';
+export { prepare } from 'loreli/workspace';

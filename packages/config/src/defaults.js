@@ -27,8 +27,45 @@ export default {
     track: true,
     extra: []
   },
+  watch: {
+    interval: 60000,
+    maxRounds: 10
+  },
+  workspace: {
+    root: '/tmp',
+    cleanup: true
+  },
   tmux: {
     session: 'loreli',
     capture: 500
+  },
+  backends: {
+    claude: {
+      env: {
+        CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1'
+      },
+      models: {
+        fast: { anthropic: 'claude-haiku-4-5-20251001' },
+        balanced: { anthropic: 'claude-sonnet-4-5-20250929' },
+        powerful: { anthropic: 'claude-opus-4-5-20251101' }
+      }
+    },
+    codex: {
+      models: {
+        fast: { openai: 'gpt-5-mini' },
+        balanced: { openai: 'gpt-5.1-codex' },
+        powerful: { openai: 'gpt-5.2-pro' }
+      }
+    },
+    cursor: {
+      models: {
+        fast: { anthropic: 'sonnet-4.5', openai: 'gpt-5.3-codex-low' },
+        balanced: { anthropic: 'sonnet-4.5-thinking', openai: 'gpt-5.3-codex' },
+        powerful: { anthropic: 'opus-4.6-thinking', openai: 'gpt-5.1-codex-max' }
+      }
+    }
+  },
+  github: {
+    token: undefined
   }
 };

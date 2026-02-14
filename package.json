@@ -9,20 +9,33 @@
     "./hub": "./packages/hub/src/index.js",
     "./identity": "./packages/identity/src/index.js",
     "./agent": "./packages/agent/src/index.js",
-    "./mcp": "./packages/mcp/src/index.js",
-    "./config": "./packages/config/src/index.js"
+    "./config": "./packages/config/src/index.js",
+    "./workspace": "./packages/workspace/src/index.js",
+    "./workflow": "./packages/workflow/src/index.js",
+    "./orchestrator": "./packages/orchestrator/src/index.js",
+    "./planner": "./packages/planner/src/index.js",
+    "./action": "./packages/action/src/index.js",
+    "./review": "./packages/review/src/index.js",
+    "./session": "./packages/session/src/index.js",
+    "./test-utils": "./packages/test-utils/src/index.js",
+    "./mcp": "./packages/mcp/src/index.js"
   },
   "bin": {
     "loreli": "./bin/loreli.js"
   },
   "scripts": {
-    "test": "node --test --experimental-test-coverage packages/*/test/*.test.js"
+    "pretest": "node scripts/clean-test-repo.js",
+    "test": "node --test --test-concurrency=1 --experimental-test-coverage packages/*/test/*.test.js"
   },
   "dependencies": {
-    "@mcp-layer/cli": "^1.0.0"
+    "@mcp-layer/cli": "^1.0.0",
+    "mustache": "^4.2.0"
   },
   "engines": {
     "node": ">=24"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0"
+  }
 }

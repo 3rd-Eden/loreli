@@ -149,17 +149,6 @@ sequenceDiagram
 |--------|-----------|-------------|
 | `assign` | `(repo, number, usernames)` | Assign users to an issue or PR |
 | `request` | `(repo, number, usernames)` | Request review from users on a PR |
-| `pending` | `(repo, number, since)` | Comments posted after ISO timestamp `since` |
-
-#### Convenience Methods
-
-| Method | Signature | Description |
-|--------|-----------|-------------|
-| `claim` | `(repo, number, identity)` | Post claim comment on issue |
-| `claimant` | `(repo, number)` | Who claimed first? |
-| `signoff` | `(repo, number, identity)` | Post approval comment |
-| `discover` | `(repo)` | Find existing templates and config |
-| `scaffold` | `(repo, files)` | Commit scaffolding files |
 
 ### Hub Method Flow
 
@@ -170,15 +159,6 @@ sequenceDiagram
     participant Orch as Orchestrator
     participant Hub as loreli/hub
     participant GH as GitHub API
-
-    Orch->>Hub: discover(repo)
-    Hub->>GH: getContent (check paths)
-    GH-->>Hub: exists / 404
-    Hub-->>Orch: {pr, issue, config, ...}
-
-    Orch->>Hub: scaffold(repo, files)
-    Hub->>GH: createOrUpdateFileContents
-    GH-->>Hub: created
 
     Orch->>Hub: ensure(repo, labels)
     Hub->>GH: listLabelsForRepo + createLabel
@@ -268,6 +248,57 @@ sequenceDiagram
     Hub-->>App: [issues]
 ```
 
+### Eventual Consistency (`_settle`)
+
+GitHub's API exhibits eventual consistency — newly created resources may not appear in list endpoints immediately after creation. Without handling this, callers that create a resource and then query for it risk getting stale results.
+
+`GitHubHub` addresses this transparently via an internal `_settle` mechanism. Every mutation method (`open`, `comment`, `write`, `propose`, `draft`, `fork`) verifies the created resource is visible in the corresponding list or get endpoint before returning. This uses exponential backoff with a configurable retry count and delay cap:
+
+```js
+// Internal method — not part of the public API
+async _settle(verify, label, { retries = 5, base = 300, cap = 5000 } = {})
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `verify` | `() => Promise<boolean>` | — | Returns `true` when the resource is visible |
+| `label` | `string` | — | Descriptive label for debug logging |
+| `retries` | `number` | `5` | Maximum verification attempts |
+| `base` | `number` | `300` | Base delay in ms (doubles each attempt) |
+| `cap` | `number` | `5000` | Maximum delay per attempt in ms |
+
+If all retries are exhausted without the resource becoming visible, a warning is logged but no error is thrown — the resource was created successfully, only the index is stale.
+
+The `promote()` method uses a direct GraphQL `node()` query by item ID instead of relying on the list endpoint, because Projects V2 list queries have especially severe eventual consistency delays.
+
+**Impact on callers**: No action needed. All hub methods return only after their resource is settled. Tests and orchestrator code do not need `setTimeout` delays after hub calls.
+
+### Pagination
+
+All list methods (`issues`, `pulls`, `comments`, `reviews`, `files`) use Octokit's `paginate()` helper with `per_page: 100` to fetch all pages automatically. Callers always receive the complete result set, regardless of how many items exist.
+
+Without pagination, GitHub's default page size of 30 items silently truncates results, which can cause agents to miss issues, PRs, or review comments.
+
+### Pretest Cleanup
+
+Integration tests create real GitHub resources (issues, PRs, branches, project board items). To ensure a clean starting state, the repository includes a `scripts/clean-test-repo.js` script wired as a `pretest` hook in `package.json`:
+
+```json
+{
+  "scripts": {
+    "pretest": "node scripts/clean-test-repo.js",
+    "test": "node --test ..."
+  }
+}
+```
+
+The script uses `GitHubHub` with `paginate()` to:
+1. Close all open issues and PRs
+2. Delete all non-default branches
+3. Archive all items on associated Projects V2 boards
+
+This prevents leftover test data from causing false claims, stale label collisions, or flaky assertions in subsequent runs. Individual tests also track their resources via the `Cleanup` helper class in `packages/hub/test/helpers.js`.
+
 ### Normalized Return Shapes
 
 All responses are normalized to provider-agnostic objects:
@@ -276,7 +307,6 @@ All responses are normalized to provider-agnostic objects:
 - **Pull**: `{ number, title, body, state, head, base, author, url, labels, merged, created, updated }`
 - **Comment**: `{ id, body, author, created }`
 - **Review**: `{ id, body, state, author, submitted }`
-- **Discover**: `{ pr, issue, codeowners, contributing, config }` — each key is a path string or `null`
 
 ## Environment Variables
 

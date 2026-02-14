@@ -1,7 +1,26 @@
 import { EventEmitter } from 'node:events';
-import { logger } from '../../log/src/index.js';
+import { logger } from 'loreli/log';
 
 const log = logger('agent');
+
+/**
+ * Valid agent states and their allowed transitions.
+ *
+ * Agent states parallel Session states but include `idle` as the
+ * pre-spawn state. The graph prevents impossible transitions like
+ * `dormant -> working`.
+ *
+ * @type {Record<string, Set<string>>}
+ */
+const AGENT_TRANSITIONS = {
+  idle: new Set(['spawned', 'dormant']),
+  spawned: new Set(['working', 'standby', 'dormant']),
+  working: new Set(['standby', 'reviewing', 'awaiting_human', 'dormant']),
+  standby: new Set(['working', 'reviewing', 'awaiting_human', 'dormant']),
+  reviewing: new Set(['working', 'standby', 'awaiting_human', 'dormant']),
+  awaiting_human: new Set(['working', 'standby', 'dormant']),
+  dormant: new Set([])
+};
 
 /**
  * Abstract base class for all agent backends.
@@ -86,12 +105,32 @@ export class Agent extends EventEmitter {
   }
 
   /**
+   * Check whether a transition to the given state is valid.
+   *
+   * @param {string} next - Target state to check.
+   * @returns {boolean} True if the transition is allowed.
+   */
+  canTransition(next) {
+    return AGENT_TRANSITIONS[this._state]?.has(next) ?? false;
+  }
+
+  /**
    * Transition to a new state, emitting a 'state' event.
+   * Validates the transition against AGENT_TRANSITIONS to prevent
+   * impossible state changes.
    *
    * @param {string} next - The new state.
+   * @throws {Error} If the transition is invalid.
    */
   transition(next) {
     const prev = this._state;
+
+    const allowed = AGENT_TRANSITIONS[prev];
+    if (!allowed?.has(next)) {
+      const valid = allowed ? [...allowed].join(', ') || 'none (terminal)' : 'unknown';
+      throw new Error(`Invalid agent transition: "${prev}" -> "${next}". Allowed: ${valid}`);
+    }
+
     this._state = next;
     log.debug(`${this.identity?.name ?? '?'}: ${prev} -> ${next}`);
     this.emit('state', { prev, next, identity: this.identity });

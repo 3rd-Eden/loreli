@@ -1,0 +1,23 @@
+# Test fixture — config with custom backend model overrides
+theme: pokemon
+reviewers:
+  - alice
+  - bob
+merge:
+  method: rebase
+  gate: human
+  base: develop
+model: powerful
+backends:
+  claude:
+    models:
+      fast:
+        anthropic: custom-haiku
+      balanced:
+        anthropic: custom-sonnet
+  codex:
+    models:
+      fast:
+        openai: custom-gpt-mini
+      balanced:
+        openai: custom-gpt

@@ -34,6 +34,34 @@ When escalating issues or creating items, apply these labels:
 {{/labels}}
 {{/labels}}
 
+{{#pullRequest}}
+## Pull Request to Review
+
+**PR #{{number}}**: {{title}} (by **{{author}}**, {{authorProvider}})
+**Branch**: `{{head}}` -> `{{base}}`
+**Issue**: {{issue}}
+
+### Files Changed
+{{#files}}
+- `{{filename}}` ({{status}}: +{{additions}} -{{deletions}})
+{{/files}}
+
+Review this PR against the acceptance criteria in the linked issue.
+{{/pullRequest}}
+
+{{#planReview}}
+## Plan Drafts to Review
+
+The planner has created **{{count}}** draft work items on the project board.
+Evaluate each draft for clarity, scope, and feasibility:
+
+{{{drafts}}}
+
+For each draft, either:
+1. **Approve** — the draft is well-scoped and ready to become an issue.
+2. **Request Changes** — explain what needs to be revised.
+{{/planReview}}
+
 ## Sign-off
 
 Approve only when ALL acceptance criteria are met. If concerns remain after two review rounds, escalate to the project board for the planner to re-evaluate scope.

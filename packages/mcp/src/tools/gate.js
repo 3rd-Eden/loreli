@@ -1,4 +1,5 @@
-import { logger } from '../../../log/src/index.js';
+import { logger } from 'loreli/log';
+import { check } from 'loreli/config';
 
 const log = logger('gate');
 
@@ -26,6 +27,8 @@ export default {
      * @returns {Promise<object>} Gate result with reviewer list.
      */
     async exec(args, ctx) {
+      check.repo(args.repo);
+      check.positive(args.pr, 'PR number');
       const { repo, pr } = args;
       const reviewers = ctx.config?.get?.('reviewers') ?? [];
 
@@ -40,8 +43,8 @@ export default {
 
       log.info(`gating PR #${pr} for human review: ${reviewers.join(', ')}`);
 
-      // Delegate to orchestrator which handles request, assign, comment, and agent cleanup
-      const result = await ctx.orchestrator.gate(repo, pr);
+      // Delegate to review workflow which handles request, assign, comment, and agent cleanup
+      const result = await ctx.review.gate(repo, pr);
 
       // Persist gate state for watch polling
       if (ctx.sessionId && ctx.storage) {
@@ -91,9 +94,13 @@ export default {
      * @returns {Promise<object>} Watch result with status and optional feedback.
      */
     async exec(args, ctx) {
+      check.repo(args.repo);
+      check.positive(args.pr, 'PR number');
       const { repo, pr, since } = args;
 
-      const comments = await ctx.hub.pending(repo, pr, since);
+      // Inline: pending() was a 3-line hub method — timestamp filter on comments()
+      const allComments = await ctx.hub.comments(repo, pr);
+      const comments = allComments.filter(function afterGate(c) { return c.created > since; });
 
       // Filter out comments from known agent names
       const agentNames = (ctx.identityRegistry?.active?.() ?? []).map(function name(a) {
@@ -113,10 +120,10 @@ export default {
         };
       }
 
-      // Human feedback found — trigger rework if orchestrator has agents available
-      if (ctx.orchestrator?.agents?.size > 0) {
+      // Human feedback found — trigger rework via action workflow
+      if (ctx.action) {
         try {
-          await ctx.orchestrator.rework(repo, pr, human);
+          await ctx.action.rework(repo, pr, human);
         } catch { /* rework is best-effort; we still return the feedback */ }
       }
 

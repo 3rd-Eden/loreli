@@ -5,6 +5,7 @@ import { validate } from './schema.js';
 
 export { defaults };
 export { validate };
+export * as check from './validate.js';
 
 /**
  * Load a `.env` file into `process.env` using Node's built-in parser.
@@ -55,16 +56,17 @@ export class Config {
   }
 
   /**
-   * Load loreli.yml from a target repo via hub.read().
-   * Returns gracefully if the file does not exist.
+   * Load config from a target repo via hub.read().
+   * Returns gracefully if the file does not exist or is unparseable.
    *
    * @param {object} hub - Hub instance with a read() method.
    * @param {string} repo - Repository in "owner/name" format.
-   * @returns {Promise<boolean>} True if loreli.yml was found, false otherwise.
+   * @param {string} [path='loreli.yml'] - File path within the repo.
+   * @returns {Promise<boolean>} True if config was found and parsed, false otherwise.
    */
-  async load(hub, repo) {
+  async load(hub, repo, path = 'loreli.yml') {
     try {
-      const result = await hub.read(repo, 'loreli.yml');
+      const result = await hub.read(repo, path);
       const raw = parse(result.content);
       this.file = validate(raw);
       this.found = true;

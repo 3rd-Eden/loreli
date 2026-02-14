@@ -50,10 +50,68 @@ export function validate(raw) {
     }
   }
 
+  if (raw.watch && typeof raw.watch === 'object') {
+    out.watch = {};
+    if (typeof raw.watch.interval === 'number') out.watch.interval = raw.watch.interval;
+    if (typeof raw.watch.maxRounds === 'number') out.watch.maxRounds = raw.watch.maxRounds;
+  }
+
+  if (raw.workspace && typeof raw.workspace === 'object') {
+    out.workspace = {};
+    if (typeof raw.workspace.root === 'string') out.workspace.root = raw.workspace.root;
+    if (typeof raw.workspace.cleanup === 'boolean') out.workspace.cleanup = raw.workspace.cleanup;
+  }
+
   if (raw.tmux && typeof raw.tmux === 'object') {
     out.tmux = {};
     if (typeof raw.tmux.session === 'string') out.tmux.session = raw.tmux.session;
     if (typeof raw.tmux.capture === 'number') out.tmux.capture = raw.tmux.capture;
+  }
+
+  if (raw.backends && typeof raw.backends === 'object') {
+    out.backends = {};
+    for (const [name, backend] of Object.entries(raw.backends)) {
+      if (!backend || typeof backend !== 'object') continue;
+
+      const entry = {};
+
+      // Validate models: three-level nested object (tier → provider → string)
+      if (backend.models && typeof backend.models === 'object') {
+        const models = {};
+        for (const [tier, providers] of Object.entries(backend.models)) {
+          if (!providers || typeof providers !== 'object') continue;
+
+          const validated = {};
+          for (const [provider, modelId] of Object.entries(providers)) {
+            if (typeof modelId === 'string') validated[provider] = modelId;
+          }
+
+          if (Object.keys(validated).length) models[tier] = validated;
+        }
+
+        if (Object.keys(models).length) entry.models = models;
+      }
+
+      // Validate env: flat string-to-string map (optional, user-configured only)
+      if (backend.env && typeof backend.env === 'object') {
+        const env = {};
+        for (const [key, val] of Object.entries(backend.env)) {
+          if (typeof val === 'string') env[key] = val;
+        }
+
+        if (Object.keys(env).length) entry.env = env;
+      }
+
+      if (Object.keys(entry).length) out.backends[name] = entry;
+    }
+
+    // Strip empty backends to avoid overriding defaults with nothing
+    if (!Object.keys(out.backends).length) delete out.backends;
+  }
+
+  if (raw.github && typeof raw.github === 'object') {
+    out.github = {};
+    if (typeof raw.github.token === 'string') out.github.token = raw.github.token;
   }
 
   return out;

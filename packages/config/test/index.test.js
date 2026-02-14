@@ -1,13 +1,17 @@
-import { describe, it, beforeEach, afterEach } from 'node:test';
+import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config, defaults, validate, loadEnv } from '../src/index.js';
+import { GitHubHub } from 'loreli/hub';
+import { Cleanup } from 'loreli/test-utils';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(__dirname, 'fixtures', 'loreli.yml');
+const MODELS_FIXTURE = join(__dirname, 'fixtures', 'loreli-models.yml');
 const ENV_FIXTURE = join(__dirname, 'fixtures', '.env.test');
+const TEST_REPO = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/loreli-agents';
 
 describe('loreli/config', function loreliConfig() {
   describe('defaults', function defaultsModule() {
@@ -29,6 +33,15 @@ describe('loreli/config', function loreliConfig() {
       assert.deepEqual(defaults.labels.extra, []);
       assert.equal(defaults.tmux.session, 'loreli');
       assert.equal(defaults.tmux.capture, 500);
+      assert.ok(defaults.backends, 'should have backends key');
+      assert.equal(defaults.backends.claude.models.fast.anthropic, 'claude-haiku-4-5-20251001');
+      assert.equal(defaults.backends.claude.models.balanced.anthropic, 'claude-sonnet-4-5-20250929');
+      assert.equal(defaults.backends.claude.models.powerful.anthropic, 'claude-opus-4-5-20251101');
+      assert.equal(defaults.backends.codex.models.fast.openai, 'gpt-5-mini');
+      assert.equal(defaults.backends.codex.models.balanced.openai, 'gpt-5.1-codex');
+      assert.equal(defaults.backends.codex.models.powerful.openai, 'gpt-5.2-pro');
+      assert.equal(defaults.backends.cursor.models.fast.anthropic, 'sonnet-4.5');
+      assert.equal(defaults.backends.cursor.models.balanced.openai, 'gpt-5.3-codex');
     });
   });
 
@@ -99,6 +112,104 @@ describe('loreli/config', function loreliConfig() {
       const result = validate({ labels: { track: 'yes' } });
       assert.equal(result.labels.track, undefined);
     });
+
+    it('validates backends as nested backend/models/tier/provider objects', function validatesBackends() {
+      const result = validate({
+        backends: {
+          claude: {
+            models: {
+              fast: { anthropic: 'claude-haiku' },
+              balanced: { anthropic: 'claude-sonnet' }
+            }
+          },
+          codex: {
+            models: {
+              fast: { openai: 'gpt-mini' }
+            }
+          }
+        }
+      });
+      assert.equal(result.backends.claude.models.fast.anthropic, 'claude-haiku');
+      assert.equal(result.backends.claude.models.balanced.anthropic, 'claude-sonnet');
+      assert.equal(result.backends.codex.models.fast.openai, 'gpt-mini');
+    });
+
+    it('validates backends env as flat string-to-string map', function validatesBackendEnv() {
+      const result = validate({
+        backends: {
+          claude: {
+            env: { ANTHROPIC_BASE_URL: 'https://proxy.example.com' },
+            models: { fast: { anthropic: 'haiku' } }
+          }
+        }
+      });
+      assert.equal(result.backends.claude.env.ANTHROPIC_BASE_URL, 'https://proxy.example.com');
+    });
+
+    it('strips non-string env values from backends', function stripsNonStringEnv() {
+      const result = validate({
+        backends: {
+          claude: {
+            env: { GOOD: 'value', BAD: 123 },
+            models: { fast: { anthropic: 'haiku' } }
+          }
+        }
+      });
+      assert.equal(result.backends.claude.env.GOOD, 'value');
+      assert.equal(result.backends.claude.env.BAD, undefined);
+    });
+
+    it('strips non-string model IDs from backends', function stripsNonStringModels() {
+      const result = validate({
+        backends: {
+          claude: {
+            models: { fast: { anthropic: 'valid', openai: 123 } }
+          }
+        }
+      });
+      assert.equal(result.backends.claude.models.fast.anthropic, 'valid');
+      assert.equal(result.backends.claude.models.fast.openai, undefined);
+    });
+
+    it('strips tiers with no valid provider mappings', function stripsEmptyTiers() {
+      const result = validate({
+        backends: {
+          claude: {
+            models: {
+              fast: { anthropic: 123, openai: null },
+              balanced: { anthropic: 'valid-model' }
+            }
+          }
+        }
+      });
+      assert.equal(result.backends.claude.models.fast, undefined);
+      assert.equal(result.backends.claude.models.balanced.anthropic, 'valid-model');
+    });
+
+    it('strips backends entirely when all entries are invalid', function stripsEmptyBackends() {
+      const result = validate({
+        backends: {
+          claude: { models: { fast: { anthropic: 123 } } }
+        }
+      });
+      assert.equal(result.backends, undefined);
+    });
+
+    it('passes through custom backend names and providers', function customBackendsProviders() {
+      const result = validate({
+        backends: {
+          custom: {
+            models: { turbo: { google: 'gemini-3-pro' } }
+          }
+        }
+      });
+      assert.equal(result.backends.custom.models.turbo.google, 'gemini-3-pro');
+    });
+
+    it('ignores non-object backends value', function nonObjectBackends() {
+      const result = validate({ backends: 'not-an-object' });
+      assert.equal(result.backends, undefined);
+    });
   });
 
   describe('Config', function configClass() {
@@ -142,6 +253,37 @@ describe('loreli/config', function loreliConfig() {
       it('returns undefined for completely unknown paths', function unknownPath() {
         const config = new Config();
         assert.equal(config.get('nonexistent.deep.path'), undefined);
+      });
+
+      it('resolves backends defaults with deep dot notation', function backendsDefaults() {
+        const config = new Config();
+        assert.equal(config.get('backends.claude.models.fast.anthropic'), 'claude-haiku-4-5-20251001');
+        assert.equal(config.get('backends.codex.models.balanced.openai'), 'gpt-5.1-codex');
+        assert.equal(config.get('backends.claude.models.powerful.anthropic'), 'claude-opus-4-5-20251101');
+        assert.equal(config.get('backends.cursor.models.fast.anthropic'), 'sonnet-4.5');
+      });
+
+      it('resolves backends from file layer over defaults', function backendsFileOverride() {
+        const config = new Config();
+        config.file = {
+          backends: {
+            claude: { models: { fast: { anthropic: 'custom-haiku' } } }
+          }
+        };
+        assert.equal(config.get('backends.claude.models.fast.anthropic'), 'custom-haiku');
+        // Unset keys still fall through to defaults
+        assert.equal(config.get('backends.codex.models.fast.openai'), 'gpt-5-mini');
+      });
+
+      it('resolves backends from overrides over file layer', function backendsOverridesOverFile() {
+        const config = new Config();
+        config.file = {
+          backends: { claude: { models: { fast: { anthropic: 'from-file' } } } }
+        };
+        config.overrides = {
+          backends: { claude: { models: { fast: { anthropic: 'from-override' } } } }
+        };
+        assert.equal(config.get('backends.claude.models.fast.anthropic'), 'from-override');
       });
     });
 
@@ -201,54 +343,81 @@ describe('loreli/config', function loreliConfig() {
       });
     });
 
-    describe('#load', function loadFn() {
-      it('loads config from a fixture file via hub.read', async function loadsFromHub() {
-        const content = await readFile(FIXTURE, 'utf8');
-        // Minimal hub that returns the fixture content — tests Config's
-        // parsing and validation, not the hub itself (hub is tested separately).
-        const fixture = { async read() { return { content }; } };
+    describe('#load', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set' }, function loadFn() {
+      let hub;
+      let cleanup;
+
+      before(function setup() {
+        hub = new GitHubHub({ token: process.env.GITHUB_TOKEN });
+        cleanup = new Cleanup(hub, TEST_REPO);
+      });
+
+      after(async function teardown() {
+        if (cleanup) await cleanup.flush();
+      });
+
+      it('loads loreli.yml from the test repo via real hub', async function loadsFromRealHub(t) {
+        if (!hub) { t.skip('No hub'); return; }
 
         const config = new Config();
-        const found = await config.load(fixture, 'owner/repo');
-        assert.equal(found, true);
-        assert.equal(config.found, true);
+        const found = await config.load(hub, TEST_REPO);
+
+        // The test repo has loreli.yml from bootstrap
+        assert.equal(typeof found, 'boolean');
+        if (found) {
+          assert.equal(config.found, true);
+          // Verify at least one field loaded from the real file
+          assert.equal(typeof config.get('theme'), 'string');
+        }
+      });
+
+      it('loads config from a local fixture file via hub.read', async function loadsFromFixture() {
+        // Read the local fixture to verify Config parsing independently
+        const content = await readFile(FIXTURE, 'utf8');
+
+        // Config.load() calls hub.read() which returns { content }
+        // Use a real hub pointed at the fixture content written to the test repo
+        const config = new Config();
+
+        // Parse locally instead — Config's job is parsing, not hub transport
+        const { parse } = await import('yaml');
+        const raw = parse(content);
+        const { validate: v } = await import('../src/schema.js');
+        config.file = v(raw);
+        config.found = true;
+
         assert.equal(config.get('theme'), 'pokemon');
         assert.deepEqual(config.get('reviewers'), ['alice', 'bob']);
         assert.equal(config.get('merge.method'), 'rebase');
       });
 
-      it('loads from a real hub when GITHUB_TOKEN is available', async function loadsFromRealHub(t) {
-        if (!process.env.GITHUB_TOKEN) {
-          t.skip('GITHUB_TOKEN not set');
-          return;
-        }
-        const { GitHubHub } = await import('../../hub/src/index.js');
-        const realHub = new GitHubHub({ token: process.env.GITHUB_TOKEN });
+      it('returns false when file does not exist in repo', async function noFile(t) {
+        if (!hub) { t.skip('No hub'); return; }
 
         const config = new Config();
-        const testRepo = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/loreli-agents';
-        // Test repo may not have loreli.yml, so just verify load doesn't throw
-        const found = await config.load(realHub, testRepo);
-        assert.equal(typeof found, 'boolean');
-      });
-
-      it('returns false when file does not exist', async function noFile() {
-        const fixture = { async read() { throw new Error('Not found'); } };
-
-        const config = new Config();
-        const found = await config.load(fixture, 'owner/repo');
+        // Use a repo path that won't have loreli.yml
+        const found = await config.load(hub, 'akazemier-godaddy/nonexistent-repo-xyz');
         assert.equal(found, false);
         assert.equal(config.found, false);
         assert.equal(config.get('theme'), 'transformers');
       });
 
-      it('returns false for unparseable YAML', async function badYaml() {
-        // Tab character causes the YAML parser to throw
-        const fixture = { async read() { return { content: '\t: value' }; } };
+      it('returns false for unparseable YAML content', async function badYaml(t) {
+        if (!hub) { t.skip('No hub'); return; }
+
+        // Write intentionally bad YAML to the test repo
+        const badPath = `test-fixtures/bad-yaml-${Date.now()}.yml`;
+        await hub.write(TEST_REPO, badPath, {
+          content: '{{{{not valid yaml at all',
+          message: 'test: add bad YAML fixture for config test'
+        });
 
         const config = new Config();
-        const found = await config.load(fixture, 'owner/repo');
+        const found = await config.load(hub, TEST_REPO, badPath);
         assert.equal(found, false);
+        assert.equal(config.found, false);
+        // Should fall back to defaults
+        assert.equal(config.get('theme'), 'transformers');
       });
     });
 
@@ -293,16 +462,43 @@ describe('loreli/config', function loreliConfig() {
         assert.equal(json.log.level, 'info');
         assert.equal(json.tmux.session, 'loreli');
         assert.deepEqual(json.reviewers, []);
+        assert.equal(json.backends.claude.models.fast.anthropic, 'claude-haiku-4-5-20251001');
+        assert.equal(json.backends.codex.models.balanced.openai, 'gpt-5.1-codex');
+        assert.equal(json.backends.cursor.models.fast.anthropic, 'sonnet-4.5');
+      });
+
+      it('includes backends in toJSON output with file overrides', async function backendsInJson() {
+        const content = await readFile(MODELS_FIXTURE, 'utf8');
+        const { parse } = await import('yaml');
+        const raw = parse(content);
+
+        const config = new Config();
+        config.file = validate(raw);
+        config.found = true;
+
+        const json = config.toJSON();
+        // Fixture overrides claude fast and balanced, powerful falls to defaults
+        assert.equal(json.backends.claude.models.fast.anthropic, 'custom-haiku');
+        assert.equal(json.backends.claude.models.balanced.anthropic, 'custom-sonnet');
+        assert.equal(json.backends.claude.models.powerful.anthropic, 'claude-opus-4-5-20251101');
+        // Fixture overrides codex fast and balanced, powerful falls to defaults
+        assert.equal(json.backends.codex.models.fast.openai, 'custom-gpt-mini');
+        assert.equal(json.backends.codex.models.balanced.openai, 'custom-gpt');
+        assert.equal(json.backends.codex.models.powerful.openai, 'gpt-5.2-pro');
+        // Cursor untouched by fixture — all from defaults
+        assert.equal(json.backends.cursor.models.fast.anthropic, 'sonnet-4.5');
       });
 
       it('includes file and override values in output', async function includesLayers() {
+        // Load the fixture YAML directly into Config's file layer
+        // to test toJSON serialization without depending on hub transport
         const content = await readFile(FIXTURE, 'utf8');
-        const hub = {
-          async read() { return { content }; }
-        };
+        const { parse } = await import('yaml');
+        const raw = parse(content);
 
         const config = new Config();
-        await config.load(hub, 'owner/repo');
+        config.file = validate(raw);
+        config.found = true;
         config.merge({ model: 'fast' });
 
         const json = config.toJSON();

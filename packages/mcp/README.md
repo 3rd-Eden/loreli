@@ -91,10 +91,10 @@ Bootstrap is an idempotent repair operation. Every invocation discovers which re
 
 ```mermaid
 flowchart TD
-  Discover["hub.discover(repo)"] --> Check{"Missing files?"}
-  Check -->|yes| Scaffold["hub.scaffold(repo, files)"]
+  Discover["discover templates via hub.read"] --> Check{"Missing files?"}
+  Check -->|yes| Scaffold["scaffold via hub.write"]
   Check -->|no| Load
-  Scaffold --> Load["config.load(hub, repo)"]
+  Scaffold --> Load["config.load via hub"]
   Load --> Merge["config.merge(args)"]
   Merge --> Session["storage.init(session, config)"]
   Session --> Report["Report: found + scaffolded"]
@@ -153,9 +153,40 @@ stateDiagram-v2
 
 For one-shot backends (Codex), the orchestrator captures the agent's terminal output after it exits and posts it as a GitHub comment. Output longer than 12,000 characters is truncated. ANSI escape codes are stripped.
 
-### Stall Detection
+### Stall Detection (Escalation Tiers)
 
-The orchestrator monitors agents for inactivity. When an agent stalls beyond the `timeouts.stall` threshold (default 10 minutes), it progresses through: nudge -> alert -> reassign.
+The orchestrator monitors agents for inactivity with three escalation tiers:
+
+| Tier | Trigger | Action |
+|------|---------|--------|
+| **Nudge** | 1x `timeouts.stall` | Send a message to the agent asking for status |
+| **Warning** | 2x `timeouts.stall` | Post a visible GitHub comment on the agent's claimed issue |
+| **Reassign** | 3x `timeouts.stall` | Kill the agent, release all claimed issues, emit event |
+
+When an agent is killed via stall detection (tier 3), its claimed issues are released so `start_work` can re-assign them to a fresh agent.
+
+### Issue Reassignment
+
+When an agent is killed (`force_kill`) or shut down (`shutdown_agent`), any GitHub issues claimed by that agent are automatically released. This prevents dead agents from blocking work:
+
+1. Scan open issues for the agent's claim comments
+2. Post a release comment on each claimed issue
+3. Remove agent-specific labels
+4. Issue becomes available for re-claim by `start_work`
+
+### Structured Shutdown Protocol
+
+Agent shutdown follows a 3-phase protocol:
+
+1. **Request** — Send a structured shutdown message with a unique `requestId` and optional reason
+2. **Poll** — Wait for the agent to acknowledge (exits or transitions to dormant)
+3. **Cleanup** — Force stop, release claimed issues, remove from registry
+
+The `requestId` prevents confusion between concurrent shutdown requests. If the agent doesn't acknowledge within the timeout, it is force-stopped.
+
+### Plan Review
+
+When `start_planning` dispatches to planner agents, a reviewer agent (if available) is automatically assigned to adversarially review the resulting drafts. This leverages the yin/yang pairing to get cross-provider plan review before drafts are promoted to issues.
 
 ### Human Merge Gate
 
@@ -213,13 +244,38 @@ loreli tools health_check --name optimus-0
 loreli
 ```
 
+## Input Validation
+
+All tool handlers validate inputs before any side effects using `check.*` from `loreli/config`:
+
+| Validator | Rule |
+|-----------|------|
+| `check.repo(str)` | Must match `owner/name` format |
+| `check.name(str)` | Alphanumeric + hyphens/underscores, max 64 chars |
+| `check.role(str)` | Must be `planner`, `action`, or `reviewer` |
+| `check.theme(str)` | Must be `transformers`, `pokemon`, `marvel`, or `digimon` |
+| `check.provider(str)` | Must be `openai`, `anthropic`, or `multi` |
+| `check.positive(n, label)` | Must be a finite positive number |
+
+Invalid inputs throw immediately with descriptive error messages before any GitHub API calls or state mutations.
+
+## Dynamic Tool Descriptions
+
+After bootstrap discovers available backends, the `add_agent` tool description is dynamically updated to list available backends, model aliases, and providers. MCP clients receive a `tools/list_changed` notification so they can refresh the tool list.
+
+## Client Detection
+
+The server identifies the connected MCP client via the standard `initialize` handshake. The `clientInfo` field (name, version) from the handshake is used to build a lightweight `Identity` for stamping tool-originated content. This replaces the previous sampling-based probe which was fragile and optional.
+
 ## Error Handling
 
 | Scenario | Behavior |
 |----------|----------|
-| Spawn fails | Identity released, session cleaned, error propagated |
-| Agent stalls | Nudge -> alert -> reassign after timeout |
-| Shutdown timeout | Escalates to force_kill after 60s |
+| Spawn fails | All steps rolled back in reverse order, identity released, error propagated |
+| Agent stalls | Tier 1: nudge, Tier 2: GitHub comment, Tier 3: kill and reassign |
+| Shutdown timeout | Force stop after timeout, issues released |
+| Agent killed | Issues reassigned, identity released, labels cleaned |
+| Invalid tool input | Descriptive error thrown before any side effects |
 | No backends found | Clear error with installation guidance |
 | Hub unavailable | Tool returns error with guidance |
 | No planner agents | `start_planning` returns error |

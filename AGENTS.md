@@ -99,6 +99,19 @@ describe('<name of package>', function nameOfPackage() {
 })
 ```
 
+## Debugging Slow Tests
+
+If a test takes significantly longer than expected — especially tests involving CLI backends (Claude, Codex, Cursor) — that is a **bug signal**, not a reason to increase timeouts or add sleeps. Long-running tests almost always mean a spawned process is stuck, missing environment variables, or failing to reach readiness.
+
+When tests are slow, diagnose immediately using these sources — do not guess or sleep-and-retry:
+
+1. **Loreli log** (`~/.loreli/loreli.log`): The `loreli/log` package writes structured logs here. Look for `readiness timeout`, error messages, and backend lifecycle events. This is the first place to check.
+2. **Tmux session panes**: List panes with `tmux list-panes -a -F '#{session_name} #{window_index} #{pane_id} #{pane_pid} #{pane_dead} #{pane_current_command}'`. Capture pane output with `tmux capture-pane -t <paneId> -p -J`. If a pane is empty or dead, the spawned CLI likely crashed on startup — check the launcher script and its env exports.
+3. **Launcher scripts**: Each CLI backend writes a `.loreli-launch-*.sh` script in its `cwd`. Read the script to verify it has the correct `export` lines, command flags, and working directory. Missing env vars (e.g. `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`) are a common cause of silent failures.
+4. **Terminal output files**: If running inside Cursor, check the terminals folder for command output and exit codes.
+
+**Never** add arbitrary `sleep()` calls to work around slow tests. Find and fix the root cause.
+
 ## Commit & Pull Request Guidelines
 - Follow Conventional Commit semantics (`feat:`, `fix:`, `docs:`) to make changelog generation easier.
 - Scope commits narrowly; each should introduce one logical change and include necessary tests or docs.

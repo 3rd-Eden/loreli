@@ -1,31 +1,50 @@
-import { Role, Session, models } from '../../../agent/src/index.js';
-import { definitions } from '../../../hub/src/index.js';
-import { logger } from '../../../log/src/index.js';
+import { Session, models } from 'loreli/agent';
+import { prepare } from 'loreli/workspace';
+import { definitions } from 'loreli/hub';
+import { logger } from 'loreli/log';
+import { check } from 'loreli/config';
 
 const log = logger('agents');
 
 /**
- * Resolve which backend to use for a given provider.
- * Prefers the provider's native backend, falls back to default.
- * Cursor is a multi-provider backend available as explicit override.
+ * Persist session state and build the MCP result for a spawned agent.
  *
- * @param {object} registry - BackendRegistry instance.
+ * @param {object} identity - Agent identity.
  * @param {string} provider - AI provider name.
- * @param {string} [explicit] - Explicitly requested backend name.
- * @returns {string} Backend name.
+ * @param {string} model - Resolved model identifier.
+ * @param {string} role - Agent role.
+ * @param {string} backendName - Backend used.
+ * @param {object} agent - The spawned agent instance.
+ * @param {object} ctx - Execution context.
+ * @returns {Promise<object>} MCP tool result.
  */
-function resolveBackend(registry, provider, explicit) {
-  if (explicit && registry.has(explicit)) return explicit;
+async function buildResult(identity, provider, model, role, backendName, agent, ctx) {
+  const session = new Session({
+    identity: identity.toJSON(),
+    role,
+    backend: backendName,
+    paneId: agent.paneId ?? null,
+    repo: ctx.repo
+  });
 
-  // Map providers to their preferred native backend
-  const preferred = { anthropic: 'claude', openai: 'codex' };
-  const name = preferred[provider];
-  if (name && registry.has(name)) return name;
+  if (ctx.sessionId) {
+    await ctx.storage.save(ctx.sessionId, identity.name, session.toJSON());
+  }
 
-  // Cursor is available as a fallback for any provider
-  if (registry.has('cursor')) return 'cursor';
-
-  return registry.defaultBackend();
+  return {
+    content: [{
+      type: 'text',
+      text: [
+        `Agent spawned: ${identity.name}`,
+        `Faction: ${identity.faction}`,
+        `Provider: ${provider}`,
+        `Model: ${model}`,
+        `Role: ${role}`,
+        `Backend: ${backendName}`,
+        agent.paneId ? `Pane: ${agent.paneId}` : ''
+      ].filter(Boolean).join('\n')
+    }]
+  };
 }
 
 export default {
@@ -49,89 +68,97 @@ export default {
      * @returns {Promise<object>} Agent spawn result.
      */
     async exec(args, ctx) {
+      // Validate inputs before any side effects
+      check.provider(args.provider);
+      check.role(args.role);
+      if (args.theme) check.theme(args.theme);
+
       const { provider, role } = args;
       const modelAlias = args.model ?? ctx.config?.get?.('model') ?? 'balanced';
       const theme = args.theme ?? ctx.config?.get?.('theme') ?? 'transformers';
       const repo = ctx.repo;
 
-      // Resolve model alias to concrete identifier
-      const model = models.resolve(modelAlias, provider);
-      log.info(`add_agent: provider=${provider} role=${role} model=${model} theme=${theme}`);
+      // Resolve backend first — model resolution needs the backend name
+      const backendName = ctx.backendRegistry.resolve(provider, args.backend);
 
-      // Acquire themed identity
+      // Resolve model alias to concrete identifier via backend-specific config
+      const model = models.resolve(modelAlias, backendName, provider, ctx.config);
+      log.info(`add_agent: provider=${provider} role=${role} model=${model} backend=${backendName} theme=${theme}`);
+
+      // Acquire themed identity — tracked for rollback
       const identity = ctx.identityRegistry.acquire(theme, provider, model);
 
-      // Ensure model-specific labels exist (model labels are not known at bootstrap)
-      if (ctx.hub && repo && ctx.config?.get?.('labels.track') !== false) {
-        await ctx.hub.ensure(repo, definitions(identity.labels(role)));
-      }
+      /** @type {Array<{step: string, undo: function}>} Steps for rollback. */
+      const steps = [{
+        step: 'identity',
+        undo() { ctx.identityRegistry.release(identity); }
+      }];
 
-      // Resolve backend
-      const backendName = resolveBackend(ctx.backendRegistry, provider, args.backend);
-      log.debug(`resolved backend: ${backendName} for identity ${identity.name}`);
-      const cwd = repo ? `/tmp/loreli-${identity.name}` : process.cwd();
-
-      // Build prompt from role template, including labels for agent awareness
-      const prompt = await new Role(role).prompt({
-        name: identity.name,
-        repo: repo ?? 'unknown',
-        faction: identity.faction,
-        provider,
-        model,
-        labels: identity.labels(role)
-      });
-
-      // Create the agent instance via backend registry
-      let agent;
       try {
-        agent = ctx.backendRegistry.create(backendName, {
-          identity,
-          role,
-          cwd,
-          model: modelAlias,
-          prompt
+        // Ensure model-specific labels exist (model labels are not known at bootstrap)
+        if (ctx.hub && repo && ctx.config?.get?.('labels.track') !== false) {
+          await ctx.hub.ensure(repo, definitions(identity.labels(role)));
+          // Labels are idempotent — no meaningful undo needed
+        }
+
+        log.debug(`resolved backend: ${backendName} for identity ${identity.name}`);
+
+        const cwd = repo ? `/tmp/loreli-${identity.name}` : process.cwd();
+        await prepare(cwd);
+
+        // Build prompt from the workflow's template for this role
+        const workflow = { planner: ctx.planner, action: ctx.action, reviewer: ctx.review }[role];
+        const prompt = await workflow.render({
+          name: identity.name,
+          repo: repo ?? 'unknown',
+          faction: identity.faction,
+          provider,
+          model,
+          labels: identity.labels(role)
         });
-      } catch (err) {
-        // Rollback identity on failure
-        ctx.identityRegistry.release(identity);
-        throw err;
-      }
 
-      // Spawn via orchestrator
-      try {
+        // Create the agent instance via backend registry.
+        // SamplingBackend needs the MCP SDK Server for createMessage().
+        const opts = { identity, role, cwd, model: modelAlias, prompt, config: ctx.config };
+        if (backendName === 'sampling') opts.server = ctx.server?.server;
+        const agent = ctx.backendRegistry.create(backendName, opts);
+
+        // Spawn via orchestrator (has its own internal rollback)
         await ctx.orchestrator.spawn(agent);
+
+        // Cross-provider validation: warn when yin/yang adversarial pairing is incomplete
+        if (role === 'reviewer') {
+          const opposing = ctx.identityRegistry.opposite(identity);
+          const hasAction = [...ctx.orchestrator.agents.values()]
+            .some(function has(a) { return a.role === 'action' && a.identity.provider === opposing.provider; });
+          if (!hasAction) {
+            log.warn(`reviewer ${identity.name} (${provider}) has no opposing-provider action agent — cross-provider review unavailable`);
+          }
+        }
+
+        if (role === 'action') {
+          const opposing = ctx.identityRegistry.opposite(identity);
+          const hasReviewer = [...ctx.orchestrator.agents.values()]
+            .some(function has(a) { return a.role === 'reviewer' && a.identity.provider === opposing.provider; });
+          if (!hasReviewer) {
+            log.warn(`action ${identity.name} (${provider}) has no opposing-provider reviewer — cross-provider review unavailable`);
+          }
+        }
+
+        return buildResult(identity, provider, model, role, backendName, agent, ctx);
       } catch (err) {
-        ctx.identityRegistry.release(identity);
+        // Rollback all completed steps in reverse
+        for (let i = steps.length - 1; i >= 0; i--) {
+          try {
+            await steps[i].undo();
+            log.debug(`add_agent rollback: undid "${steps[i].step}"`);
+          } catch (rollbackErr) {
+            log.warn(`add_agent rollback "${steps[i].step}" failed: ${rollbackErr.message}`);
+          }
+        }
         throw err;
       }
 
-      // Persist session state
-      const session = new Session({
-        identity: identity.toJSON(),
-        role,
-        backend: backendName,
-        paneId: agent.paneId ?? null,
-        repo
-      });
-
-      if (ctx.sessionId) {
-        await ctx.storage.save(ctx.sessionId, identity.name, session.toJSON());
-      }
-
-      return {
-        content: [{
-          type: 'text',
-          text: [
-            `Agent spawned: ${identity.name}`,
-            `Faction: ${identity.faction}`,
-            `Provider: ${provider}`,
-            `Model: ${model}`,
-            `Role: ${role}`,
-            `Backend: ${backendName}`,
-            agent.paneId ? `Pane: ${agent.paneId}` : ''
-          ].filter(Boolean).join('\n')
-        }]
-      };
     }
   },
 
@@ -187,6 +214,7 @@ export default {
      * @returns {Promise<object>} Health report.
      */
     async exec(args, ctx) {
+      if (args.name) check.name(args.name);
       const orch = ctx.orchestrator;
 
       if (args.name) {
@@ -245,6 +273,7 @@ export default {
      * @returns {Promise<object>} Shutdown result.
      */
     async exec(args, ctx) {
+      check.name(args.name);
       const { name } = args;
 
       try {
@@ -288,6 +317,7 @@ export default {
      * @returns {Promise<object>} Kill result.
      */
     async exec(args, ctx) {
+      check.name(args.name);
       const { name } = args;
 
       try {

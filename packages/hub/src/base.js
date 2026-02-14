@@ -6,6 +6,9 @@
  * Issues, Pull Requests, Reviews, Contents, Repository, Labels, Projects.
  *
  * Convention: `repo` is always an "owner/name" string.
+ *
+ * Identity scoping: call `hub.as(identity, role)` to get a scoped
+ * instance that auto-appends agent signatures to all written content.
  */
 export class BaseHub {
   /**
@@ -107,29 +110,10 @@ export class BaseHub {
   /** @param {string} _board @param {string} _itemId */
   async archive(_board, _itemId) { throw new Error('archive: not implemented'); }
 
-  // Convenience methods (composed from the base interface)
-  /** @param {string} _repo @param {number} _number @param {object} _identity */
-  async claim(_repo, _number, _identity) { throw new Error('claim: not implemented'); }
-
-  /** @param {string} _repo @param {number} _number */
-  async claimant(_repo, _number) { throw new Error('claimant: not implemented'); }
-
-  /** @param {string} _repo @param {number} _number @param {object} _identity */
-  async signoff(_repo, _number, _identity) { throw new Error('signoff: not implemented'); }
-
   // Human merge gate
   /** @param {string} _repo @param {number} _number @param {string[]} _usernames */
   async assign(_repo, _number, _usernames) { throw new Error('assign: not implemented'); }
 
   /** @param {string} _repo @param {number} _number @param {string[]} _usernames */
   async request(_repo, _number, _usernames) { throw new Error('request: not implemented'); }
-
-  /** @param {string} _repo @param {number} _number @param {string} _since */
-  async pending(_repo, _number, _since) { throw new Error('pending: not implemented'); }
-
-  /** @param {string} _repo */
-  async discover(_repo) { throw new Error('discover: not implemented'); }
-
-  /** @param {string} _repo @param {object[]} _files */
-  async scaffold(_repo, _files) { throw new Error('scaffold: not implemented'); }
 }

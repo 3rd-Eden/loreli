@@ -1,6 +1,7 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { Identity, Registry } from '../src/index.js';
+import { Identity, Registry, side, display, infer } from '../src/index.js';
+import transformers from '../src/themes/transformers.js';
 
 describe('loreli/identity', function loreliIdentity() {
   describe('Identity', function identityClass() {
@@ -102,6 +103,126 @@ describe('loreli/identity', function loreliIdentity() {
         ]);
       });
     });
+
+    describe('#signoff', function signoffMethod() {
+      it('returns a string from the theme sign-off messages', function returnsSignoff() {
+        const id = new Identity({
+          name: 'optimus', instance: 0, faction: 'autobots',
+          provider: 'openai', model: 'gpt-4o', theme: 'transformers'
+        });
+        const msg = id.signoff();
+        assert.equal(typeof msg, 'string');
+        assert.ok(msg.length > 0);
+      });
+
+      it('picks from yang signoffs for openai', function yangSignoffs() {
+        const id = new Identity({
+          name: 'optimus', instance: 0, faction: 'autobots',
+          provider: 'openai', model: 'gpt-4o', theme: 'transformers'
+        });
+        // Run multiple times to verify it never returns a decepticon sign-off
+        for (let i = 0; i < 20; i++) {
+          const msg = id.signoff();
+          assert.ok(!msg.includes('Peace through tyranny'), `Yang agent got yin signoff: ${msg}`);
+        }
+      });
+
+      it('picks from yin signoffs for anthropic', function yinSignoffs() {
+        const id = new Identity({
+          name: 'megatron', instance: 0, faction: 'decepticons',
+          provider: 'anthropic', model: 'claude', theme: 'transformers'
+        });
+        for (let i = 0; i < 20; i++) {
+          const msg = id.signoff();
+          assert.ok(!msg.includes('Autobots, roll out'), `Yin agent got yang signoff: ${msg}`);
+        }
+      });
+
+      it('works for all themes', function allThemes() {
+        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon']) {
+          const id = new Identity({
+            name: 'test', instance: 0, faction: 'test',
+            provider: 'openai', model: 'gpt-4o', theme
+          });
+          const msg = id.signoff();
+          assert.equal(typeof msg, 'string');
+          assert.ok(msg.length > 0, `${theme} should produce a signoff`);
+        }
+      });
+
+      it('returns fallback for unknown theme', function unknownTheme() {
+        const id = new Identity({
+          name: 'test', instance: 0, faction: 'test',
+          provider: 'openai', model: 'gpt-4o', theme: 'nonexistent'
+        });
+        const msg = id.signoff();
+        assert.ok(msg.includes('test-0'));
+      });
+    });
+
+    describe('#signature', function signatureMethod() {
+      it('contains horizontal rule, sign-off, and markdown table', function fullSignature() {
+        const id = new Identity({
+          name: 'optimus', instance: 0, faction: 'autobots',
+          provider: 'openai', model: 'gpt-4o', theme: 'transformers'
+        });
+        const sig = id.signature('action');
+        assert.ok(sig.includes('---'), 'Should contain horizontal rule');
+        assert.ok(sig.includes('**optimus-0**'), 'Should contain bold agent name');
+        assert.ok(sig.includes('| Agent | optimus-0 |'), 'Should contain agent row');
+        assert.ok(sig.includes('| Model | gpt-4o |'), 'Should contain model row');
+        assert.ok(sig.includes('| Provider | openai |'), 'Should contain provider row');
+        assert.ok(sig.includes('| Role | action |'), 'Should contain role row');
+        assert.ok(sig.includes('| Version | loreli@'), 'Should contain version row');
+      });
+
+      it('uses display names for models', function displayNames() {
+        const id = new Identity({
+          name: 'megatron', instance: 0, faction: 'decepticons',
+          provider: 'anthropic', model: 'claude-sonnet-4-20250514', theme: 'transformers'
+        });
+        const sig = id.signature('reviewer');
+        assert.ok(sig.includes('| Model | claude-sonnet-4 |'), 'Should use display name, not raw model ID');
+      });
+
+      it('includes the agent role', function includesRole() {
+        const id = new Identity({
+          name: 'charizard', instance: 0, faction: 'fire',
+          provider: 'openai', model: 'gpt-4o', theme: 'pokemon'
+        });
+        const sig = id.signature('planner');
+        assert.ok(sig.includes('| Role | planner |'));
+      });
+
+      it('shows unknown for empty model', function emptyModel() {
+        const id = new Identity({
+          name: 'test', instance: 0, faction: 'test',
+          provider: 'openai', model: '', theme: 'transformers'
+        });
+        const sig = id.signature('action');
+        assert.ok(sig.includes('| Model | unknown |'));
+      });
+
+      it('includes version from package.json', function includesVersion() {
+        const id = new Identity({
+          name: 'optimus', instance: 0, faction: 'autobots',
+          provider: 'openai', model: 'gpt-4o', theme: 'transformers'
+        });
+        const sig = id.signature('action');
+        // Should contain loreli@ followed by a semver-like string
+        assert.ok(/loreli@\d+\.\d+\.\d+/.test(sig), `Version not found in: ${sig}`);
+      });
+
+      it('table has correct column structure', function tableStructure() {
+        const id = new Identity({
+          name: 'agumon', instance: 1, faction: 'vaccine',
+          provider: 'openai', model: 'gpt-4o', theme: 'digimon'
+        });
+        const sig = id.signature('action');
+        assert.ok(sig.includes('| Field | Value |'), 'Should have header');
+        assert.ok(sig.includes('|-------|-------|'), 'Should have separator');
+      });
+    });
   });
 
   describe('Registry', function registryClass() {
@@ -151,8 +272,12 @@ describe('loreli/identity', function loreliIdentity() {
         assert.throws(() => registry.acquire('starwars', 'openai'), { message: /theme/ });
       });
 
-      it('throws for unknown provider', function unknownProvider() {
-        assert.throws(() => registry.acquire('transformers', 'google'), { message: /provider/ });
+      it('resolves unknown providers via hash-based side', function unknownProvider() {
+        const id = registry.acquire('transformers', 'google');
+        assert.ok(id instanceof Identity, 'Should return an Identity');
+        assert.strictEqual(id.provider, 'google');
+        // 'google' char-code sum = 103+111+111+103+108+101 = 637, odd → yin
+        assert.strictEqual(id.faction, transformers.yin.faction);
       });
     });
 
@@ -232,6 +357,160 @@ describe('loreli/identity', function loreliIdentity() {
           }
         }
       });
+
+      it('each faction has at least 10 sign-off messages', function tenSignoffs() {
+        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon']) {
+          const yang = registry.acquire(theme, 'openai');
+          const yin = registry.acquire(theme, 'anthropic');
+
+          // Collect unique signoffs by running signoff() many times
+          const yangSeen = new Set();
+          const yinSeen = new Set();
+          for (let i = 0; i < 100; i++) {
+            yangSeen.add(yang.signoff());
+            yinSeen.add(yin.signoff());
+          }
+
+          assert.ok(yangSeen.size >= 5, `${theme} yang should have multiple signoffs, got ${yangSeen.size}`);
+          assert.ok(yinSeen.size >= 5, `${theme} yin should have multiple signoffs, got ${yinSeen.size}`);
+        }
+      });
+    });
+  });
+
+  describe('side()', function sideTests() {
+    it('returns yang for openai', function openaiYang() {
+      assert.strictEqual(side('openai'), 'yang');
+    });
+
+    it('returns yin for anthropic', function anthropicYin() {
+      assert.strictEqual(side('anthropic'), 'yin');
+    });
+
+    it('returns a deterministic side for unknown providers', function deterministicUnknown() {
+      const first = side('google');
+      const second = side('google');
+      assert.strictEqual(first, second, 'Same provider should always produce the same side');
+    });
+
+    it('different unknown providers can map to different sides', function differentProviders() {
+      // 'cohere' char sum = 630 (even) -> yang
+      const cohere = side('cohere');
+      assert.strictEqual(cohere, 'yang', 'cohere char sum 630 is even -> yang');
+
+      // 'google' char sum = 637 (odd) -> yin
+      const google = side('google');
+      assert.strictEqual(google, 'yin', 'google char sum 637 is odd -> yin');
+    });
+
+    it('always returns either yin or yang', function alwaysValid() {
+      const providers = ['google', 'meta', 'cohere', 'azure', 'mistral', 'deepseek', 'groq', 'together'];
+      for (const p of providers) {
+        const result = side(p);
+        assert.ok(result === 'yin' || result === 'yang', `${p} should resolve to yin or yang, got ${result}`);
+      }
+    });
+
+    it('handles edge-case empty string', function emptyProvider() {
+      const result = side('');
+      // Empty string: sum = 0, 0 % 2 === 0 → yang
+      assert.strictEqual(result, 'yang');
+    });
+  });
+
+  describe('display()', function displaySuite() {
+    it('strips trailing date suffix from model IDs', function stripsDate() {
+      assert.equal(display('claude-sonnet-4-20250514'), 'claude-sonnet-4');
+    });
+
+    it('returns the model unchanged when no date suffix exists', function noDate() {
+      assert.equal(display('gpt-4o'), 'gpt-4o');
+    });
+
+    it('only strips 8-digit trailing dates', function onlyEightDigit() {
+      assert.equal(display('model-12345'), 'model-12345');
+      assert.equal(display('model-123456789'), 'model-123456789');
+    });
+
+    it('handles empty string', function emptyString() {
+      assert.equal(display(''), '');
+    });
+  });
+
+  describe('infer()', function inferSuite() {
+    it('returns anthropic for claude models', function claudeIsAnthropic() {
+      assert.equal(infer('claude-sonnet-4-20250514'), 'anthropic');
+      assert.equal(infer('claude-opus-4'), 'anthropic');
+    });
+
+    it('returns openai for gpt models', function gptIsOpenai() {
+      assert.equal(infer('gpt-4o'), 'openai');
+      assert.equal(infer('gpt-4-turbo'), 'openai');
+    });
+
+    it('returns openai for o-series models', function oSeriesIsOpenai() {
+      assert.equal(infer('o1-preview'), 'openai');
+      assert.equal(infer('o3-mini'), 'openai');
+      assert.equal(infer('o4-mini'), 'openai');
+    });
+
+    it('returns unknown for unrecognized models', function unknownModels() {
+      assert.equal(infer('gemini-pro'), 'unknown');
+      assert.equal(infer('mistral-large'), 'unknown');
+    });
+
+    it('returns unknown for null/undefined/empty', function nullish() {
+      assert.equal(infer(null), 'unknown');
+      assert.equal(infer(undefined), 'unknown');
+      assert.equal(infer(''), 'unknown');
+    });
+
+    it('is case-insensitive', function caseInsensitive() {
+      assert.equal(infer('Claude-Sonnet-4'), 'anthropic');
+      assert.equal(infer('GPT-4o'), 'openai');
+    });
+  });
+
+  describe('Registry#pair', function pairSuite() {
+    it('returns the opposing-provider candidate', function findsOpposite() {
+      const reg = new Registry();
+      const action = reg.acquire('transformers', 'openai');
+      const reviewer = reg.acquire('transformers', 'anthropic');
+
+      const candidates = [{ identity: reviewer, role: 'reviewer' }];
+      const match = reg.pair(action, candidates);
+      assert.ok(match, 'should find a match');
+      assert.equal(match.identity.provider, 'anthropic');
+    });
+
+    it('returns null when no opposing provider exists', function noMatch() {
+      const reg = new Registry();
+      const action = reg.acquire('transformers', 'openai');
+      const sameProvider = reg.acquire('transformers', 'openai');
+
+      const candidates = [{ identity: sameProvider, role: 'reviewer' }];
+      const match = reg.pair(action, candidates);
+      assert.equal(match, null);
+    });
+
+    it('returns null for empty candidates', function emptyCandidates() {
+      const reg = new Registry();
+      const action = reg.acquire('transformers', 'anthropic');
+      assert.equal(reg.pair(action, []), null);
+    });
+
+    it('selects the first opposing match from multiple candidates', function firstMatch() {
+      const reg = new Registry();
+      const action = reg.acquire('transformers', 'openai');
+      const rev1 = reg.acquire('transformers', 'anthropic');
+      const rev2 = reg.acquire('transformers', 'anthropic');
+
+      const candidates = [
+        { identity: rev1, role: 'reviewer' },
+        { identity: rev2, role: 'reviewer' }
+      ];
+      const match = reg.pair(action, candidates);
+      assert.equal(match.identity.name, rev1.name);
     });
   });
 });

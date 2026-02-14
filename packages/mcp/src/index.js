@@ -12,10 +12,14 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { allTools } from './tools/index.js';
-import { Registry } from '../../identity/src/index.js';
-import { BackendRegistry, Storage } from '../../agent/src/index.js';
-import { Orchestrator } from './orchestrator.js';
-import { logger } from '../../log/src/index.js';
+import { Identity, Registry, side, infer } from 'loreli/identity';
+import { BackendRegistry } from 'loreli/agent';
+import { Storage } from 'loreli/session';
+import { Orchestrator } from 'loreli/orchestrator';
+import { PlannerWorkflow } from 'loreli/planner';
+import { ActionWorkflow } from 'loreli/action';
+import { ReviewWorkflow } from 'loreli/review';
+import { logger } from 'loreli/log';
 
 const log = logger('mcp');
 
@@ -85,6 +89,26 @@ export class Loreli {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Dynamically update a tool's description and schema after runtime
+   * discovery (e.g. available backends, models). Emits a
+   * `tools/list_changed` notification so MCP clients refresh.
+   *
+   * @param {string} name - Tool name to update.
+   * @param {object} updates - Properties to merge (description, schema).
+   */
+  updateTool(name, updates) {
+    const tool = this._tools[name];
+    if (!tool) return;
+
+    if (updates.description) tool.description = updates.description;
+    if (updates.schema) tool.schema = updates.schema;
+
+    // Notify MCP clients that the tool list has changed
+    this.server.sendToolListChanged?.();
+    log.debug(`tool updated: ${name}`);
   }
 
   /**
@@ -223,21 +247,75 @@ export class Loreli {
     const backendRegistry = new BackendRegistry();
     const storage = new Storage({ home });
 
+    const orchestrator = new Orchestrator({ hub: null, identityRegistry, backendRegistry, storage });
+
     this.ctx = {
       hub: null,
       storage,
       identityRegistry,
       backendRegistry,
-      orchestrator: new Orchestrator({ hub: null, identityRegistry, backendRegistry, storage }),
+      orchestrator,
+      planner: new PlannerWorkflow(orchestrator, null),
+      action: new ActionWorkflow(orchestrator, null),
+      review: new ReviewWorkflow(orchestrator, null),
       samplingAvailable: false,
+      clientIdentity: null,
+      clientName: null,
+      clientVersion: null,
       config: null,
       repo: null,
       boardId: null,
-      sessionId: null
+      sessionId: null,
+      server: this
     };
 
     const tools = allTools();
     this.tools(tools);
+    this._hookInitialized();
+  }
+
+  /**
+   * Hook into the SDK's `oninitialized` callback to extract client identity
+   * from the standard MCP handshake. The SDK's `Server._oninitialize()`
+   * already handles the initialize request, stores `clientInfo` via
+   * `this._clientVersion`, and negotiates protocol version. We must NOT
+   * override that handler — doing so would break capability negotiation.
+   *
+   * Instead, we use `server.oninitialized` (fired after the SDK completes
+   * its own initialization) and read back the stored values via
+   * `getClientVersion()` and `getClientCapabilities()`.
+   */
+  _hookInitialized() {
+    const ctx = this.ctx;
+    const server = this.server;
+
+    server.oninitialized = function onInitialized() {
+      const client = server.getClientVersion?.() ?? { name: 'unknown', version: 'unknown' };
+      const caps = server.getClientCapabilities?.() ?? {};
+      const name = client.name ?? 'unknown';
+      const ver = client.version ?? 'unknown';
+
+      log.info(`MCP client connected: ${name} v${ver}`);
+
+      ctx.samplingAvailable = Boolean(caps.sampling);
+      ctx.clientName = name;
+      ctx.clientVersion = ver;
+
+      // Build a lightweight identity from the connecting client info
+      const provider = infer(name);
+      const theme = ctx.config?.get?.('theme') ?? 'transformers';
+
+      ctx.clientIdentity = new Identity({
+        name: name.toLowerCase().replace(/\s+/g, '-'),
+        instance: 0,
+        provider,
+        model: name,
+        theme,
+        faction: side(provider) === 'yin' ? 'yin' : 'yang'
+      });
+
+      log.info(`client identity set: ${ctx.clientIdentity.name} (${provider})`);
+    };
   }
 
   /**
@@ -259,6 +337,7 @@ export class Loreli {
     // Signal handlers: persist state, do NOT kill tmux panes
     const self = this;
     async function gracefulExit() {
+      self.ctx?.orchestrator?.unwatch?.();
       self.ctx?.orchestrator?.stopMonitor?.();
 
       if (self.ctx?.sessionId && self.ctx?.storage) {
@@ -284,6 +363,7 @@ export class Loreli {
     log.info('loreli MCP server starting');
     await this.server.connect(transport);
     log.info('loreli MCP server connected');
+
     return this.server;
   }
 }

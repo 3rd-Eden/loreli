@@ -1,86 +1,127 @@
-/**
- * Model resolution aliases.
- *
- * Maps human-friendly aliases to provider-specific model identifiers.
- * Users can pass these aliases to the `add_agent` tool's model parameter.
- * Exact model strings bypass resolution entirely.
- *
- * @type {Record<string, Record<string, string>>}
- */
-const aliases = {
-  fast: {
-    anthropic: 'claude-sonnet-4-20250514',
-    openai: 'gpt-4o-mini'
-  },
-  balanced: {
-    anthropic: 'claude-sonnet-4-20250514',
-    openai: 'gpt-4o'
-  },
-  powerful: {
-    anthropic: 'claude-opus-4-20250514',
-    openai: 'o3'
-  }
-};
+import { defaults } from 'loreli/config';
 
 /**
  * Resolve a model alias to a concrete model identifier.
  *
- * If the input matches a known alias, returns the provider-specific model.
- * Otherwise, returns the input unchanged (pass-through for exact strings).
+ * Resolution order:
+ *  1. Config layer: `config.get('backends.{backend}.models.{alias}.{provider}')`
+ *  2. Built-in defaults: `defaults.backends[backend].models[alias][provider]`
+ *  3. Pass-through: return the alias string unchanged (exact model IDs)
  *
- * @param {string} model - Alias ('fast', 'balanced', 'powerful') or exact model string.
+ * @param {string} alias - Alias ('fast', 'balanced', 'powerful') or exact model string.
+ * @param {string} backend - Backend name ('claude', 'codex', 'cursor').
  * @param {string} provider - AI provider ('openai' | 'anthropic').
+ * @param {object} [config] - Config instance with a `get()` method.
  * @returns {string} Resolved model identifier.
  */
-export function resolve(model, provider) {
-  const alias = aliases[model];
-  if (alias?.[provider]) return alias[provider];
-  return model;
+export function resolve(alias, backend, provider, config) {
+  // Config layer: highest priority
+  const fromConfig = config?.get?.(`backends.${backend}.models.${alias}.${provider}`);
+  if (fromConfig) return fromConfig;
+
+  // Built-in defaults layer
+  const fallback = defaults.backends?.[backend]?.models?.[alias]?.[provider];
+  if (fallback) return fallback;
+
+  // Pass-through for exact model strings
+  return alias;
 }
 
 /**
- * List all known aliases.
+ * Env var prefixes relevant to each backend. Used to inherit
+ * process.env vars so launcher scripts in tmux get the right
+ * proxy URLs, auth tokens, and feature flags.
  *
+ * @type {Record<string, string[]>}
+ */
+const PREFIXES = {
+  claude: ['ANTHROPIC_', 'CLAUDE_'],
+  codex: ['OPENAI_', 'CODEX_'],
+  cursor: ['ANTHROPIC_', 'OPENAI_', 'CLAUDE_', 'CURSOR_']
+};
+
+/**
+ * Collect process.env vars matching a backend's known prefixes.
+ *
+ * @param {string} backend - Backend name.
+ * @returns {object} Matching env vars from process.env.
+ */
+function inherit(backend) {
+  const prefixes = PREFIXES[backend] ?? [];
+  if (!prefixes.length) return {};
+
+  const result = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value && prefixes.some(function match(p) { return key.startsWith(p); })) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+/**
+ * Retrieve backend-specific environment variables.
+ *
+ * Merges two layers:
+ *  1. Inherited: process.env vars matching the backend's known prefixes
+ *     (e.g. ANTHROPIC_BASE_URL, CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS)
+ *  2. Config overrides: `backends.{backend}.env` from loreli.yml
+ *
+ * Config values take precedence over process.env when keys collide.
+ * Returns undefined when no vars are collected from either layer.
+ *
+ * @param {string} backend - Backend name ('claude', 'codex', 'cursor').
+ * @param {object} [config] - Config instance with a `get()` method.
+ * @returns {object|undefined} Merged environment variables, or undefined if empty.
+ */
+export function env(backend, config) {
+  const inherited = inherit(backend);
+
+  const configured = config?.get?.(`backends.${backend}.env`);
+  const overrides = (configured && typeof configured === 'object') ? configured : {};
+
+  // Config overrides process.env
+  const merged = { ...inherited, ...overrides };
+  if (!Object.keys(merged).length) return undefined;
+  return merged;
+}
+
+/**
+ * Format an env object into shell export lines for launcher scripts.
+ *
+ * Returns an empty string when no env is configured, keeping the
+ * launcher script clean. Values are single-quoted to prevent expansion.
+ *
+ * @param {object|undefined} vars - Key/value environment map.
+ * @returns {string} Shell export statements (with trailing newline), or empty string.
+ */
+export function format(vars) {
+  if (!vars || !Object.keys(vars).length) return '';
+  return Object.entries(vars)
+    .map(function line([k, v]) { return `export ${k}='${v}'`; })
+    .join('\n') + '\n';
+}
+
+/**
+ * List all known aliases for a given backend.
+ *
+ * When a config instance is provided, reads alias keys from config's
+ * backend models. Otherwise falls back to built-in defaults.
+ *
+ * @param {string} backend - Backend name ('claude', 'codex', 'cursor').
+ * @param {object} [config] - Config instance with a `get()` method.
  * @returns {string[]} Array of alias names.
  */
-export function list() {
-  return Object.keys(aliases);
+export function list(backend, config) {
+  const models = config?.get?.(`backends.${backend}.models`);
+  if (models && typeof models === 'object') return Object.keys(models);
+
+  const fallback = defaults.backends?.[backend]?.models;
+  if (fallback) return Object.keys(fallback);
+
+  return [];
 }
 
-/**
- * Lazily-built map of full model identifiers to human-readable display names.
- * @type {Map<string, string>|null}
- */
-let displayMap = null;
-
-/**
- * Build the display name mapping.
- * Known model identifiers map to their human-friendly short names.
- *
- * @returns {Map<string, string>}
- */
-function buildDisplayMap() {
-  const map = new Map();
-  map.set('claude-sonnet-4-20250514', 'claude-sonnet-4');
-  map.set('claude-opus-4-20250514', 'claude-opus-4');
-  map.set('gpt-4o-mini', 'gpt-4o-mini');
-  map.set('gpt-4o', 'gpt-4o');
-  map.set('o3', 'o3');
-  return map;
-}
-
-/**
- * Convert a full API model identifier to a human-readable display name.
- *
- * Uses explicit mappings for known models and falls back to stripping
- * trailing date suffixes (e.g. `-20250514`).
- *
- * @param {string} model - Full model identifier.
- * @returns {string} Human-readable model name.
- */
-export function display(model) {
-  if (!displayMap) displayMap = buildDisplayMap();
-  if (displayMap.has(model)) return displayMap.get(model);
-  // Fallback: strip trailing -YYYYMMDD date suffix
-  return model.replace(/-\d{8}$/, '');
-}
+// display() and infer() have moved to @loreli/identity to fix a circular
+// dependency (identity imported display from agent, agent/factory imports
+// identity). Import them from 'loreli/identity' instead.

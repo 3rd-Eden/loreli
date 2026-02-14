@@ -20,16 +20,6 @@ const loggers = new Map();
 const agentLoggers = new Map();
 
 /**
- * Resolve the effective console log level.
- * Delegates to loreli/config if bound, else env > hardcoded default.
- *
- * @returns {string}
- */
-function effectiveLevel() {
-  return cfg?.get?.('log.level') ?? process.env.LORELI_LOG_LEVEL ?? 'info';
-}
-
-/**
  * Resolve the effective max file size in bytes.
  * Delegates to loreli/config if bound, else hardcoded default.
  *
@@ -50,20 +40,13 @@ function effectiveMaxFiles() {
 }
 
 /**
- * Create the console-only winston format shared by all loggers.
+ * Resolve the effective log level for file transports.
+ * Delegates to loreli/config if bound, else env > hardcoded default.
  *
- * @returns {winston.Logform.Format} Combined format with timestamp and printf.
+ * @returns {string}
  */
-function consoleFormat() {
-  return winston.format.combine(
-    winston.format.colorize(),
-    winston.format.timestamp({ format: 'HH:mm:ss' }),
-    winston.format.printf(function formatLine(info) {
-      const pkg = info.package ? `[${info.package}]` : '';
-      const agent = info.agent ? `(${info.agent})` : '';
-      return `${info.timestamp} ${info.level} ${pkg}${agent} ${info.message}`;
-    })
-  );
+function effectiveLevel() {
+  return cfg?.get?.('log.level') ?? process.env.LORELI_LOG_LEVEL ?? 'debug';
 }
 
 /**
@@ -98,20 +81,38 @@ function logsDir() {
 }
 
 /**
- * Add file transports to a logger after bind() has been called.
- * Writes to the orchestrator log in the session's logs directory.
+ * Create the pre-session fallback file transport.
+ * Writes to `~/.loreli/loreli.log` before a session is bound.
+ *
+ * @returns {winston.transports.FileTransportInstance} File transport.
+ */
+function fallbackTransport() {
+  ensure(home);
+  return new winston.transports.File({
+    filename: join(home, 'loreli.log'),
+    format: fileFormat(),
+    level: effectiveLevel(),
+    maxsize: effectiveMaxSize(),
+    maxFiles: effectiveMaxFiles()
+  });
+}
+
+/**
+ * Add the appropriate file transport to a logger after bind().
+ * When a session is active, writes to the session's orchestrator log.
+ * Otherwise falls back to `home/loreli.log`.
  *
  * @param {winston.Logger} log - The winston logger to augment.
  */
-function addFileTransport(log) {
+function addBoundTransport(log) {
   const dir = logsDir();
   if (!dir) {
-    // Pre-session fallback: write to home/loreli.log
+    // No session — add fallback transport at current home
     ensure(home);
     log.add(new winston.transports.File({
       filename: join(home, 'loreli.log'),
       format: fileFormat(),
-      level: 'debug',
+      level: effectiveLevel(),
       maxsize: effectiveMaxSize(),
       maxFiles: effectiveMaxFiles()
     }));
@@ -122,40 +123,36 @@ function addFileTransport(log) {
   log.add(new winston.transports.File({
     filename: join(dir, 'orchestrator.log'),
     format: fileFormat(),
-    level: 'debug',
+    level: effectiveLevel(),
     maxsize: effectiveMaxSize(),
     maxFiles: effectiveMaxFiles()
   }));
 }
 
 /**
- * Create a per-agent file transport that writes to a dedicated log file.
+ * Create a per-agent file-only logger that writes to a dedicated log file.
  *
  * @param {string} name - Agent identity name (e.g. 'optimus-0').
- * @returns {winston.Logger} A child logger writing to the agent's log file.
+ * @param {string} pkg - Package name for the logger's defaultMeta.
+ * @returns {winston.Logger} A logger writing to the agent's log file.
  */
 function createAgentLogger(name, pkg) {
   const dir = logsDir();
-  const transports = [
-    new winston.transports.Console({
-      format: consoleFormat(),
-      level: effectiveLevel()
-    })
-  ];
+  const transports = [fallbackTransport()];
 
   if (dir) {
     ensure(dir);
     transports.push(new winston.transports.File({
       filename: join(dir, `${name}.log`),
       format: fileFormat(),
-      level: 'debug',
+      level: effectiveLevel(),
       maxsize: effectiveMaxSize(),
       maxFiles: effectiveMaxFiles()
     }));
   }
 
   return winston.createLogger({
-    level: 'debug',
+    level: effectiveLevel(),
     defaultMeta: { package: pkg, agent: name },
     transports
   });
@@ -164,29 +161,27 @@ function createAgentLogger(name, pkg) {
 /**
  * Create or retrieve a logger scoped to a package name.
  *
- * Before `bind()` is called, only the console transport is active.
- * After `bind()`, a file transport is added that writes JSON to
+ * All output goes to file only — no console transports — so stdout
+ * and stderr stay clean for protocols like MCP stdio.
+ *
+ * Before `bind()`, logs write to `~/.loreli/loreli.log`.
+ * After `bind()`, a session-scoped transport is added that writes to
  * `~/.loreli/sessions/<session>/logs/orchestrator.log`.
  *
- * @param {string} pkg - The package name (e.g. 'agent', 'hub', 'server').
+ * @param {string} pkg - The package name (e.g. 'agent', 'hub', 'mcp').
  * @returns {object} A logger with info/warn/error/debug methods and an agent() factory.
  */
 export function logger(pkg) {
   if (loggers.has(pkg)) return loggers.get(pkg);
 
   const log = winston.createLogger({
-    level: 'debug',
+    level: effectiveLevel(),
     defaultMeta: { package: pkg },
-    transports: [
-      new winston.transports.Console({
-        format: consoleFormat(),
-        level: effectiveLevel()
-      })
-    ]
+    transports: [fallbackTransport()]
   });
 
-  // Attach file transport if already bound
-  if (bound) addFileTransport(log);
+  // Attach bound transport if already bound
+  if (bound) addBoundTransport(log);
 
   /**
    * Create a per-agent sub-logger that writes to a dedicated log file.
@@ -208,25 +203,12 @@ export function logger(pkg) {
 }
 
 /**
- * Bind the logging subsystem to a session and/or home directory.
- *
- * After binding, all existing loggers gain a file transport that writes
- * to the session's logs directory. New loggers created after bind()
- * also get the file transport automatically.
- *
- * If only `home` is provided (no session), logs go to `<home>/loreli.log`
- * as a pre-session fallback.
- *
- * @param {object} opts - Bind options.
- * @param {string} [opts.session] - Session ID for log file path.
- * @param {string} [opts.home] - Override the base directory (~/.loreli/).
- */
-/**
  * Bind the logging subsystem to a session, home directory, and/or config.
  *
- * After binding, all existing loggers gain a file transport that writes
- * to the session's logs directory. New loggers created after bind()
- * also get the file transport automatically.
+ * After binding, all existing loggers gain an additional file transport.
+ * When a session is provided, it writes to the session's logs directory.
+ * Without a session, it writes to `home/loreli.log`. New loggers created
+ * after bind() also receive the bound transport automatically.
  *
  * Log settings (level, maxSize, maxFiles) are resolved through the config
  * instance's full resolution chain: overrides > loreli.yml > env > defaults.
@@ -244,7 +226,7 @@ export function bind(opts = {}) {
 
   // Add file transports to all existing loggers
   for (const log of loggers.values()) {
-    addFileTransport(log);
+    addBoundTransport(log);
   }
 }
 

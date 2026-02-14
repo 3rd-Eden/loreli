@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { logger, bind, reset } from '../src/index.js';
+import { Config } from 'loreli/config';
 
 describe('loreli/log', function loreliLog() {
   let tmpDir;
@@ -220,24 +221,29 @@ describe('loreli/log', function loreliLog() {
 
   describe('config integration', function configIntegration() {
     it('uses config.get for log level when config is bound', function configLevel() {
-      const config = { get(path) { return path === 'log.level' ? 'debug' : undefined; } };
+      const config = new Config();
+      config.merge({ log: { level: 'debug' } });
       bind({ session: 'cfg-test', home: tmpDir, config });
 
       const log = logger('cfg-level');
-      // The logger should have been created with 'debug' level
+      // The logger should have been created with 'debug' level from real Config
       assert.ok(log);
+      assert.equal(config.get('log.level'), 'debug');
     });
 
-    it('falls back to env when config returns undefined', function envFallback() {
-      const config = { get() { return undefined; } };
+    it('falls back to defaults when config has no log level', function envFallback() {
+      const config = new Config();
       bind({ session: 'cfg-env', home: tmpDir, config });
 
       const log = logger('cfg-env');
       assert.ok(log);
+      // Config should fall through to default 'info'
+      assert.equal(config.get('log.level'), 'info');
     });
 
     it('clears config reference on reset', function resetClearsConfig() {
-      const config = { get() { return 'debug'; } };
+      const config = new Config();
+      config.merge({ log: { level: 'debug' } });
       bind({ session: 'cfg-reset', home: tmpDir, config });
       reset();
 

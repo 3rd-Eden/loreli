@@ -69,12 +69,13 @@ export class SamplingBackend extends Agent {
   }
 
   /**
-   * The sampling backend is alive as long as the MCP connection is.
+   * The sampling backend is alive as long as the MCP transport is connected.
+   * The SDK sets server.transport to undefined when the connection closes.
    *
    * @returns {Promise<boolean>}
    */
   async alive() {
-    return true;
+    return Boolean(this.server?.transport);
   }
 
   /**

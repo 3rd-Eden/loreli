@@ -1,6 +1,9 @@
-import { describe, it, before } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { BaseHub, GitHubHub, hub } from '../src/index.js';
+import { Identity } from 'loreli/identity';
+import { Config } from 'loreli/config';
+import { Cleanup, testIdentity, ensureTestLabels } from './helpers.js';
 
 /**
  * Test repository for integration tests. This must exist and be
@@ -29,9 +32,7 @@ describe('loreli/hub', function loreliHub() {
         'repo', 'branch', 'fork',
         'label', 'labels', 'ensure',
         'board', 'drafts', 'draft', 'promote', 'archive',
-        'claim', 'claimant', 'signoff',
-        'assign', 'request', 'pending',
-        'discover', 'scaffold'
+        'assign', 'request'
       ];
 
       const h = new BaseHub();
@@ -70,14 +71,8 @@ describe('loreli/hub', function loreliHub() {
         ['draft', ['b', {}]],
         ['promote', ['b', 'd']],
         ['archive', ['b', 'i']],
-        ['claim', ['r', 1, {}]],
-        ['claimant', ['r', 1]],
-        ['signoff', ['r', 1, {}]],
         ['assign', ['r', 1, []]],
-        ['request', ['r', 1, []]],
-        ['pending', ['r', 1, '2026-01-01']],
-        ['discover', ['r']],
-        ['scaffold', ['r', []]]
+        ['request', ['r', 1, []]]
       ];
 
       for (const [name, args] of methods) {
@@ -107,9 +102,7 @@ describe('loreli/hub', function loreliHub() {
         'repo', 'branch', 'fork',
         'label', 'labels', 'ensure',
         'board', 'drafts', 'draft', 'promote', 'archive',
-        'claim', 'claimant', 'signoff',
-        'assign', 'request', 'pending',
-        'discover', 'scaffold'
+        'assign', 'request'
       ];
 
       for (const method of methods) {
@@ -139,15 +132,22 @@ describe('loreli/hub', function loreliHub() {
   // Skips gracefully when GITHUB_TOKEN is absent.
   // ──────────────────────────────────────────────────────────
 
-  describe('GitHubHub integration', function gitHubIntegration() {
+  describe('GitHubHub integration', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set' }, function gitHubIntegration() {
+    /** @type {GitHubHub} Unscoped hub for read-only / infrastructure ops. */
     let h;
+    /** @type {ReturnType<GitHubHub['as']>} Scoped hub for content-producing ops. */
+    let s;
+    let cleanup;
 
-    before(function setup(t) {
-      if (!process.env.GITHUB_TOKEN) {
-        t.skip('GITHUB_TOKEN not set — skipping integration tests');
-        return;
-      }
+    before(async function setup() {
       h = new GitHubHub({ token: process.env.GITHUB_TOKEN });
+      s = h.as(testIdentity(), 'action');
+      cleanup = new Cleanup(h, TEST_REPO);
+      await ensureTestLabels(h, TEST_REPO);
+    });
+
+    after(async function teardown() {
+      if (cleanup) await cleanup.flush();
     });
 
     describe('#repo', function repoTests() {
@@ -205,17 +205,17 @@ describe('loreli/hub', function loreliHub() {
 
     describe('#issues', function issuesTests() {
       it('lists issues as normalized objects', async function listIssues() {
+        // Use state:'all' so closed issues from previous runs are included —
+        // guarantees the list is non-empty in any repo that has ever had issues.
         const issues = await h.issues(TEST_REPO, { state: 'all' });
         assert.ok(Array.isArray(issues));
-        // Each issue should have normalized shape
-        if (issues.length > 0) {
-          const first = issues[0];
-          assert.equal(typeof first.number, 'number');
-          assert.equal(typeof first.title, 'string');
-          assert.equal(typeof first.state, 'string');
-          assert.equal(typeof first.author, 'string');
-          assert.ok(Array.isArray(first.labels));
-        }
+        assert.ok(issues.length > 0, 'Test repo should have at least one historical issue');
+        const first = issues[0];
+        assert.equal(typeof first.number, 'number');
+        assert.equal(typeof first.title, 'string');
+        assert.equal(typeof first.state, 'string');
+        assert.equal(typeof first.author, 'string');
+        assert.ok(Array.isArray(first.labels));
       });
     });
 
@@ -223,25 +223,12 @@ describe('loreli/hub', function loreliHub() {
       it('lists pull requests as normalized objects', async function listPulls() {
         const pulls = await h.pulls(TEST_REPO, { state: 'all' });
         assert.ok(Array.isArray(pulls));
-        if (pulls.length > 0) {
-          const first = pulls[0];
-          assert.equal(typeof first.number, 'number');
-          assert.equal(typeof first.title, 'string');
-          assert.equal(typeof first.head, 'string');
-          assert.equal(typeof first.base, 'string');
-        }
-      });
-    });
-
-    describe('#discover', function discoverTests() {
-      it('returns a template map with known keys', async function discoverTemplates() {
-        const templates = await h.discover(TEST_REPO);
-        assert.ok(templates);
-        assert.ok(Object.hasOwn(templates, 'pr'));
-        assert.ok(Object.hasOwn(templates, 'issue'));
-        assert.ok(Object.hasOwn(templates, 'codeowners'));
-        assert.ok(Object.hasOwn(templates, 'contributing'));
-        assert.ok(Object.hasOwn(templates, 'config'));
+        assert.ok(pulls.length > 0, 'Test repo should have at least one historical PR');
+        const first = pulls[0];
+        assert.equal(typeof first.number, 'number');
+        assert.equal(typeof first.title, 'string');
+        assert.equal(typeof first.head, 'string');
+        assert.equal(typeof first.base, 'string');
       });
     });
 
@@ -257,9 +244,6 @@ describe('loreli/hub', function loreliHub() {
         assert.ok(written.sha);
         assert.ok(written.path.includes('integration-test'));
 
-        // Small delay so GitHub settles the commit before reading
-        await new Promise(function wait(r) { setTimeout(r, 1000); });
-
         const readBack = await h.read(TEST_REPO, path);
         assert.equal(readBack.content.trim(), content);
       });
@@ -272,9 +256,6 @@ describe('loreli/hub', function loreliHub() {
         const first = await h.write(TEST_REPO, path, { content: original, message: 'test: create for update test' });
         assert.ok(first.sha);
 
-        // Small delay so GitHub settles the first commit
-        await new Promise(function wait(r) { setTimeout(r, 1000); });
-
         const second = await h.write(TEST_REPO, path, { content: updated, message: 'test: update test' });
         assert.ok(second.sha);
         assert.notEqual(second.sha, first.sha, 'SHA should change after update');
@@ -285,96 +266,31 @@ describe('loreli/hub', function loreliHub() {
       let testIssueNumber;
 
       before(async function createIssue() {
-        // Create a test issue to comment on
-        const issue = await h.open(TEST_REPO, {
+        const issue = await s.open(TEST_REPO, {
           title: `Integration test issue ${Date.now()}`,
           body: 'Created by hub integration test'
         });
         testIssueNumber = issue.number;
+        cleanup.issues.push(issue.number);
       });
 
       it('posts a comment and retrieves it', async function postComment() {
-        const comment = await h.comment(TEST_REPO, testIssueNumber, 'Hello from integration test');
+        const comment = await s.comment(TEST_REPO, testIssueNumber, 'Hello from integration test');
         assert.ok(comment.id);
-        assert.equal(comment.body, 'Hello from integration test');
+        assert.ok(comment.body.includes('Hello from integration test'));
 
         const all = await h.comments(TEST_REPO, testIssueNumber);
-        assert.ok(all.some(function isOurs(c) { return c.body === 'Hello from integration test'; }));
-      });
-    });
-
-    describe('#claim and #claimant', function claimTests() {
-      let claimIssueNumber;
-
-      before(async function createIssue() {
-        const issue = await h.open(TEST_REPO, {
-          title: `Claim test issue ${Date.now()}`,
-          body: 'Created for claim test'
-        });
-        claimIssueNumber = issue.number;
-      });
-
-      it('claims an issue and finds the claimant', async function claimAndFind() {
-        await h.claim(TEST_REPO, claimIssueNumber, { name: 'optimus-0' });
-        const who = await h.claimant(TEST_REPO, claimIssueNumber);
-        assert.equal(typeof who, 'string');
-        assert.ok(who.length > 0);
-      });
-    });
-
-    describe('#signoff', function signoffTests() {
-      let signoffIssueNumber;
-
-      before(async function createIssue() {
-        const issue = await h.open(TEST_REPO, {
-          title: `Signoff test issue ${Date.now()}`,
-          body: 'Created for signoff test'
-        });
-        signoffIssueNumber = issue.number;
-      });
-
-      it('posts a signoff comment', async function postSignoff() {
-        const comment = await h.signoff(TEST_REPO, signoffIssueNumber, { name: 'megatron-0' });
-        assert.ok(comment.body.includes('Approved'));
-      });
-    });
-
-    describe('#pending', function pendingTests() {
-      let pendingIssueNumber;
-      let gateTimestamp;
-
-      before(async function createIssue() {
-        const issue = await h.open(TEST_REPO, {
-          title: `Pending test issue ${Date.now()}`,
-          body: 'Created for pending test'
-        });
-        pendingIssueNumber = issue.number;
-        // Post a comment, then record the gate timestamp after it
-        await h.comment(TEST_REPO, pendingIssueNumber, 'Before gate');
-        // Use the comment's created_at as the gate boundary
-        const comments = await h.comments(TEST_REPO, pendingIssueNumber);
-        gateTimestamp = comments[comments.length - 1].created;
-      });
-
-      it('filters comments by timestamp', async function filtersComments() {
-        // Small delay to ensure GitHub server-side timestamp separation
-        await new Promise(function wait(r) { setTimeout(r, 1500); });
-
-        // Post after the gate timestamp
-        await h.comment(TEST_REPO, pendingIssueNumber, 'After gate');
-
-        const pending = await h.pending(TEST_REPO, pendingIssueNumber, gateTimestamp);
-        assert.ok(pending.length >= 1);
-        assert.ok(pending.some(function isAfter(c) { return c.body === 'After gate'; }));
+        assert.ok(all.some(function isOurs(c) { return c.body.includes('Hello from integration test'); }));
       });
     });
 
     describe('#issue (single)', function singleIssueTests() {
       it('retrieves a single issue by number', async function getIssue() {
-        const issue = await h.open(TEST_REPO, {
+        const issue = await s.open(TEST_REPO, {
           title: `Single issue test ${Date.now()}`,
           body: 'Testing single issue retrieval'
         });
+        cleanup.issues.push(issue.number);
         const fetched = await h.issue(TEST_REPO, issue.number);
         assert.equal(fetched.number, issue.number);
         assert.ok(fetched.title.includes('Single issue test'));
@@ -383,11 +299,12 @@ describe('loreli/hub', function loreliHub() {
 
     describe('#open', function openTests() {
       it('creates a new issue with labels', async function openWithLabels() {
-        const issue = await h.open(TEST_REPO, {
+        const issue = await s.open(TEST_REPO, {
           title: `Open test ${Date.now()}`,
           body: 'Testing issue creation',
           labels: ['test']
         });
+        cleanup.issues.push(issue.number);
         assert.equal(typeof issue.number, 'number');
         assert.ok(issue.title.includes('Open test'));
       });
@@ -408,14 +325,16 @@ describe('loreli/hub', function loreliHub() {
           message: 'test: add file for PR test',
           branch: branchName
         });
-        // Open a PR
-        const pr = await h.propose(TEST_REPO, {
+        // Open a PR — must be scoped for signature + labels
+        const pr = await s.propose(TEST_REPO, {
           title: `Test PR ${Date.now()}`,
           body: 'Integration test PR',
           head: branchName,
           base: repoInfo.default_branch
         });
         prNumber = pr.number;
+        cleanup.prs.push(pr.number);
+        cleanup.branches.push(branchName);
       });
 
       it('pull retrieves the PR', async function getPull() {
@@ -433,7 +352,7 @@ describe('loreli/hub', function loreliHub() {
       });
 
       it('review posts a review comment', async function postReview() {
-        const rev = await h.review(TEST_REPO, prNumber, {
+        const rev = await s.review(TEST_REPO, prNumber, {
           body: 'Looks good from integration test',
           event: 'COMMENT'
         });
@@ -453,22 +372,9 @@ describe('loreli/hub', function loreliHub() {
       it('creates a branch from default', async function forkDefault() {
         const name = `fork-test-${Date.now()}`;
         const result = await h.fork(TEST_REPO, { name });
+        cleanup.branches.push(name);
         assert.equal(result.name, name);
         assert.equal(typeof result.sha, 'string');
-      });
-    });
-
-    describe('#scaffold', function scaffoldTests() {
-      it('scaffolds multiple files to the repo', async function scaffoldFiles() {
-        const files = [
-          { path: `test-artifacts/scaffold-a-${Date.now()}.md`, content: '# Scaffold A' },
-          { path: `test-artifacts/scaffold-b-${Date.now()}.md`, content: '# Scaffold B' }
-        ];
-        // Should not throw
-        await h.scaffold(TEST_REPO, files);
-        // Verify first file exists
-        const readBack = await h.read(TEST_REPO, files[0].path);
-        assert.ok(readBack.content.includes('Scaffold A'));
       });
     });
 
@@ -476,11 +382,10 @@ describe('loreli/hub', function loreliHub() {
       it('lists existing labels in the repo', async function listLabels() {
         const list = await h.labels(TEST_REPO);
         assert.ok(Array.isArray(list));
-        // Each label should have name, color, description
-        if (list.length) {
-          assert.equal(typeof list[0].name, 'string');
-          assert.equal(typeof list[0].color, 'string');
-        }
+        // The test repo always has labels (bootstrap ensures loreli, role:* labels)
+        assert.ok(list.length > 0, 'Test repo should have at least one label');
+        assert.equal(typeof list[0].name, 'string');
+        assert.equal(typeof list[0].color, 'string');
       });
 
       it('ensure creates missing labels idempotently', async function ensureLabels() {
@@ -496,10 +401,11 @@ describe('loreli/hub', function loreliHub() {
       });
 
       it('label applies labels to an issue', async function labelIssue() {
-        const issue = await h.open(TEST_REPO, {
+        const issue = await s.open(TEST_REPO, {
           title: `Label test ${Date.now()}`,
           body: 'Testing label application'
         });
+        cleanup.issues.push(issue.number);
         const labelName = `label-apply-${Date.now()}`;
         await h.ensure(TEST_REPO, [{ name: labelName, color: 'c0ffee' }]);
         await h.label(TEST_REPO, issue.number, [labelName]);
@@ -529,7 +435,7 @@ describe('loreli/hub', function loreliHub() {
 
       it('draft creates a draft issue on the board', async function draftTest() {
         if (!boardId) return;
-        const result = await h.draft(boardId, {
+        const result = await s.draft(boardId, {
           title: `Draft task ${Date.now()}`,
           body: 'Integration test draft'
         });
@@ -539,11 +445,8 @@ describe('loreli/hub', function loreliHub() {
       it('drafts lists draft issues on the board', async function draftsTest() {
         if (!boardId) return;
         // Create a fresh draft first to guarantee at least one exists
-        const created = await h.draft(boardId, { title: `List test ${Date.now()}`, body: 'test' });
+        const created = await s.draft(boardId, { title: `List test ${Date.now()}`, body: 'test' });
         assert.ok(created.id, 'Draft creation should return an ID');
-
-        // Small delay for eventual consistency
-        await new Promise(function wait(r) { setTimeout(r, 2000); });
 
         const list = await h.drafts(boardId);
         assert.ok(Array.isArray(list));
@@ -556,15 +459,13 @@ describe('loreli/hub', function loreliHub() {
         if (!boardId) return;
 
         // Create a fresh draft to promote
-        const draft = await h.draft(boardId, {
+        const draft = await s.draft(boardId, {
           title: `Promote test ${Date.now()}`,
           body: 'This draft will become a real issue'
         });
 
-        // Delay for eventual consistency so the draft appears in the listing
-        await new Promise(function wait(r) { setTimeout(r, 4000); });
-
         const result = await h.promote(boardId, draft.id, TEST_REPO);
+        cleanup.issues.push(result.number);
         assert.ok(result.number, 'Should have an issue number');
         assert.ok(result.title.includes('Promote test'));
 
@@ -577,7 +478,7 @@ describe('loreli/hub', function loreliHub() {
         if (!boardId) return;
 
         // Create a fresh draft to archive
-        const draft = await h.draft(boardId, {
+        const draft = await s.draft(boardId, {
           title: `Archive test ${Date.now()}`,
           body: 'This draft will be archived'
         });
@@ -587,12 +488,153 @@ describe('loreli/hub', function loreliHub() {
       });
     });
 
+    describe('hub.as() stamps content', function stampTests() {
+      /** @type {Identity} */
+      let identity;
+      /** @type {ReturnType<GitHubHub['as']>} */
+      let scoped;
+
+      before(function setup() {
+        identity = new Identity({
+          name: 'bumblebee', instance: 3, faction: 'autobots',
+          provider: 'openai', model: 'gpt-4o', theme: 'transformers'
+        });
+        scoped = h.as(identity, 'action');
+      });
+
+      it('open() includes signature in issue body', async function openStamp() {
+        const issue = await scoped.open(TEST_REPO, {
+          title: `Stamp open test ${Date.now()}`,
+          body: 'Created via scoped hub'
+        });
+        cleanup.issues.push(issue.number);
+
+        const fetched = await h.issue(TEST_REPO, issue.number);
+        assert.ok(fetched.body.includes('| Agent |'), 'Body should include signature table');
+        assert.ok(fetched.body.includes('bumblebee-3'), 'Body should include agent name');
+        assert.ok(fetched.body.includes('loreli@'), 'Body should include version');
+      });
+
+      it('propose() includes signature in PR body', async function proposeStamp() {
+        const branchName = `stamp-pr-${Date.now()}`;
+        const repoInfo = await h.repo(TEST_REPO);
+        await h.fork(TEST_REPO, { name: branchName });
+        await h.write(TEST_REPO, `test-artifacts/stamp-pr-${Date.now()}.md`, {
+          content: '# Stamp PR Test',
+          message: 'test: stamp PR file',
+          branch: branchName
+        });
+
+        const pr = await scoped.propose(TEST_REPO, {
+          title: `Stamp PR test ${Date.now()}`,
+          body: 'PR created via scoped hub',
+          head: branchName,
+          base: repoInfo.default_branch
+        });
+        cleanup.prs.push(pr.number);
+        cleanup.branches.push(branchName);
+
+        const fetched = await h.pull(TEST_REPO, pr.number);
+        assert.ok(fetched.body.includes('| Agent |'), 'PR body should include signature table');
+        assert.ok(fetched.body.includes('bumblebee-3'), 'PR body should include agent name');
+        assert.ok(fetched.body.includes('loreli@'), 'PR body should include version');
+      });
+
+      it('review() includes signature in review body', async function reviewStamp() {
+        // Reuse a PR — create a fresh one for isolation
+        const branchName = `stamp-review-${Date.now()}`;
+        const repoInfo = await h.repo(TEST_REPO);
+        await h.fork(TEST_REPO, { name: branchName });
+        await h.write(TEST_REPO, `test-artifacts/stamp-review-${Date.now()}.md`, {
+          content: '# Stamp Review Test',
+          message: 'test: stamp review file',
+          branch: branchName
+        });
+
+        const pr = await s.propose(TEST_REPO, {
+          title: `Stamp review test ${Date.now()}`,
+          body: 'PR for review stamp test',
+          head: branchName,
+          base: repoInfo.default_branch
+        });
+        cleanup.prs.push(pr.number);
+        cleanup.branches.push(branchName);
+
+        const rev = await scoped.review(TEST_REPO, pr.number, {
+          body: 'Reviewed via scoped hub',
+          event: 'COMMENT'
+        });
+        assert.ok(rev.body.includes('| Agent |'), 'Review body should include signature table');
+        assert.ok(rev.body.includes('bumblebee-3'), 'Review body should include agent name');
+        assert.ok(rev.body.includes('loreli@'), 'Review body should include version');
+      });
+
+      it('draft() includes signature in board draft body', async function draftStamp() {
+        const board = await h.board(TEST_REPO, 'Loreli Integration Tests');
+        // GraphQL addProjectV2DraftIssue doesn't return body,
+        // so we verify _stamp is applied by checking the draft ID is returned
+        const draft = await scoped.draft(board.id, {
+          title: `Stamp draft test ${Date.now()}`,
+          body: 'Draft via scoped hub'
+        });
+        assert.ok(draft.id, 'Should create a stamped draft');
+      });
+    });
+
+    describe('_guard() enforcement', function guardTests() {
+      it('open() throws on unscoped hub', async function guardOpen() {
+        await assert.rejects(
+          () => h.open(TEST_REPO, { title: 'Should fail' }),
+          { message: /requires scoping/ }
+        );
+      });
+
+      it('comment() throws on unscoped hub', async function guardComment() {
+        await assert.rejects(
+          () => h.comment(TEST_REPO, 1, 'Should fail'),
+          { message: /requires scoping/ }
+        );
+      });
+
+      it('propose() throws on unscoped hub', async function guardPropose() {
+        await assert.rejects(
+          () => h.propose(TEST_REPO, { title: 'Should fail', head: 'x', base: 'main' }),
+          { message: /requires scoping/ }
+        );
+      });
+
+      it('review() throws on unscoped hub', async function guardReview() {
+        await assert.rejects(
+          () => h.review(TEST_REPO, 1, { body: 'Should fail' }),
+          { message: /requires scoping/ }
+        );
+      });
+
+      it('draft() throws on unscoped hub', async function guardDraft() {
+        await assert.rejects(
+          () => h.draft('fake-board-id', { title: 'Should fail' }),
+          { message: /requires scoping/ }
+        );
+      });
+
+      it('read-only methods work without scoping', async function readOnlyWorks() {
+        const issues = await h.issues(TEST_REPO, { state: 'all' });
+        assert.ok(Array.isArray(issues));
+      });
+
+      it('infrastructure methods work without scoping', async function infraWorks() {
+        const labels = await h.labels(TEST_REPO);
+        assert.ok(Array.isArray(labels));
+      });
+    });
+
     describe('#assign and #request', function assignRequestTests() {
       it('assign adds assignees to an issue', async function assignTest() {
-        const issue = await h.open(TEST_REPO, {
+        const issue = await s.open(TEST_REPO, {
           title: `Assign test ${Date.now()}`,
           body: 'Testing assignment'
         });
+        cleanup.issues.push(issue.number);
         // This should not throw — we assign ourselves
         await h.assign(TEST_REPO, issue.number, ['akazemier-godaddy']);
       });
@@ -658,7 +700,8 @@ describe('loreli/hub', function loreliHub() {
       const saved = process.env.GITHUB_TOKEN;
       delete process.env.GITHUB_TOKEN;
       try {
-        const config = { get(path) { return path === 'github.token' ? 'ghp_from_config' : undefined; } };
+        const config = new Config();
+        config.merge({ github: { token: 'ghp_from_config' } });
         const h = hub({ config });
         assert.ok(h instanceof GitHubHub);
       } finally {
@@ -667,7 +710,8 @@ describe('loreli/hub', function loreliHub() {
     });
 
     it('prefers explicit token over config', function explicitOverConfig() {
-      const config = { get(path) { return path === 'github.token' ? 'ghp_config' : undefined; } };
+      const config = new Config();
+      config.merge({ github: { token: 'ghp_config' } });
       const h = hub({ token: 'ghp_explicit', config });
       assert.ok(h instanceof GitHubHub);
     });
@@ -676,7 +720,7 @@ describe('loreli/hub', function loreliHub() {
       const saved = process.env.GITHUB_TOKEN;
       process.env.GITHUB_TOKEN = 'ghp_env_fallback';
       try {
-        const config = { get() { return undefined; } };
+        const config = new Config();
         const h = hub({ config });
         assert.ok(h instanceof GitHubHub);
       } finally {
@@ -689,7 +733,7 @@ describe('loreli/hub', function loreliHub() {
       const saved = process.env.GITHUB_TOKEN;
       delete process.env.GITHUB_TOKEN;
       try {
-        const config = { get() { return undefined; } };
+        const config = new Config();
         assert.throws(
           () => hub({ config }),
           { message: /token/ }

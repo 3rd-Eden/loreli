@@ -1,88 +1,180 @@
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  Agent, CliAgent, Session, Role, BackendRegistry, Storage, models,
+  Agent, CliAgent, Session, STATES, TRANSITIONS, BackendRegistry, Factory, models, output,
   ClaudeBackend, CodexBackend, SamplingBackend, CodexMcpBackend, CursorBackend
 } from '../src/index.js';
-import { Tmux } from '../../tmux/src/index.js';
+import { Storage } from 'loreli/session';
+import { Identity, Registry } from 'loreli/identity';
+import { Config } from 'loreli/config';
+import { Tmux } from 'loreli/tmux';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CreateMessageRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 const SESSION = `loreli-agent-test-${process.pid}`;
+
+/**
+ * Create a real Identity instance for testing.
+ *
+ * @param {string} [name='test'] - Character name.
+ * @param {number} [instance=0] - Instance number.
+ * @returns {Identity} A real Identity object.
+ */
+function identity(name = 'test', instance = 0) {
+  return new Identity({
+    name,
+    instance,
+    faction: 'autobots',
+    provider: 'openai',
+    model: 'gpt-5.3-codex',
+    theme: 'transformers'
+  });
+}
+
+/**
+ * Create a real MCP Server + Client pair connected via InMemoryTransport.
+ * The client handles `sampling/createMessage` requests with a configurable response.
+ *
+ * @param {string} [responseText='Response from sampling'] - Text the client returns.
+ * @returns {Promise<{server: Server, client: Client, cleanup: Function}>}
+ */
+async function createSamplingPair(responseText = 'Response from sampling') {
+  const server = new Server(
+    { name: 'loreli-test', version: '1.0.0' },
+    { capabilities: { sampling: {} } }
+  );
+  const client = new Client(
+    { name: 'loreli-test-client', version: '1.0.0' },
+    { capabilities: { sampling: {} } }
+  );
+
+  client.setRequestHandler(CreateMessageRequestSchema, async function handler() {
+    return {
+      role: 'assistant',
+      model: 'test-model',
+      content: { type: 'text', text: responseText }
+    };
+  });
+
+  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  return {
+    server,
+    client,
+    async cleanup() {
+      await server.close();
+      await client.close();
+    }
+  };
+}
 
 describe('loreli/agent', function loreliAgent() {
   describe('Agent (base class)', function agentBase() {
     it('is a class that extends EventEmitter', function isEventEmitter() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       assert.equal(typeof a.on, 'function');
       assert.equal(typeof a.emit, 'function');
     });
 
     it('has lifecycle methods: spawn, send, stop', function hasLifecycleMethods() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       assert.equal(typeof a.spawn, 'function');
       assert.equal(typeof a.send, 'function');
       assert.equal(typeof a.stop, 'function');
     });
 
     it('has introspection: state, alive, capture', function hasIntrospection() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       assert.equal(typeof a.state, 'string');
       assert.equal(typeof a.capture, 'function');
     });
 
     it('base spawn throws as abstract', async function spawnThrows() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       await assert.rejects(() => a.spawn(), { message: /not implemented/ });
     });
 
     it('base send throws as abstract', async function sendThrows() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       await assert.rejects(() => a.send('hello'), { message: /not implemented/ });
     });
 
     it('base stop throws as abstract', async function stopThrows() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       await assert.rejects(() => a.stop(), { message: /not implemented/ });
     });
 
     it('base capture throws as abstract', async function captureThrows() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       await assert.rejects(() => a.capture(), { message: /not implemented/ });
     });
 
     it('initial state is "idle"', function initialState() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       assert.equal(a.state, 'idle');
     });
 
     it('transition changes state and emits event', function transitionsState() {
-      const a = new Agent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp' });
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
       let emitted = null;
       a.on('state', function handler(evt) { emitted = evt; });
 
-      a.transition('working');
-      assert.equal(a.state, 'working');
+      a.transition('spawned');
+      assert.equal(a.state, 'spawned');
       assert.ok(emitted);
       assert.equal(emitted.prev, 'idle');
-      assert.equal(emitted.next, 'working');
+      assert.equal(emitted.next, 'spawned');
+    });
+
+    it('rejects invalid transitions', function rejectsInvalid() {
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
+      // idle -> working is not allowed (must go through spawned first)
+      assert.throws(() => a.transition('working'), { message: /Invalid agent transition/ });
+    });
+
+    it('rejects transitions from terminal state (dormant)', function rejectsDormant() {
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
+      a.transition('dormant');
+      assert.throws(() => a.transition('working'), { message: /Invalid agent transition/ });
+    });
+
+    it('allows full lifecycle: idle -> spawned -> working -> dormant', function fullLifecycle() {
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
+      a.transition('spawned');
+      a.transition('working');
+      a.transition('dormant');
+      assert.equal(a.state, 'dormant');
+    });
+
+    it('canTransition returns true for valid transitions', function canTransitionTrue() {
+      const a = new Agent({ identity: identity(), role: 'action', cwd: '/tmp' });
+      assert.ok(a.canTransition('spawned'));
+      assert.ok(a.canTransition('dormant'));
+      assert.ok(!a.canTransition('working'));
     });
   });
 
   describe('CliAgent', function cliAgent() {
     it('extends Agent', function extendsAgent() {
-      const a = new CliAgent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp', command: 'echo hello' });
+      const a = new CliAgent({ identity: identity(), role: 'action', cwd: '/tmp', command: 'echo hello' });
       assert.ok(a instanceof Agent);
     });
 
     it('accepts a command option', function acceptsCommand() {
-      const a = new CliAgent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp', command: 'echo hello' });
+      const a = new CliAgent({ identity: identity(), role: 'action', cwd: '/tmp', command: 'echo hello' });
       assert.equal(a.command, 'echo hello');
     });
 
     it('defaults session to loreli and oneshot to false', function defaultOptions() {
-      const a = new CliAgent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp', command: 'echo' });
+      const a = new CliAgent({ identity: identity(), role: 'action', cwd: '/tmp', command: 'echo' });
       assert.equal(a.session, 'loreli');
       assert.equal(a.oneshot, false);
       assert.equal(a.paneId, null);
@@ -90,7 +182,7 @@ describe('loreli/agent', function loreliAgent() {
 
     it('accepts custom session and oneshot options', function customOptions() {
       const a = new CliAgent({
-        identity: { name: 'test-0' }, role: 'action', cwd: '/tmp',
+        identity: identity(), role: 'action', cwd: '/tmp',
         command: 'codex', session: 'custom', oneshot: true
       });
       assert.equal(a.session, 'custom');
@@ -98,17 +190,17 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('send throws when not spawned', async function sendNotSpawned() {
-      const a = new CliAgent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp', command: 'echo' });
+      const a = new CliAgent({ identity: identity(), role: 'action', cwd: '/tmp', command: 'echo' });
       await assert.rejects(() => a.send('msg'), { message: /not spawned/ });
     });
 
     it('capture throws when not spawned', async function captureNotSpawned() {
-      const a = new CliAgent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp', command: 'echo' });
+      const a = new CliAgent({ identity: identity(), role: 'action', cwd: '/tmp', command: 'echo' });
       await assert.rejects(() => a.capture(), { message: /not spawned/ });
     });
 
     it('alive returns false when not spawned', async function aliveNotSpawned() {
-      const a = new CliAgent({ identity: { name: 'test-0' }, role: 'action', cwd: '/tmp', command: 'echo' });
+      const a = new CliAgent({ identity: identity(), role: 'action', cwd: '/tmp', command: 'echo' });
       assert.equal(await a.alive(), false);
     });
 
@@ -138,14 +230,17 @@ describe('loreli/agent', function loreliAgent() {
       });
 
       it('send delivers text to the pane', async function sendWorks() {
+        // Use bash -i so the pane stays alive to receive send-keys input.
+        // Plain `echo` exits before send() can interact under launcher scripts.
         const a = new CliAgent({
           identity: { name: 'cli-test-1' }, role: 'action', cwd: '/tmp',
-          command: 'echo READY', session: SESSION
+          command: 'bash', session: SESSION
         });
 
         await a.spawn();
+        await new Promise(function wait(r) { setTimeout(r, 500); });
         await a.send('echo SEND_TEST_MARKER');
-        await new Promise(function wait(r) { setTimeout(r, 300); });
+        await new Promise(function wait(r) { setTimeout(r, 500); });
 
         const output = await a.capture();
         assert.ok(output.includes('SEND_TEST_MARKER'));
@@ -154,13 +249,14 @@ describe('loreli/agent', function loreliAgent() {
       });
 
       it('capture returns pane content', async function captureWorks() {
+        // printf + sleep keeps the pane alive long enough for capture.
         const a = new CliAgent({
           identity: { name: 'cli-test-2' }, role: 'action', cwd: '/tmp',
-          command: 'echo CAPTURE_MARKER', session: SESSION
+          command: 'sh -c "echo CAPTURE_MARKER && sleep 10"', session: SESSION
         });
 
         await a.spawn();
-        await new Promise(function wait(r) { setTimeout(r, 300); });
+        await new Promise(function wait(r) { setTimeout(r, 1000); });
 
         const output = await a.capture();
         assert.equal(typeof output, 'string');
@@ -322,10 +418,52 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(s.gatedAt, null);
     });
 
-    it('supports awaiting_human state transition', function awaitingHuman() {
+    it('supports awaiting_human state transition via working', function awaitingHuman() {
       const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      s.transition('working');
       s.transition('awaiting_human');
       assert.equal(s.state, 'awaiting_human');
+    });
+
+    it('rejects invalid state names', function rejectsInvalidState() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      assert.throws(() => s.transition('exploding'), { message: /Invalid state/ });
+    });
+
+    it('rejects backwards transition from dormant', function rejectsDormant() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      s.transition('dormant');
+      assert.throws(() => s.transition('working'), { message: /Invalid transition/ });
+    });
+
+    it('canTransition returns true for valid transitions', function canTransitionValid() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      assert.ok(s.canTransition('working'));
+      assert.ok(s.canTransition('dormant'));
+    });
+
+    it('canTransition returns false for invalid transitions', function canTransitionInvalid() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      s.transition('dormant');
+      assert.ok(!s.canTransition('working'));
+      assert.ok(!s.canTransition('spawned'));
+    });
+
+    it('allows full lifecycle: spawned -> working -> reviewing -> dormant', function fullLifecycle() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      s.transition('working');
+      s.transition('reviewing');
+      s.transition('dormant');
+      assert.equal(s.state, 'dormant');
+    });
+
+    it('allows human gate path: spawned -> working -> awaiting_human -> working -> dormant', function humanGatePath() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      s.transition('working');
+      s.transition('awaiting_human');
+      s.transition('working');
+      s.transition('dormant');
+      assert.equal(s.state, 'dormant');
     });
 
     it('serializes merge gate fields to JSON', function serializesGateFields() {
@@ -364,25 +502,73 @@ describe('loreli/agent', function loreliAgent() {
     });
   });
 
-  describe('Role', function roleClass() {
-    it('loads a prompt template by name', async function loadsTemplate() {
-      const role = new Role('action');
-      const prompt = await role.prompt({ name: 'optimus-0', repo: 'owner/repo' });
-      assert.equal(typeof prompt, 'string');
-      assert.ok(prompt.length > 0);
-    });
+  // Role class and prompt contract tests removed — Role is deleted,
+  // prompt rendering now lives in each workflow package.
+  // See packages/{planner,action,review}/test/index.test.js.
 
-    it('supports planner, action, and reviewer roles', async function allRoles() {
-      for (const name of ['planner', 'action', 'reviewer']) {
-        const role = new Role(name);
-        const prompt = await role.prompt({ name: 'test-0', repo: 'owner/repo' });
-        assert.ok(prompt.includes('test-0') || prompt.includes('owner/repo'),
-          `${name} template should interpolate variables`);
-      }
-    });
+  // ── Sampling Round-Trip ──────────────────────────────
 
-    it('throws for unknown role', function unknownRole() {
-      assert.throws(() => new Role('hacker'), { message: /role/ });
+  describe('SamplingBackend (round-trip)', function samplingRoundTrip() {
+    it('send delivers prompt to createMessage and returns response', async function sendDelivers() {
+      let captured = null;
+      const server = new Server(
+        { name: 'loreli-test', version: '1.0.0' },
+        { capabilities: { sampling: {} } }
+      );
+      const client = new Client(
+        { name: 'loreli-test-client', version: '1.0.0' },
+        { capabilities: { sampling: {} } }
+      );
+
+      client.setRequestHandler(CreateMessageRequestSchema, async function handler(request) {
+        // Capture the incoming prompt for assertion
+        captured = request.params.messages[0].content.text;
+        return {
+          role: 'assistant',
+          model: 'test-model',
+          content: { type: 'text', text: 'Reviewed and approved' }
+        };
+      });
+
+      const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+
+      const agent = new SamplingBackend({
+        identity: identity('samp-rt', 0), role: 'reviewer', cwd: '/tmp', server
+      });
+
+      // Build a real reviewer prompt using the review workflow's render()
+      const { ReviewWorkflow } = await import('loreli/review');
+      const mockOrch = { agents: new Map(), identityRegistry: { pair() { return null; } } };
+      const reviewWorkflow = new ReviewWorkflow(mockOrch, null);
+      const prompt = await reviewWorkflow.render({
+        name: 'samp-rt-0', repo: 'owner/repo',
+        faction: 'autobots', provider: 'openai',
+        pullRequest: {
+          number: 99, title: 'Fix bug', head: 'fix/99', base: 'main',
+          issue: 'Closes #99', author: 'megatron-0', authorProvider: 'anthropic',
+          files: [{ filename: 'fix.js', status: 'modified', additions: 5, deletions: 2 }]
+        }
+      });
+
+      const response = await agent.send(prompt);
+
+      // Verify the prompt reached createMessage intact
+      assert.ok(captured, 'createMessage should have been called');
+      assert.ok(captured.includes('samp-rt-0'), 'prompt should include agent name');
+      assert.ok(captured.includes('PR #99'), 'prompt should include PR number');
+      assert.ok(captured.includes('fix.js'), 'prompt should include file name');
+
+      // Verify response flows back
+      assert.equal(response, 'Reviewed and approved');
+
+      // Verify capture() returns last response
+      const output = await agent.capture();
+      assert.equal(output, 'Reviewed and approved');
+
+      await server.close();
+      await client.close();
     });
   });
 
@@ -444,7 +630,7 @@ describe('loreli/agent', function loreliAgent() {
       registry.register('custom', CustomBackend, { provider: 'custom', type: 'interactive' });
 
       const instance = registry.create('custom', {
-        identity: { name: 'test-0' }, role: 'action', cwd: '/tmp'
+        identity: identity(), role: 'action', cwd: '/tmp'
       });
       assert.ok(instance instanceof CustomBackend);
     });
@@ -463,319 +649,413 @@ describe('loreli/agent', function loreliAgent() {
     });
   });
 
-  describe('Storage', function storageModule() {
-    let tmpDir;
-
-    beforeEach(async function setup() {
-      tmpDir = await mkdtemp(join(tmpdir(), 'loreli-storage-test-'));
-    });
-
-    afterEach(async function teardown() {
-      await rm(tmpDir, { recursive: true, force: true });
-    });
-
-    it('creates a session directory', async function createsSessionDir() {
-      const storage = new Storage({ home: tmpDir });
-      const sessionId = await storage.init('test-session');
-      assert.ok(sessionId);
-    });
-
-    it('saves and loads agent state', async function savesAgent() {
-      const storage = new Storage({ home: tmpDir });
-      await storage.init('test-session');
-
-      const data = { identity: { name: 'optimus-0' }, state: 'working', paneId: '%3' };
-      await storage.save('test-session', 'optimus-0', data);
-
-      const loaded = await storage.load('test-session', 'optimus-0');
-      assert.equal(loaded.identity.name, 'optimus-0');
-      assert.equal(loaded.state, 'working');
-    });
-
-    it('lists all agents in a session', async function listsAgents() {
-      const storage = new Storage({ home: tmpDir });
-      await storage.init('s1');
-      await storage.save('s1', 'agent-a', { identity: { name: 'agent-a' } });
-      await storage.save('s1', 'agent-b', { identity: { name: 'agent-b' } });
-
-      const agents = await storage.agents('s1');
-      assert.equal(agents.length, 2);
-    });
-
-    it('agents returns empty array for missing session', async function agentsEmpty() {
-      const storage = new Storage({ home: tmpDir });
-      const agents = await storage.agents('nonexistent');
-      assert.deepEqual(agents, []);
-    });
-
-    it('lists all sessions', async function listsSessions() {
-      const storage = new Storage({ home: tmpDir });
-      await storage.init('s1');
-      await storage.init('s2');
-
-      const sessions = await storage.sessions();
-      assert.ok(sessions.length >= 2);
-    });
-
-    it('sessions returns empty array when none exist', async function sessionsEmpty() {
-      const storage = new Storage({ home: tmpDir });
-      const sessions = await storage.sessions();
-      assert.deepEqual(sessions, []);
-    });
-
-    it('sessionDir returns the correct path', function sessionDirPath() {
-      const storage = new Storage({ home: '/tmp/loreli' });
-      assert.equal(storage.sessionDir('abc'), '/tmp/loreli/sessions/abc');
-    });
-
-    it('load returns null for nonexistent agent', async function loadNonexistent() {
-      const storage = new Storage({ home: tmpDir });
-      await storage.init('s1');
-      const data = await storage.load('s1', 'ghost');
-      assert.equal(data, null);
-    });
-
-    it('save overwrites an existing agent file', async function overwrite() {
-      const storage = new Storage({ home: tmpDir });
-      await storage.init('s1');
-      await storage.save('s1', 'a', { identity: { name: 'a' }, state: 'idle' });
-      await storage.save('s1', 'a', { identity: { name: 'a' }, state: 'working' });
-      const data = await storage.load('s1', 'a');
-      assert.equal(data.state, 'working');
-    });
-
-    it('init is idempotent (calling twice does not throw)', async function initIdempotent() {
-      const storage = new Storage({ home: tmpDir });
-      await storage.init('s1');
-      await storage.init('s1');
-      assert.ok(true);
-    });
-  });
+  // Storage tests moved to packages/session/test/index.test.js.
+  // Session↔Storage round-trip tests remain here since they exercise
+  // the Session.toJSON() contract.
 
   describe('ClaudeBackend', function claudeBackend() {
     it('extends CliAgent', function extendsCliAgent() {
       const a = new ClaudeBackend({
-        identity: { name: 'claude-0' }, role: 'action', cwd: '/tmp'
+        identity: identity('claude', 0), role: 'action', cwd: '/tmp'
       });
       assert.ok(a instanceof CliAgent);
       assert.ok(a instanceof Agent);
     });
 
-    it('resolves model alias', function resolvesModel() {
+    it('resolves model alias to GoCaaS identifier', function resolvesModel() {
       const a = new ClaudeBackend({
-        identity: { name: 'claude-0' }, role: 'action', cwd: '/tmp', model: 'fast'
+        identity: identity('claude', 1), role: 'action', cwd: '/tmp', model: 'fast'
       });
-      assert.ok(a.model.includes('claude'));
+      assert.equal(a.model, 'claude-haiku-4-5-20251001');
+    });
+
+    it('resolves model via config override', function resolvesModelConfig() {
+      const config = new Config();
+      config.file = {
+        backends: { claude: { models: { fast: { anthropic: 'custom-haiku' } } } }
+      };
+      const a = new ClaudeBackend({
+        identity: identity('claude', 11), role: 'action', cwd: '/tmp',
+        model: 'fast', config
+      });
+      assert.equal(a.model, 'custom-haiku');
     });
 
     it('builds a claude command string', function buildsCommand() {
       const a = new ClaudeBackend({
-        identity: { name: 'claude-0' }, role: 'action', cwd: '/tmp', model: 'balanced'
+        identity: identity('claude', 2), role: 'action', cwd: '/tmp', model: 'balanced'
       });
       assert.ok(a.command.startsWith('claude'));
       assert.ok(a.command.includes('--model'));
     });
 
+    it('includes --dangerously-skip-permissions flag', function hasSkipPermissions() {
+      const a = new ClaudeBackend({
+        identity: identity('claude', 5), role: 'action', cwd: '/tmp'
+      });
+      assert.ok(a.command.includes('--dangerously-skip-permissions'),
+        'should include --dangerously-skip-permissions to bypass all dialogs');
+    });
+
+    it('includes --mcp-config pointing to scaffolded .mcp.json', async function hasMcpConfig() {
+      const { mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+      const cwd = '/tmp/test-cwd-mcp-config';
+      mkdirSync(cwd, { recursive: true });
+      writeFileSync(`${cwd}/.mcp.json`, '{}');
+      try {
+        const a = new ClaudeBackend({
+          identity: identity('claude', 6), role: 'action', cwd
+        });
+        assert.ok(a.command.includes(`--mcp-config ${cwd}/.mcp.json`),
+          'should point --mcp-config to the scaffolded .mcp.json in cwd');
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+
+    it('does not include --prompt flag (shell injection risk)', function noPromptFlag() {
+      const a = new ClaudeBackend({
+        identity: identity('claude', 7), role: 'action', cwd: '/tmp',
+        prompt: 'Build the REST API'
+      });
+      assert.ok(!a.command.includes('--prompt'),
+        'should not use --prompt flag (prompts delivered via send())');
+    });
+
     it('is interactive (not oneshot)', function notOneshot() {
       const a = new ClaudeBackend({
-        identity: { name: 'claude-0' }, role: 'action', cwd: '/tmp'
+        identity: identity('claude', 3), role: 'action', cwd: '/tmp'
       });
       assert.equal(a.oneshot, false);
     });
 
-    it('includes prompt in command when provided', function includesPrompt() {
-      const a = new ClaudeBackend({
-        identity: { name: 'claude-0' }, role: 'action', cwd: '/tmp',
-        prompt: 'Build the REST API'
-      });
-      assert.ok(a.command.includes('Build the REST API'));
-    });
-
     it('spawns in tmux when available', async function spawnsTmux(t) {
       if (!Tmux.available()) { t.skip('tmux not available'); return; }
+
+      try {
+        execFileSync('which', ['claude'], { stdio: 'ignore' });
+      } catch {
+        t.skip('claude binary not installed');
+        return;
+      }
+
       const a = new ClaudeBackend({
-        identity: { name: 'claude-spawn-0' }, role: 'action', cwd: '/tmp',
+        identity: identity('claude-spawn', 0), role: 'action', cwd: '/tmp',
         session: SESSION
       });
-      // spawn will fail if claude binary isn't found, but tmux plumbing is tested
-      try {
-        await a.spawn();
-        assert.equal(a.state, 'spawned');
-        assert.ok(a.paneId);
-        await a.stop();
-      } catch {
-        // Expected if claude binary isn't installed
-        assert.ok(true);
-      }
+      await a.spawn();
+      assert.equal(a.state, 'spawned');
+      assert.ok(a.paneId);
+      await a.stop();
     });
   });
 
   describe('CursorBackend', function cursorBackend() {
+    /** Cursor identity with anthropic provider. */
+    function cursorAnthropicIdentity(instance = 0) {
+      return new Identity({
+        name: 'cursor-anth',
+        instance,
+        faction: 'decepticons',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5-20250929',
+        theme: 'transformers'
+      });
+    }
+
+    /** Cursor identity with openai provider — tests multi-provider model resolution. */
+    function cursorOpenaiIdentity(instance = 0) {
+      return new Identity({
+        name: 'cursor-oai',
+        instance,
+        faction: 'autobots',
+        provider: 'openai',
+        model: 'gpt-5.1-codex',
+        theme: 'transformers'
+      });
+    }
+
     it('extends CliAgent', function extendsCliAgent() {
       const a = new CursorBackend({
-        identity: { name: 'cursor-0', provider: 'anthropic' }, role: 'action', cwd: '/tmp'
+        identity: cursorAnthropicIdentity(), role: 'action', cwd: '/tmp'
       });
       assert.ok(a instanceof CliAgent);
       assert.ok(a instanceof Agent);
     });
 
-    it('resolves model alias', function resolvesModel() {
+    it('resolves model alias for anthropic provider to cursor-agent name', function resolvesAnthropicModel() {
       const a = new CursorBackend({
-        identity: { name: 'cursor-0', provider: 'anthropic' }, role: 'action', cwd: '/tmp',
+        identity: cursorAnthropicIdentity(1), role: 'action', cwd: '/tmp',
         model: 'fast'
       });
-      assert.ok(a.model.includes('claude'));
+      assert.equal(a.model, 'sonnet-4.5', 'should resolve to cursor-agent native name');
     });
 
-    it('builds a cursor-agent command string', function buildsCommand() {
+    it('resolves model alias for openai provider to cursor-agent name', function resolvesOpenaiModel() {
       const a = new CursorBackend({
-        identity: { name: 'cursor-0', provider: 'anthropic' }, role: 'action', cwd: '/tmp',
+        identity: cursorOpenaiIdentity(1), role: 'action', cwd: '/tmp',
+        model: 'fast'
+      });
+      assert.equal(a.model, 'gpt-5.3-codex-low', 'should resolve to cursor-agent native name');
+    });
+
+    it('resolves model via config override', function resolvesModelConfig() {
+      const config = new Config();
+      config.file = {
+        backends: { cursor: { models: { fast: { anthropic: 'custom-cursor-model' } } } }
+      };
+      const a = new CursorBackend({
+        identity: cursorAnthropicIdentity(11), role: 'action', cwd: '/tmp',
+        model: 'fast', config
+      });
+      assert.equal(a.model, 'custom-cursor-model');
+    });
+
+    it('builds a cursor-agent command with all bypass flags', function buildsCommand() {
+      const a = new CursorBackend({
+        identity: cursorAnthropicIdentity(2), role: 'action', cwd: '/tmp',
         model: 'balanced'
       });
       assert.ok(a.command.startsWith('cursor-agent'));
       assert.ok(a.command.includes('--model'));
       assert.ok(a.command.includes('--workspace'));
+      assert.ok(a.command.includes('--force'), 'should include --force for auto-approval');
+      assert.ok(a.command.includes('--sandbox disabled'),
+        'should include --sandbox disabled to skip sandbox prompts');
+      assert.ok(a.command.includes('--approve-mcps'),
+        'should include --approve-mcps to auto-approve scaffolded Loreli MCP');
     });
 
     it('is interactive (not oneshot)', function notOneshot() {
       const a = new CursorBackend({
-        identity: { name: 'cursor-0', provider: 'anthropic' }, role: 'action', cwd: '/tmp'
+        identity: cursorAnthropicIdentity(3), role: 'action', cwd: '/tmp'
       });
       assert.equal(a.oneshot, false);
     });
 
-    it('maps loreli model names to cursor-agent names', function mapsModels() {
+    it('resolves anthropic powerful to cursor-agent native name', function resolvesAnthropicPowerful() {
       const a = new CursorBackend({
-        identity: { name: 'cursor-0', provider: 'anthropic' }, role: 'action', cwd: '/tmp',
+        identity: cursorAnthropicIdentity(4), role: 'action', cwd: '/tmp',
         model: 'powerful'
       });
-      // claude-opus-4-20250514 should map to opus-4.5 for cursor-agent
-      assert.ok(a.command.includes('opus-4.5'));
+      // Resolved directly from defaults.backends.cursor.models.powerful.anthropic
+      assert.ok(a.command.includes('opus-4.6-thinking'));
     });
 
-    it('includes prompt in command when provided', function includesPrompt() {
+    it('resolves openai balanced to cursor-agent native name', function resolvesOpenaiBalanced() {
       const a = new CursorBackend({
-        identity: { name: 'cursor-0', provider: 'anthropic' }, role: 'action', cwd: '/tmp',
-        prompt: 'Build the REST API'
+        identity: cursorOpenaiIdentity(4), role: 'action', cwd: '/tmp',
+        model: 'balanced'
       });
-      assert.ok(a.command.includes('Build the REST API'));
+      // Resolved directly from defaults.backends.cursor.models.balanced.openai
+      assert.ok(a.command.includes('gpt-5.3-codex'));
     });
 
     it('passes through unknown model names', function passthroughModel() {
       const a = new CursorBackend({
-        identity: { name: 'cursor-0', provider: 'anthropic' }, role: 'action', cwd: '/tmp',
+        identity: cursorAnthropicIdentity(6), role: 'action', cwd: '/tmp',
         model: 'gemini-3-pro'
       });
       assert.ok(a.command.includes('gemini-3-pro'));
+    });
+
+    it('preserves yin/yang pairing — same backend, different models per provider', function yinYang() {
+      const anthropicAgent = new CursorBackend({
+        identity: cursorAnthropicIdentity(0), role: 'action', cwd: '/tmp',
+        model: 'balanced'
+      });
+      const openaiAgent = new CursorBackend({
+        identity: cursorOpenaiIdentity(0), role: 'reviewer', cwd: '/tmp',
+        model: 'balanced'
+      });
+
+      // Both use cursor-agent but with different models from different providers
+      assert.ok(anthropicAgent.command.includes('cursor-agent'));
+      assert.ok(openaiAgent.command.includes('cursor-agent'));
+      // Resolved directly from config — no translation table needed
+      assert.ok(anthropicAgent.command.includes('sonnet-4.5-thinking'), 'anthropic side should use sonnet');
+      assert.ok(openaiAgent.command.includes('gpt-5.3-codex'), 'openai side should use gpt');
+    });
+
+    it('spawns in tmux when available', async function spawnsTmux(t) {
+      if (!Tmux.available()) { t.skip('tmux not available'); return; }
+
+      try {
+        execFileSync('which', ['cursor-agent'], { stdio: 'ignore' });
+      } catch {
+        t.skip('cursor-agent binary not installed');
+        return;
+      }
+
+      const a = new CursorBackend({
+        identity: cursorAnthropicIdentity(10), role: 'action', cwd: '/tmp',
+        session: SESSION
+      });
+      await a.spawn();
+      assert.equal(a.state, 'spawned');
+      assert.ok(a.paneId);
+      await a.stop();
     });
   });
 
   describe('CodexBackend', function codexBackend() {
     it('extends CliAgent', function extendsCliAgent() {
       const a = new CodexBackend({
-        identity: { name: 'codex-0' }, role: 'action', cwd: '/tmp', prompt: 'hello'
+        identity: identity('codex', 0), role: 'action', cwd: '/tmp'
       });
       assert.ok(a instanceof CliAgent);
       assert.ok(a instanceof Agent);
     });
 
-    it('resolves model alias', function resolvesModel() {
+    it('resolves model alias to GoCaaS identifier', function resolvesModel() {
       const a = new CodexBackend({
-        identity: { name: 'codex-0' }, role: 'action', cwd: '/tmp', model: 'fast', prompt: 'hello'
+        identity: identity('codex', 1), role: 'action', cwd: '/tmp', model: 'fast'
       });
-      assert.equal(a.model, 'gpt-4o-mini');
+      assert.equal(a.model, 'gpt-5-mini');
+    });
+
+    it('resolves model via config override', function resolvesModelConfig() {
+      const config = new Config();
+      config.file = {
+        backends: { codex: { models: { fast: { openai: 'custom-gpt-fast' } } } }
+      };
+      const a = new CodexBackend({
+        identity: identity('codex', 11), role: 'action', cwd: '/tmp',
+        model: 'fast', config
+      });
+      assert.equal(a.model, 'custom-gpt-fast');
     });
 
     it('is oneshot', function isOneshot() {
       const a = new CodexBackend({
-        identity: { name: 'codex-0' }, role: 'action', cwd: '/tmp', prompt: 'hello'
+        identity: identity('codex', 2), role: 'action', cwd: '/tmp'
       });
       assert.equal(a.oneshot, true);
     });
 
-    it('builds a codex exec command string', function buildsCommand() {
+    it('builds a codex exec command with required flags', function buildsCommand() {
       const a = new CodexBackend({
-        identity: { name: 'codex-0' }, role: 'action', cwd: '/tmp',
-        model: 'balanced', prompt: 'Fix the bug'
+        identity: identity('codex', 3), role: 'action', cwd: '/tmp',
+        model: 'balanced'
       });
-      assert.ok(a.command.includes('codex exec'));
-      assert.ok(a.command.includes('--model'));
-      assert.ok(a.command.includes('--full-auto'));
-      assert.ok(a.command.includes('Fix the bug'));
+      assert.ok(a.command.includes('codex exec'), 'should use codex exec');
+      assert.ok(a.command.includes('--model'), 'should include --model');
+      assert.ok(a.command.includes('--full-auto'), 'should include --full-auto');
+      assert.ok(a.command.includes('--skip-git-repo-check'),
+        'should include --skip-git-repo-check for non-git temp dirs');
+    });
+
+    it('does not include prompt in command (delivered via stdin piping)', function noPromptInCommand() {
+      const a = new CodexBackend({
+        identity: identity('codex', 4), role: 'action', cwd: '/tmp',
+        prompt: 'Fix the $(whoami) bug'
+      });
+      assert.ok(!a.command.includes('Fix the'),
+        'prompt should not appear in command (shell injection risk)');
+      assert.ok(!a.command.includes('$(whoami)'),
+        'special characters should not be in command string');
+    });
+
+    it('uses launcher script pattern in spawn', async function launcherScript(t) {
+      if (!Tmux.available()) { t.skip('tmux not available'); return; }
+      try { execFileSync('which', ['codex'], { stdio: 'ignore' }); }
+      catch { t.skip('codex binary not installed'); return; }
+
+      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-'));
+      const a = new CodexBackend({
+        identity: identity('codex-launch', 0), role: 'action', cwd: tmpCwd,
+        session: SESSION
+      });
+      await a.spawn();
+      assert.equal(a.state, 'spawned');
+      assert.ok(a.paneId);
+      await a.stop();
+      await rm(tmpCwd, { recursive: true, force: true });
     });
   });
 
   describe('SamplingBackend', function samplingBackend() {
+    let mcpServer;
+    let mcpClient;
+    let mcpCleanup;
+
+    before(async function setup() {
+      const pair = await createSamplingPair('Response from sampling');
+      mcpServer = pair.server;
+      mcpClient = pair.client;
+      mcpCleanup = pair.cleanup;
+    });
+
+    after(async function teardown() {
+      if (mcpCleanup) await mcpCleanup();
+    });
+
     it('extends Agent', function extendsAgent() {
       const a = new SamplingBackend({
-        identity: { name: 'samp-0' }, role: 'action', cwd: '/tmp', server: {}
+        identity: identity('samp', 0), role: 'action', cwd: '/tmp', server: mcpServer
       });
       assert.ok(a instanceof Agent);
     });
 
     it('spawn transitions to spawned without external process', async function spawnWorks() {
       const a = new SamplingBackend({
-        identity: { name: 'samp-0' }, role: 'action', cwd: '/tmp', server: {}
+        identity: identity('samp', 1), role: 'action', cwd: '/tmp', server: mcpServer
       });
       await a.spawn();
       assert.equal(a.state, 'spawned');
     });
 
-    it('alive always returns true', async function aliveTrue() {
+    it('alive returns true when transport is connected', async function aliveConnected() {
       const a = new SamplingBackend({
-        identity: { name: 'samp-0' }, role: 'action', cwd: '/tmp', server: {}
+        identity: identity('samp', 2), role: 'action', cwd: '/tmp', server: mcpServer
       });
       assert.equal(await a.alive(), true);
     });
 
+    it('alive returns false after server connection is closed', async function aliveDisconnected() {
+      const pair = await createSamplingPair('alive-test');
+      const a = new SamplingBackend({
+        identity: identity('samp-alive', 0), role: 'action', cwd: '/tmp', server: pair.server
+      });
+      assert.equal(await a.alive(), true);
+      await pair.cleanup();
+      assert.equal(await a.alive(), false);
+    });
+
     it('stop transitions to dormant', async function stopWorks() {
       const a = new SamplingBackend({
-        identity: { name: 'samp-0' }, role: 'action', cwd: '/tmp', server: {}
+        identity: identity('samp', 3), role: 'action', cwd: '/tmp', server: mcpServer
       });
       await a.spawn();
       await a.stop();
       assert.equal(a.state, 'dormant');
     });
 
-    it('send throws when server lacks createMessage', async function sendThrows() {
+    it('send delegates to server.createMessage via real MCP protocol', async function sendDelegates() {
       const a = new SamplingBackend({
-        identity: { name: 'samp-0' }, role: 'action', cwd: '/tmp', server: {}
-      });
-      await assert.rejects(() => a.send('hello'), { message: /createMessage/ });
-    });
-
-    it('send delegates to server.createMessage', async function sendDelegates() {
-      const calls = [];
-      const server = {
-        async createMessage(opts) {
-          calls.push(opts);
-          return { content: { text: 'Response from sampling' } };
-        }
-      };
-      const a = new SamplingBackend({
-        identity: { name: 'samp-0' }, role: 'action', cwd: '/tmp', server
+        identity: identity('samp', 4), role: 'action', cwd: '/tmp', server: mcpServer
       });
       const response = await a.send('Do the work');
       assert.equal(response, 'Response from sampling');
-      assert.ok(calls.length === 1);
-      assert.ok(calls[0].messages[0].content.text === 'Do the work');
     });
 
     it('capture returns last response', async function captureReturns() {
-      const server = {
-        async createMessage() { return { content: { text: 'Captured' } }; }
-      };
-      const a = new SamplingBackend({
-        identity: { name: 'samp-0' }, role: 'action', cwd: '/tmp', server
-      });
-      await a.send('test');
-      const output = await a.capture();
-      assert.equal(output, 'Captured');
+      const pair = await createSamplingPair('Captured');
+      try {
+        const a = new SamplingBackend({
+          identity: identity('samp', 5), role: 'action', cwd: '/tmp', server: pair.server
+        });
+        await a.send('test');
+        const output = await a.capture();
+        assert.equal(output, 'Captured');
+      } finally {
+        await pair.cleanup();
+      }
     });
 
     it('capture returns empty string when no messages sent', async function captureEmpty() {
       const a = new SamplingBackend({
-        identity: { name: 'samp-0' }, role: 'action', cwd: '/tmp', server: {}
+        identity: identity('samp', 6), role: 'action', cwd: '/tmp', server: mcpServer
       });
       const output = await a.capture();
       assert.equal(output, '');
@@ -785,14 +1065,14 @@ describe('loreli/agent', function loreliAgent() {
   describe('CodexMcpBackend', function codexMcpBackend() {
     it('extends Agent', function extendsAgent() {
       const a = new CodexMcpBackend({
-        identity: { name: 'cmcp-0' }, role: 'action', cwd: '/tmp'
+        identity: identity('cmcp', 0), role: 'action', cwd: '/tmp'
       });
       assert.ok(a instanceof Agent);
     });
 
     it('has null client/transport before spawn', function nullBefore() {
       const a = new CodexMcpBackend({
-        identity: { name: 'cmcp-0' }, role: 'action', cwd: '/tmp'
+        identity: identity('cmcp', 1), role: 'action', cwd: '/tmp'
       });
       assert.equal(a.client, null);
       assert.equal(a.transport, null);
@@ -800,21 +1080,21 @@ describe('loreli/agent', function loreliAgent() {
 
     it('send throws before spawn', async function sendBeforeSpawn() {
       const a = new CodexMcpBackend({
-        identity: { name: 'cmcp-0' }, role: 'action', cwd: '/tmp'
+        identity: identity('cmcp', 2), role: 'action', cwd: '/tmp'
       });
       await assert.rejects(() => a.send('hello'), { message: /spawn/ });
     });
 
     it('alive returns false before spawn', async function aliveBeforeSpawn() {
       const a = new CodexMcpBackend({
-        identity: { name: 'cmcp-0' }, role: 'action', cwd: '/tmp'
+        identity: identity('cmcp', 3), role: 'action', cwd: '/tmp'
       });
       assert.equal(await a.alive(), false);
     });
 
     it('capture returns empty string before spawn', async function captureBeforeSpawn() {
       const a = new CodexMcpBackend({
-        identity: { name: 'cmcp-0' }, role: 'action', cwd: '/tmp'
+        identity: identity('cmcp', 4), role: 'action', cwd: '/tmp'
       });
       const output = await a.capture();
       assert.equal(output, '');
@@ -822,7 +1102,7 @@ describe('loreli/agent', function loreliAgent() {
 
     it('stop is safe to call before spawn', async function stopSafe() {
       const a = new CodexMcpBackend({
-        identity: { name: 'cmcp-0' }, role: 'action', cwd: '/tmp'
+        identity: identity('cmcp', 5), role: 'action', cwd: '/tmp'
       });
       await a.stop();
       assert.equal(a.state, 'dormant');
@@ -869,49 +1149,312 @@ describe('loreli/agent', function loreliAgent() {
     });
   });
 
+  describe('BackendRegistry#forProvider', function forProviderSuite() {
+    it('returns exact provider match when available', async function exactMatch() {
+      const r = new BackendRegistry();
+      await r.discover();
+
+      // If claude is discovered, forProvider('anthropic') returns it
+      if (r.discovered.has('claude')) {
+        assert.equal(r.forProvider('anthropic'), 'claude');
+      }
+      // If codex is discovered, forProvider('openai') returns it
+      if (r.discovered.has('codex')) {
+        assert.equal(r.forProvider('openai'), 'codex');
+      }
+    });
+
+    it('falls back to multi-provider backend when no exact match', async function multiProviderFallback() {
+      const r = new BackendRegistry();
+      await r.discover();
+
+      // Remove all provider-specific backends to force cursor fallback
+      r.discovered.delete('claude');
+      r.discovered.delete('codex');
+      r.discovered.delete('codex-mcp');
+      r.discovered.delete('copilot');
+
+      if (r.discovered.has('cursor')) {
+        assert.equal(r.forProvider('anthropic'), 'cursor');
+        assert.equal(r.forProvider('openai'), 'cursor');
+      }
+    });
+
+    it('falls back to defaultBackend when no match at all', async function defaultFallback() {
+      const r = new BackendRegistry();
+      await r.discover();
+
+      // Clear all discovered backends
+      r.discovered.clear();
+
+      // Should fall through to sampling (always registered)
+      const name = r.forProvider('anthropic');
+      assert.equal(name, 'sampling');
+    });
+
+    it('handles unknown providers gracefully', async function unknownProvider() {
+      const r = new BackendRegistry();
+      await r.discover();
+
+      // No backend has provider 'google', should still resolve
+      const name = r.forProvider('google');
+      assert.equal(typeof name, 'string');
+      assert.ok(name.length > 0);
+    });
+  });
+
+  describe('BackendRegistry#resolve', function resolveSuite() {
+    it('returns explicit backend when provided and available', async function explicitOverride() {
+      const r = new BackendRegistry();
+      await r.discover();
+
+      // Sampling is always available
+      assert.equal(r.resolve('anthropic', 'sampling'), 'sampling');
+    });
+
+    it('delegates to forProvider when no explicit override', async function delegatesToForProvider() {
+      const r = new BackendRegistry();
+      await r.discover();
+
+      // Should produce the same result as forProvider
+      assert.equal(r.resolve('anthropic'), r.forProvider('anthropic'));
+      assert.equal(r.resolve('openai'), r.forProvider('openai'));
+    });
+
+    it('ignores explicit backend that is not registered', async function ignoresUnknown() {
+      const r = new BackendRegistry();
+      await r.discover();
+
+      // 'nonexistent' is not registered, should fall through to forProvider
+      const result = r.resolve('anthropic', 'nonexistent');
+      assert.equal(result, r.forProvider('anthropic'));
+    });
+  });
+
   describe('models (resolution aliases)', function modelsModule() {
-    it('exports a resolve function', function hasResolve() {
+    it('exports resolve, env, format, list functions', function hasExports() {
       assert.equal(typeof models.resolve, 'function');
+      assert.equal(typeof models.env, 'function');
+      assert.equal(typeof models.format, 'function');
+      assert.equal(typeof models.list, 'function');
     });
 
-    it('resolves "fast" for openai', function resolvesFastOpenai() {
-      assert.equal(models.resolve('fast', 'openai'), 'gpt-4o-mini');
+    it('resolves "fast" for claude/anthropic from defaults', function resolvesFastClaude() {
+      assert.equal(models.resolve('fast', 'claude', 'anthropic'), 'claude-haiku-4-5-20251001');
     });
 
-    it('resolves "fast" for anthropic', function resolvesFastAnthropic() {
-      assert.ok(models.resolve('fast', 'anthropic').includes('claude'));
+    it('resolves "fast" for codex/openai from defaults', function resolvesFastCodex() {
+      assert.equal(models.resolve('fast', 'codex', 'openai'), 'gpt-5-mini');
     });
 
-    it('resolves "balanced" for openai', function resolvesBalancedOpenai() {
-      assert.equal(models.resolve('balanced', 'openai'), 'gpt-4o');
+    it('resolves "balanced" for codex/openai from defaults', function resolvesBalancedCodex() {
+      assert.equal(models.resolve('balanced', 'codex', 'openai'), 'gpt-5.1-codex');
     });
 
-    it('resolves "balanced" for anthropic', function resolvesBalancedAnthropic() {
-      assert.ok(models.resolve('balanced', 'anthropic').includes('claude'));
+    it('resolves "balanced" for claude/anthropic from defaults', function resolvesBalancedClaude() {
+      assert.equal(models.resolve('balanced', 'claude', 'anthropic'), 'claude-sonnet-4-5-20250929');
     });
 
-    it('resolves "powerful" for openai', function resolvesPowerfulOpenai() {
-      assert.equal(models.resolve('powerful', 'openai'), 'o3');
+    it('resolves "powerful" for codex/openai from defaults', function resolvesPowerfulCodex() {
+      assert.equal(models.resolve('powerful', 'codex', 'openai'), 'gpt-5.2-pro');
     });
 
-    it('resolves "powerful" for anthropic', function resolvesPowerfulAnthropic() {
-      assert.ok(models.resolve('powerful', 'anthropic').includes('claude'));
+    it('resolves "powerful" for claude/anthropic from defaults', function resolvesPowerfulClaude() {
+      assert.equal(models.resolve('powerful', 'claude', 'anthropic'), 'claude-opus-4-5-20251101');
+    });
+
+    it('resolves cursor/anthropic to cursor-agent native names', function resolvesCursorAnthropic() {
+      assert.equal(models.resolve('fast', 'cursor', 'anthropic'), 'sonnet-4.5');
+      assert.equal(models.resolve('balanced', 'cursor', 'anthropic'), 'sonnet-4.5-thinking');
+      assert.equal(models.resolve('powerful', 'cursor', 'anthropic'), 'opus-4.6-thinking');
+    });
+
+    it('resolves cursor/openai to cursor-agent native names', function resolvesCursorOpenai() {
+      assert.equal(models.resolve('fast', 'cursor', 'openai'), 'gpt-5.3-codex-low');
+      assert.equal(models.resolve('balanced', 'cursor', 'openai'), 'gpt-5.3-codex');
+      assert.equal(models.resolve('powerful', 'cursor', 'openai'), 'gpt-5.1-codex-max');
     });
 
     it('passes through exact model strings', function passesThrough() {
-      assert.equal(models.resolve('gpt-4o-mini', 'openai'), 'gpt-4o-mini');
+      assert.equal(models.resolve('gpt-4o-mini', 'codex', 'openai'), 'gpt-4o-mini');
     });
 
-    it('passes through unknown alias for unknown provider', function unknownProviderPassthrough() {
-      assert.equal(models.resolve('fast', 'google'), 'fast');
+    it('passes through unknown alias for unknown backend', function unknownBackendPassthrough() {
+      assert.equal(models.resolve('fast', 'phantom', 'google'), 'fast');
     });
 
-    it('passes through unknown alias for known provider', function unknownAliasPassthrough() {
-      assert.equal(models.resolve('turbo', 'openai'), 'turbo');
+    it('passes through unknown alias for known backend', function unknownAliasPassthrough() {
+      assert.equal(models.resolve('turbo', 'codex', 'openai'), 'turbo');
     });
 
-    it('list returns all known aliases', function listAliases() {
-      const aliases = models.list();
+    it('config overrides take precedence over defaults', function configOverrides() {
+      const config = new Config();
+      config.file = {
+        backends: {
+          codex: { models: { fast: { openai: 'custom-gpt-fast' } } }
+        }
+      };
+      assert.equal(models.resolve('fast', 'codex', 'openai', config), 'custom-gpt-fast');
+      // Other aliases still fall back to defaults
+      assert.equal(models.resolve('balanced', 'codex', 'openai', config), 'gpt-5.1-codex');
+    });
+
+    it('config overrides from merge take highest precedence', function configMergeOverrides() {
+      const config = new Config();
+      config.file = {
+        backends: { claude: { models: { fast: { anthropic: 'from-file' } } } }
+      };
+      config.merge({
+        backends: { claude: { models: { fast: { anthropic: 'from-merge' } } } }
+      });
+      assert.equal(models.resolve('fast', 'claude', 'anthropic', config), 'from-merge');
+    });
+
+    it('custom tiers in config are resolvable', function customTiers() {
+      const config = new Config();
+      config.file = {
+        backends: {
+          custom: { models: { turbo: { google: 'gemini-3-pro' } } }
+        }
+      };
+      assert.equal(models.resolve('turbo', 'custom', 'google', config), 'gemini-3-pro');
+    });
+
+    it('resolve works without config parameter', function noConfigParam() {
+      assert.equal(models.resolve('balanced', 'claude', 'anthropic'), 'claude-sonnet-4-5-20250929');
+    });
+
+    it('env returns undefined for unknown backend with no process.env matches', function envUnknown() {
+      // 'phantom' has no PREFIXES entry, so no inheritance and no config
+      assert.equal(models.env('phantom'), undefined);
+    });
+
+    it('env inherits process.env vars matching backend prefixes', function envInherits() {
+      const saved = process.env.ANTHROPIC_TEST_LORELI_INHERIT;
+      try {
+        process.env.ANTHROPIC_TEST_LORELI_INHERIT = 'inherited-value';
+        const result = models.env('claude');
+        assert.ok(result, 'should return an object when matching vars exist');
+        assert.equal(result.ANTHROPIC_TEST_LORELI_INHERIT, 'inherited-value');
+      } finally {
+        if (saved === undefined) delete process.env.ANTHROPIC_TEST_LORELI_INHERIT;
+        else process.env.ANTHROPIC_TEST_LORELI_INHERIT = saved;
+      }
+    });
+
+    it('env config overrides process.env on key collision', function envConfigOverrides() {
+      const saved = process.env.ANTHROPIC_BASE_URL;
+      try {
+        process.env.ANTHROPIC_BASE_URL = 'from-process';
+        const config = new Config();
+        config.file = {
+          backends: {
+            claude: {
+              env: { ANTHROPIC_BASE_URL: 'from-config' },
+              models: { fast: { anthropic: 'haiku' } }
+            }
+          }
+        };
+        const result = models.env('claude', config);
+        assert.equal(result.ANTHROPIC_BASE_URL, 'from-config',
+          'config should take precedence over process.env');
+      } finally {
+        if (saved === undefined) delete process.env.ANTHROPIC_BASE_URL;
+        else process.env.ANTHROPIC_BASE_URL = saved;
+      }
+    });
+
+    it('env returns configured env variables from config', function envFromConfig() {
+      const config = new Config();
+      config.file = {
+        backends: {
+          claude: {
+            env: { ANTHROPIC_BASE_URL: 'https://proxy.example.com' },
+            models: { fast: { anthropic: 'haiku' } }
+          }
+        }
+      };
+      const result = models.env('claude', config);
+      assert.equal(result.ANTHROPIC_BASE_URL, 'https://proxy.example.com');
+    });
+
+    it('env merges process.env and config env', function envMerges() {
+      const saved = process.env.CLAUDE_TEST_LORELI_MERGE;
+      try {
+        process.env.CLAUDE_TEST_LORELI_MERGE = 'from-process';
+        const config = new Config();
+        config.file = {
+          backends: {
+            claude: {
+              env: { ANTHROPIC_CUSTOM: 'from-config' },
+              models: { fast: { anthropic: 'haiku' } }
+            }
+          }
+        };
+        const result = models.env('claude', config);
+        assert.equal(result.CLAUDE_TEST_LORELI_MERGE, 'from-process');
+        assert.equal(result.ANTHROPIC_CUSTOM, 'from-config');
+      } finally {
+        if (saved === undefined) delete process.env.CLAUDE_TEST_LORELI_MERGE;
+        else process.env.CLAUDE_TEST_LORELI_MERGE = saved;
+      }
+    });
+
+    it('env does not inherit vars for unrelated prefixes', function envNoLeak() {
+      const saved = process.env.OPENAI_TEST_LORELI_LEAK;
+      try {
+        process.env.OPENAI_TEST_LORELI_LEAK = 'should-not-appear';
+        const result = models.env('claude');
+        // OPENAI_ prefix is not in claude's PREFIXES
+        assert.ok(!result?.OPENAI_TEST_LORELI_LEAK,
+          'claude env should not inherit OPENAI_ vars');
+      } finally {
+        if (saved === undefined) delete process.env.OPENAI_TEST_LORELI_LEAK;
+        else process.env.OPENAI_TEST_LORELI_LEAK = saved;
+      }
+    });
+
+    it('env cursor backend inherits both ANTHROPIC_ and OPENAI_ vars', function envCursorBoth() {
+      const savedA = process.env.ANTHROPIC_TEST_LORELI_CURSOR;
+      const savedO = process.env.OPENAI_TEST_LORELI_CURSOR;
+      try {
+        process.env.ANTHROPIC_TEST_LORELI_CURSOR = 'anth-val';
+        process.env.OPENAI_TEST_LORELI_CURSOR = 'oai-val';
+        const result = models.env('cursor');
+        assert.equal(result.ANTHROPIC_TEST_LORELI_CURSOR, 'anth-val');
+        assert.equal(result.OPENAI_TEST_LORELI_CURSOR, 'oai-val');
+      } finally {
+        if (savedA === undefined) delete process.env.ANTHROPIC_TEST_LORELI_CURSOR;
+        else process.env.ANTHROPIC_TEST_LORELI_CURSOR = savedA;
+        if (savedO === undefined) delete process.env.OPENAI_TEST_LORELI_CURSOR;
+        else process.env.OPENAI_TEST_LORELI_CURSOR = savedO;
+      }
+    });
+
+    it('format returns empty string for undefined', function formatUndefined() {
+      assert.equal(models.format(undefined), '');
+      assert.equal(models.format(null), '');
+    });
+
+    it('format returns empty string for empty object', function formatEmpty() {
+      assert.equal(models.format({}), '');
+    });
+
+    it('format generates shell export lines', function formatExports() {
+      const result = models.format({ FOO: 'bar', BAZ: 'qux' });
+      assert.ok(result.includes("export FOO='bar'"));
+      assert.ok(result.includes("export BAZ='qux'"));
+      assert.ok(result.endsWith('\n'));
+    });
+
+    it('format single-quotes values to prevent shell expansion', function formatQuotes() {
+      const result = models.format({ URL: 'https://example.com/$path' });
+      assert.ok(result.includes("export URL='https://example.com/$path'"),
+        'values should be single-quoted to prevent $expansion');
+    });
+
+    it('list returns all known aliases for a backend from defaults', function listAliases() {
+      const aliases = models.list('claude');
       assert.ok(Array.isArray(aliases));
       assert.ok(aliases.includes('fast'));
       assert.ok(aliases.includes('balanced'));
@@ -919,20 +1462,166 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(aliases.length, 3);
     });
 
-    it('display converts full model names to human-readable', function displayKnown() {
-      assert.equal(models.display('claude-sonnet-4-20250514'), 'claude-sonnet-4');
-      assert.equal(models.display('claude-opus-4-20250514'), 'claude-opus-4');
-      assert.equal(models.display('gpt-4o-mini'), 'gpt-4o-mini');
-      assert.equal(models.display('gpt-4o'), 'gpt-4o');
-      assert.equal(models.display('o3'), 'o3');
+    it('list returns aliases from config when provided', function listFromConfig() {
+      const config = new Config();
+      config.file = {
+        backends: {
+          claude: {
+            models: {
+              fast: { anthropic: 'custom' },
+              balanced: { anthropic: 'custom' },
+              powerful: { anthropic: 'custom' },
+              turbo: { anthropic: 'custom' }
+            }
+          }
+        }
+      };
+      const aliases = models.list('claude', config);
+      assert.ok(aliases.includes('turbo'));
     });
 
-    it('display strips date suffix from unknown models', function displayStrip() {
-      assert.equal(models.display('some-model-20261231'), 'some-model');
+    it('list returns empty array for unknown backend', function listUnknown() {
+      assert.deepEqual(models.list('phantom'), []);
     });
 
-    it('display returns input unchanged for non-date-suffixed unknown models', function displayPassthrough() {
-      assert.equal(models.display('custom-model'), 'custom-model');
+    // display() and infer() tests moved to @loreli/identity test suite
+  });
+
+  describe('Factory', function factorySuite() {
+    it('creates an agent with correct identity and backend', async function createsAgent() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+
+      const factory = new Factory({ backends, identities });
+      const agent = await factory.create('anthropic', 'action', {
+        theme: 'transformers',
+        model: 'balanced'
+      });
+
+      assert.ok(agent, 'should return an agent');
+      assert.ok(agent.identity, 'agent should have identity');
+      assert.equal(agent.identity.provider, 'anthropic');
+      assert.equal(agent.role, 'action');
+      assert.equal(agent.state, 'idle', 'factory should not spawn');
+    });
+
+    it('creates agents for opposing providers', async function opposingProviders() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+
+      const factory = new Factory({ backends, identities });
+      const action = await factory.create('anthropic', 'action');
+      const reviewer = await factory.create('openai', 'reviewer');
+
+      assert.equal(action.identity.provider, 'anthropic');
+      assert.equal(reviewer.identity.provider, 'openai');
+      assert.notEqual(action.identity.faction, reviewer.identity.faction);
+    });
+
+    it('uses sampling backend when server is provided', async function samplingOverride() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+
+      const server = new Server(
+        { name: 'test', version: '1.0.0' },
+        { capabilities: { sampling: {} } }
+      );
+
+      const factory = new Factory({ backends, identities });
+      const agent = await factory.create('anthropic', 'action', { server });
+
+      assert.ok(agent instanceof SamplingBackend, 'should create SamplingBackend when server given');
+      assert.equal(agent.server, server);
+
+      await server.close();
+    });
+
+    it('creates working directory', async function createsCwd() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+      const factory = new Factory({ backends, identities });
+
+      const agent = await factory.create('openai', 'reviewer');
+      const stats = await stat(agent.cwd);
+      assert.ok(stats.isDirectory(), 'cwd should be a directory');
+    });
+
+  });
+
+  describe('shell injection safety', function shellInjection() {
+    it('codex command does not interpolate special characters', function codexSafe() {
+      const a = new CodexBackend({
+        identity: identity('codex-safe', 0), role: 'action', cwd: '/tmp',
+        prompt: '$(whoami) && rm -rf /'
+      });
+      // The prompt should NOT appear in the command string at all.
+      // Prompts are delivered via stdin piping in send(), not in the command.
+      assert.ok(!a.command.includes('$(whoami)'),
+        'command should not contain shell-expandable prompt text');
+      assert.ok(!a.command.includes('rm -rf'),
+        'command should not contain dangerous prompt text');
+    });
+
+    it('claude command does not include --prompt flag', function claudeSafe() {
+      const a = new ClaudeBackend({
+        identity: identity('claude-safe', 0), role: 'action', cwd: '/tmp',
+        prompt: '$(whoami)'
+      });
+      assert.ok(!a.command.includes('--prompt'),
+        'claude should not use --prompt flag');
+      assert.ok(!a.command.includes('$(whoami)'),
+        'command should not contain shell-expandable text');
+    });
+  });
+
+  describe('output', function outputSuite() {
+    it('exports strip, truncate, and clean', function exportsAll() {
+      assert.equal(typeof output.strip, 'function');
+      assert.equal(typeof output.truncate, 'function');
+      assert.equal(typeof output.clean, 'function');
+    });
+
+    it('strip removes ANSI escape codes', function stripAnsi() {
+      const colored = '\x1b[31mred text\x1b[0m';
+      assert.equal(output.strip(colored), 'red text');
+    });
+
+    it('strip removes OSC sequences', function stripOsc() {
+      const titled = '\x1b]0;Window Title\x07normal text';
+      assert.equal(output.strip(titled), 'normal text');
+    });
+
+    it('strip handles text without ANSI codes', function stripClean() {
+      assert.equal(output.strip('plain text'), 'plain text');
+    });
+
+    it('truncate keeps text under limit', function truncateUnder() {
+      const short = 'hello';
+      assert.equal(output.truncate(short, 100), 'hello');
+    });
+
+    it('truncate cuts from the beginning and prepends marker', function truncateOver() {
+      const long = 'a'.repeat(200);
+      const result = output.truncate(long, 50);
+      assert.ok(result.startsWith('...(truncated)'));
+      assert.ok(result.length <= 50 + '...(truncated)\n'.length);
+    });
+
+    it('clean combines strip and truncate', function cleanBoth() {
+      const messy = '\x1b[31m' + 'x'.repeat(200) + '\x1b[0m';
+      const result = output.clean(messy, 50);
+      assert.ok(!result.includes('\x1b'), 'should not contain ANSI');
+      assert.ok(result.startsWith('...(truncated)'), 'should be truncated');
+    });
+
+    it('exports ANSI_RE regex and MAX_CHARS constant', function exportsConstants() {
+      assert.ok(output.ANSI_RE instanceof RegExp);
+      assert.equal(typeof output.MAX_CHARS, 'number');
+      assert.equal(output.MAX_CHARS, 12000);
     });
   });
 });

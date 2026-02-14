@@ -1,10 +1,35 @@
 # loreli/identity
 
-Themed agent naming with provider-based yin/yang pairing. Zero dependencies.
+Themed agent naming with provider-based yin/yang pairing. Also provides model-identity utility functions (`display`, `infer`) that convert raw model strings to human-readable forms and infer provider from model names.
 
 When OpenAI agents create work, Anthropic agents review it (and vice versa), creating adversarial quality checks through themed identity assignment. Multi-provider backends like Cursor Agent are assigned to the faction matching their configured model's provider.
 
 ## API Reference
+
+### `display(model)` → string
+
+Convert a full API model identifier to a human-readable display name by stripping trailing date suffixes (e.g. `-20250514`). Returns the input unchanged when no date suffix is found.
+
+```js
+import { display } from 'loreli/identity';
+
+display('claude-sonnet-4-20250514'); // 'claude-sonnet-4'
+display('gpt-4o');                   // 'gpt-4o'
+```
+
+### `infer(model)` → string
+
+Infer the AI provider from a model identifier string using prefix-based heuristics. Returns `'anthropic'` for claude models, `'openai'` for gpt/o-series models, and `'unknown'` for unrecognized models.
+
+```js
+import { infer } from 'loreli/identity';
+
+infer('claude-sonnet-4-20250514'); // 'anthropic'
+infer('gpt-4o');                   // 'openai'
+infer('o3-mini');                  // 'openai'
+infer('gemini-pro');               // 'unknown'
+infer(null);                       // 'unknown'
+```
 
 ### `Identity`
 
@@ -25,6 +50,8 @@ id.provider;   // 'openai'
 id.toJSON();   // serializable plain object
 id.labels();   // ['loreli', 'provider:openai', 'model:gpt-4o']
 id.labels('action'); // ['loreli', 'provider:openai', 'model:gpt-4o', 'role:action']
+id.signoff();  // 'Autobots, roll out!'
+id.signature('action'); // full markdown signature block (see below)
 ```
 
 #### `identity.labels(role?)` → string[]
@@ -32,6 +59,32 @@ id.labels('action'); // ['loreli', 'provider:openai', 'model:gpt-4o', 'role:acti
 Generate GitHub label names that identify this agent. Model names are converted to human-readable display names (e.g. `claude-sonnet-4` instead of `claude-sonnet-4-20250514`). Pass an optional `role` to include a `role:` label.
 
 This is the single source of truth for what labels an agent should apply to GitHub issues and PRs.
+
+#### `identity.signoff()` → string
+
+Returns a randomly selected, faction-specific sign-off message from the agent's theme. Each faction has 10 unique messages. The selection is random per call, giving each GitHub interaction a unique personality.
+
+#### `identity.signature(role)` → string
+
+Generates a full markdown signature block for GitHub comments. Every agent communication (claims, approvals, relay output) is stamped with this block, making each interaction traceable to a specific agent, model, and loreli version.
+
+The signature block includes a themed sign-off message above a metadata table:
+
+```markdown
+---
+
+Autobots, roll out! — **optimus-0**
+
+| Field | Value |
+|-------|-------|
+| Agent | optimus-0 |
+| Model | gpt-4o |
+| Provider | openai |
+| Role | action |
+| Version | loreli@0.0.0 |
+```
+
+This is automatically appended by claim, signoff, and relay comments in the orchestration workflow.
 
 ### `Registry`
 
@@ -73,6 +126,23 @@ Returns all currently active identities.
 
 Returns the opposing provider and faction for yin/yang review pairing.
 
+#### `registry.pair(identity, candidates)` → object | null
+
+Find the opposing-provider match from a list of candidates. Each candidate must have an `identity` property with a `provider` field. Returns the first candidate whose provider opposes the given identity, or `null`.
+
+This is the authoritative place for cross-provider matching logic. The orchestrator delegates to this method instead of implementing its own search.
+
+```js
+const action = registry.acquire('transformers', 'openai');
+const reviewers = [
+  { identity: registry.acquire('transformers', 'anthropic'), role: 'reviewer' },
+  { identity: registry.acquire('transformers', 'openai'), role: 'reviewer' }
+];
+
+const match = registry.pair(action, reviewers);
+// → the anthropic reviewer (opposing provider)
+```
+
 ## Themes
 
 | Theme | OpenAI (Yang) | Anthropic (Yin) |
@@ -82,7 +152,18 @@ Returns the opposing provider and faction for yin/yang review pairing.
 | `marvel` | Avengers (IronMan, Captain, Thor, ...) | X-Men (Wolverine, Cyclops, ...) |
 | `digimon` | Vaccine (Agumon, Gabumon, ...) | Virus (Devimon, Myotismon, ...) |
 
-Each faction contains 10 characters.
+Each faction contains 10 characters and 10 sign-off messages.
+
+## Sign-Off Messages
+
+Every faction has its own set of themed sign-off messages that are randomly selected for each GitHub comment. Examples:
+
+| Theme | Yang (OpenAI) | Yin (Anthropic) |
+|-------|---------------|-----------------|
+| Transformers | "Autobots, roll out!" | "Peace through tyranny." |
+| Pokemon | "The flame burns bright!" | "Surf's up!" |
+| Marvel | "Avengers, assemble!" | "To me, my X-Men!" |
+| Digimon | "Digivolve into champion!" | "Darkness is the ultimate debugger." |
 
 ## Naming Convention
 

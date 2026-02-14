@@ -9,7 +9,7 @@
  * `loreli tools bootstrap --repo owner/repo`).
  */
 
-import { loadEnv } from '../packages/config/src/index.js';
+import { loadEnv } from 'loreli/config';
 import { cli } from '@mcp-layer/cli';
 
 // Load .env before anything else so GITHUB_TOKEN and other vars are
@@ -37,7 +37,7 @@ async function main() {
     ]
   }, async function start(argv, { spinner }) {
     const done = spinner('Starting Loreli MCP server');
-    const { Loreli } = await import('../packages/mcp/src/index.js');
+    const { Loreli } = await import('loreli/mcp');
     const loreli = new Loreli();
     await loreli.start();
     done();

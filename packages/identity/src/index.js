@@ -1,12 +1,69 @@
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import transformers from './themes/transformers.js';
 import pokemon from './themes/pokemon.js';
 import marvel from './themes/marvel.js';
 import digimon from './themes/digimon.js';
-import { display } from '../../agent/src/models.js';
+/**
+ * Infer the AI provider from a model identifier string.
+ *
+ * Uses prefix-based heuristics for known providers. Falls back to
+ * 'unknown' for unrecognized models.
+ *
+ * @param {string} model - Full model identifier.
+ * @returns {string} Provider name ('anthropic', 'openai', or 'unknown').
+ */
+export function infer(model) {
+  if (!model) return 'unknown';
+  const lower = model.toLowerCase();
+  if (lower.startsWith('claude')) return 'anthropic';
+  if (lower.startsWith('gpt') || lower.startsWith('o1') || lower.startsWith('o3') || lower.startsWith('o4')) return 'openai';
+  return 'unknown';
+}
 
 /**
- * @typedef {{yang: {faction: string, names: string[]}, yin: {faction: string, names: string[]}}} ThemeData
+ * Convert a full API model identifier to a human-readable display name.
+ *
+ * Strips trailing date suffixes (e.g. `-20250514`) that versioned model
+ * IDs carry. Returns the input unchanged when no date suffix is found.
+ *
+ * @param {string} model - Full model identifier.
+ * @returns {string} Human-readable model name.
  */
+export function display(model) {
+  return model.replace(/-\d{8}$/, '');
+}
+
+/**
+ * @typedef {object} FactionData
+ * @property {string} faction - Faction name.
+ * @property {string[]} names - Character names.
+ * @property {string[]} signoffs - Themed sign-off messages.
+ */
+
+/**
+ * @typedef {{yang: FactionData, yin: FactionData}} ThemeData
+ */
+
+/**
+ * Read the loreli version from the root package.json.
+ * Cached after first read to avoid repeated fs access.
+ *
+ * @returns {string} The version string.
+ */
+let cachedVersion = null;
+function version() {
+  if (cachedVersion) return cachedVersion;
+  try {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    cachedVersion = pkg.version ?? '0.0.0';
+  } catch {
+    cachedVersion = '0.0.0';
+  }
+  return cachedVersion;
+}
 
 /**
  * All supported themes indexed by name.
@@ -16,7 +73,7 @@ import { display } from '../../agent/src/models.js';
 const themes = { transformers, pokemon, marvel, digimon };
 
 /**
- * Provider-to-side mapping. OpenAI is yang, Anthropic is yin.
+ * Explicit provider-to-side mapping for known providers.
  *
  * @type {Record<string, 'yang'|'yin'>}
  */
@@ -24,6 +81,19 @@ const sides = {
   openai: 'yang',
   anthropic: 'yin'
 };
+
+/**
+ * Resolve the yin/yang side for a provider. Known providers use explicit
+ * mappings; unknown providers get a deterministic side via char-code hash.
+ *
+ * @param {string} provider - AI provider name.
+ * @returns {'yang'|'yin'} The resolved side.
+ */
+export function side(provider) {
+  if (sides[provider]) return sides[provider];
+  const sum = [...provider].reduce(function hash(acc, ch) { return acc + ch.charCodeAt(0); }, 0);
+  return sum % 2 === 0 ? 'yang' : 'yin';
+}
 
 /**
  * Reverse mapping: given a side, return the opposing provider.
@@ -105,6 +175,64 @@ export class Identity {
     if (role) result.push(`role:${role}`);
     return result;
   }
+
+  /**
+   * Pick a random sign-off message for this identity's faction.
+   *
+   * @returns {string} A themed sign-off message.
+   */
+  signoff() {
+    const data = themes[this.theme];
+    if (!data) return `— **${this.name}**`;
+
+    const faction = data[side(this.provider)];
+    if (!faction?.signoffs?.length) return `— **${this.name}**`;
+
+    const index = Math.floor(Math.random() * faction.signoffs.length);
+    return faction.signoffs[index];
+  }
+
+  /**
+   * Generate a full GitHub signature block for this agent.
+   *
+   * Format:
+   * ```
+   * ---
+   *
+   * {signoff} — **{name}**
+   *
+   * | Field | Value |
+   * |-------|-------|
+   * | Agent | {name} |
+   * | Model | {displayModel} |
+   * | Provider | {provider} |
+   * | Role | {role} |
+   * | Version | loreli@{version} |
+   * ```
+   *
+   * @param {string} role - The agent's current role.
+   * @returns {string} Markdown signature block.
+   */
+  signature(role) {
+    const model = this.model ? display(this.model) : 'unknown';
+    const ver = version();
+    const msg = this.signoff();
+
+    return [
+      '',
+      '---',
+      '',
+      `${msg} — **${this.name}**`,
+      '',
+      '| Field | Value |',
+      '|-------|-------|',
+      `| Agent | ${this.name} |`,
+      `| Model | ${model} |`,
+      `| Provider | ${this.provider} |`,
+      `| Role | ${role} |`,
+      `| Version | loreli@${ver} |`
+    ].join('\n');
+  }
 }
 
 /**
@@ -154,17 +282,15 @@ export class Registry {
     const data = themes[theme];
     if (!data) throw new Error(`Unknown theme: "${theme}". Valid: ${Object.keys(themes).join(', ')}`);
 
-    const side = sides[provider];
-    if (!side) throw new Error(`Unknown provider: "${provider}". Valid: ${Object.keys(sides).join(', ')}`);
-
-    const { faction, names } = data[side];
-    const cursorKey = `${theme}:${side}`;
+    const resolved = side(provider);
+    const { faction, names } = data[resolved];
+    const cursorKey = `${theme}:${resolved}`;
     const cursor = this.cursors.get(cursorKey) ?? 0;
     const charIndex = cursor % names.length;
     const character = names[charIndex];
 
     // Track usage for instance numbering
-    const usageKey = `${theme}:${side}:${character}`;
+    const usageKey = `${theme}:${resolved}:${character}`;
     const instance = this.usage.get(usageKey) ?? 0;
     this.usage.set(usageKey, instance + 1);
 
@@ -210,9 +336,30 @@ export class Registry {
    */
   opposite(identity) {
     const oppProvider = opposites[identity.provider];
-    const oppSide = sides[oppProvider];
+    const oppSide = side(oppProvider);
     const data = themes[identity.theme];
     const { faction } = data[oppSide];
     return { provider: oppProvider, faction };
+  }
+
+  /**
+   * Find the opposing-provider match from a list of candidates.
+   *
+   * The core design requires cross-provider adversarial review — Anthropic
+   * agents review OpenAI work and vice versa. This method searches a list
+   * of candidates and returns the first whose provider opposes the given
+   * identity.
+   *
+   * @param {Identity} identity - The identity to find an opposite for.
+   * @param {Array<{identity: Identity}>} candidates - Objects with an identity property.
+   * @returns {object|null} The matching candidate, or null if none found.
+   */
+  pair(identity, candidates) {
+    if (!candidates.length) return null;
+
+    const opposing = this.opposite(identity);
+    return candidates.find(function match(c) {
+      return c.identity?.provider === opposing.provider;
+    }) ?? null;
   }
 }

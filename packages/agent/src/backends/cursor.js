@@ -1,16 +1,39 @@
 import { CliAgent } from '../cli.js';
-import { resolve } from '../models.js';
+import { resolve, env, format } from '../models.js';
+import { logger } from 'loreli/log';
+
+const log = logger('cursor');
+
+/**
+ * Interval for polling pane content during startup.
+ * @type {number}
+ */
+const READY_POLL = 1000;
+
+/**
+ * Maximum time to wait for cursor-agent to become ready.
+ * @type {number}
+ */
+const READY_TIMEOUT = 60000;
 
 /**
  * Cursor Agent CLI backend. Interactive: stays running in a tmux pane.
  *
- * Spawns `cursor-agent` with `--workspace` and `--model` flags. The agent
- * remains alive across the full claim-work-review-merge cycle, receiving
- * messages via tmux send-keys.
+ * Cursor Agent is the multi-provider workhorse — it can run models from
+ * Anthropic, OpenAI, Google, and others through a single CLI. This makes
+ * it the natural fallback when provider-specific CLIs (claude, codex) are
+ * unavailable or their API endpoints are unreachable.
  *
- * Cursor Agent is multi-provider — it can run models from Anthropic, OpenAI,
- * Google, and others. The `--model` flag accepts model names like
- * `opus-4.6-thinking`, `sonnet-4.5`, `gpt-5.2`, `gemini-3-pro`, etc.
+ * The yin/yang adversarial pairing is preserved because each agent's
+ * identity carries its provider. The model resolver maps `balanced` to
+ * `claude-sonnet-4-20250514` for anthropic and `gpt-4o` for openai.
+ * The CURSOR_MODELS table then translates those API identifiers into
+ * cursor-agent short names.
+ *
+ * Flags:
+ * - `--force`: auto-approve tool usage (file writes, bash commands)
+ * - `--sandbox disabled`: no sandbox isolation prompts
+ * - `--approve-mcps`: auto-approve scaffolded Loreli MCP server
  *
  * @extends CliAgent
  */
@@ -21,54 +44,133 @@ export class CursorBackend extends CliAgent {
    * @param {string} opts.role - Agent role.
    * @param {string} opts.cwd - Working directory.
    * @param {string} [opts.model='balanced'] - Model alias or exact string.
-   * @param {string} [opts.prompt] - Initial prompt/instructions.
+   * @param {object} [opts.config] - Config instance for model resolution.
+   * @param {string} [opts.session='loreli'] - Tmux session name.
    */
   constructor(opts) {
-    const model = resolve(opts.model ?? 'balanced', opts.identity?.provider ?? 'anthropic');
+    const provider = opts.identity?.provider ?? 'anthropic';
+    const model = resolve(opts.model ?? 'balanced', 'cursor', provider, opts.config);
 
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd, opts.prompt),
+      command: buildCommand(model, opts.cwd),
       oneshot: false
     });
 
     /** @type {string} Resolved model identifier. */
     this.model = model;
+
+    /** @type {object|undefined} Backend-specific environment variables. */
+    this._env = env('cursor', opts.config);
+  }
+
+  /**
+   * Spawn cursor-agent and wait for readiness.
+   *
+   * Uses a launcher script executed via `tmux new-window` (or as the
+   * initial session window) to bypass shell initialization (.zshrc),
+   * matching the pattern from ClaudeBackend.
+   *
+   * @returns {Promise<void>}
+   */
+  async spawn() {
+    const script = await this._script(`exec ${this.command}`, format(this._env));
+    this.paneId = await this._launch(script);
+
+    log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
+    this.transition('spawned');
+
+    await this._navigate();
+  }
+
+  /**
+   * Wait for cursor-agent to finish initializing.
+   *
+   * Polls the pane output for the model name banner. cursor-agent
+   * prints the selected model and a prompt marker when ready.
+   * The `">"` check alone is too weak (could match early output),
+   * so we also require the output exceeds a minimum length and
+   * contains a model-related keyword.
+   *
+   * @returns {Promise<void>}
+   */
+  async _navigate() {
+    const deadline = Date.now() + READY_TIMEOUT;
+    const name = this.identity?.name ?? '?';
+
+    while (Date.now() < deadline) {
+      const output = await this.tmux.capture(this.paneId);
+
+      // cursor-agent prints its model selection and prompt when ready.
+      // Require meaningful output length and either "> " prompt or
+      // "model" keyword to avoid false positives from early output.
+      if (output.length > 50 && (output.includes('> ') || output.includes('model'))) {
+        log.info(`${name} ready — cursor-agent prompt detected`);
+        return;
+      }
+
+      await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
+    }
+
+    log.warn(`${name} readiness timeout after ${READY_TIMEOUT}ms — proceeding anyway`);
+  }
+
+  /**
+   * Send a prompt to cursor-agent's interactive session.
+   *
+   * Multi-line prompts are written to a Markdown file and a single-line
+   * reference is sent, matching the ClaudeBackend pattern. This avoids
+   * tmux send-keys fragmenting the message at newlines.
+   *
+   * @param {string} message - The prompt text.
+   * @returns {Promise<void>}
+   */
+  async send(message) {
+    if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
+
+    if (!message.includes('\n')) {
+      await this.tmux.send(this.paneId, message);
+      return;
+    }
+
+    const file = join(this.cwd, `.loreli-task-${Date.now()}.md`);
+    await writeFile(file, message, 'utf8');
+    log.info(`${this.identity?.name ?? '?'} prompt written to ${file}`);
+
+    await this.tmux.send(this.paneId,
+      `Read the complete task instructions from ${file} and execute them. Follow every instruction precisely.`
+    );
   }
 }
 
 /**
- * Map loreli model identifiers to cursor-agent model names.
- * Cursor uses its own short names for models.
- *
- * @type {Record<string, string>}
- */
-const CURSOR_MODELS = {
-  'claude-sonnet-4-20250514': 'sonnet-4.5',
-  'claude-opus-4-20250514': 'opus-4.5',
-  'gpt-4o-mini': 'gpt-4o-mini',
-  'gpt-4o': 'gpt-4o',
-  'o3': 'o3'
-};
-
-/**
  * Build the cursor-agent CLI command string.
  *
- * @param {string} model - Resolved model identifier from loreli's model system.
+ * Model names are resolved directly from config — no translation table.
+ * The `backends.cursor.models` config maps tiers to cursor-agent native
+ * names per provider (e.g. `sonnet-4.5-thinking`, `gpt-5.3-codex`).
+ *
+ * Flags:
+ * - `--model`: resolved cursor-agent model name
+ * - `--force`: auto-approve all tool usage
+ * - `--sandbox disabled`: disable sandbox isolation prompts
+ * - `--approve-mcps`: auto-approve the scaffolded Loreli MCP server
+ * - `--workspace`: set the working directory
+ *
+ * @param {string} model - Resolved cursor-agent model name from config.
  * @param {string} [cwd] - Working directory for --workspace.
- * @param {string} [prompt] - Initial prompt.
  * @returns {string} CLI command string.
  */
-function buildCommand(model, cwd, prompt) {
-  const cursorModel = CURSOR_MODELS[model] ?? model;
-
+function buildCommand(model, cwd) {
   const parts = [
     'cursor-agent',
-    `--model ${cursorModel}`
+    `--model ${model}`,
+    '--force',
+    '--sandbox disabled',
+    '--approve-mcps'
   ];
 
-  if (cwd) parts.push(`--workspace ${cwd}`);
-  if (prompt) parts.push(`"${prompt.replace(/"/g, '\\"')}"`);
+  if (cwd) parts.push(`--workspace '${cwd}'`);
 
   return parts.join(' ');
 }

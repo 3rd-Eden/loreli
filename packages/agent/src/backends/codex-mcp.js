@@ -1,5 +1,5 @@
 import { Agent } from '../base.js';
-import { logger } from '../../../log/src/index.js';
+import { logger } from 'loreli/log';
 
 const log = logger('codex-mcp');
 

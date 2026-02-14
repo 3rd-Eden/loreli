@@ -1,8 +1,40 @@
 /**
+ * Valid session states.
+ *
+ * @type {Set<string>}
+ */
+export const STATES = new Set([
+  'spawned', 'working', 'standby', 'reviewing', 'awaiting_human', 'dormant'
+]);
+
+/**
+ * Explicit state transition map.
+ *
+ * Each key is a current state, and the value is a Set of states
+ * it can transition to. Transitions not in this map are rejected.
+ *
+ * Inspired by claude-code-teams-mcp's `_STATUS_ORDER` pattern, but
+ * using an explicit graph instead of linear ordering because agent
+ * states have branching paths (e.g. working -> awaiting_human vs
+ * working -> dormant).
+ *
+ * @type {Record<string, Set<string>>}
+ */
+export const TRANSITIONS = {
+  spawned: new Set(['working', 'standby', 'dormant']),
+  working: new Set(['standby', 'reviewing', 'awaiting_human', 'dormant']),
+  standby: new Set(['working', 'reviewing', 'awaiting_human', 'dormant']),
+  reviewing: new Set(['working', 'standby', 'awaiting_human', 'dormant']),
+  awaiting_human: new Set(['working', 'standby', 'dormant']),
+  dormant: new Set([])
+};
+
+/**
  * Tracks an active agent's runtime state.
  *
  * Sessions are persisted to disk so agents survive orchestrator shutdown.
- * State transitions are recorded with timestamps for activity tracking.
+ * State transitions are validated against the TRANSITIONS map to catch
+ * bugs where agents are reactivated without proper re-initialization.
  */
 export class Session {
   /**
@@ -56,13 +88,40 @@ export class Session {
   }
 
   /**
-   * Transition to a new state, updating the lastActivity timestamp.
+   * Transition to a new state with validation.
+   *
+   * Validates the transition against the TRANSITIONS map. Invalid
+   * transitions throw an error to catch bugs where agents are moved
+   * to impossible states (e.g. dormant -> working without re-spawn).
    *
    * @param {string} next - New state (spawned | working | standby | reviewing | awaiting_human | dormant).
+   * @throws {Error} If the transition is invalid.
    */
   transition(next) {
+    if (!STATES.has(next)) {
+      throw new Error(`Invalid state: "${next}". Valid: ${[...STATES].join(', ')}`);
+    }
+
+    const allowed = TRANSITIONS[this.state];
+    if (!allowed?.has(next)) {
+      throw new Error(
+        `Invalid transition: "${this.state}" -> "${next}". ` +
+        `Allowed from "${this.state}": ${allowed ? [...allowed].join(', ') || 'none (terminal)' : 'unknown'}`
+      );
+    }
+
     this.state = next;
     this.lastActivity = new Date().toISOString();
+  }
+
+  /**
+   * Check whether a transition to the given state is valid.
+   *
+   * @param {string} next - Target state to check.
+   * @returns {boolean} True if the transition is allowed.
+   */
+  canTransition(next) {
+    return TRANSITIONS[this.state]?.has(next) ?? false;
   }
 
   /**

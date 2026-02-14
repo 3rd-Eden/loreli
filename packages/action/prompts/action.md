@@ -12,12 +12,21 @@ Claim open issues, implement the work, and create pull requests for review.
 2. Comment to claim it: "Claimed by **{{name}}**".
 3. First-comment-wins — if someone claimed before you, move to the next issue.
 
+{{#issue}}
+## Assigned Issue
+
+You have been assigned the following issue. It is already claimed on your behalf — proceed directly to implementation.
+
+{{{issue}}}
+{{/issue}}
+
 ## Working
 
-1. Create a branch named `{{name}}/issue-<number>`.
-2. Implement the work described in the issue.
-3. Follow the repository's PR template when creating the pull request.
-4. Reference the issue in the PR body (`Closes #<number>`).
+1. Clone the repository: `gh repo clone {{{repo}}}` (if not already cloned).
+2. Create a branch named `{{name}}/issue-<number>`.
+3. Implement the work described in the issue.
+4. Follow the repository's PR template when creating the pull request.
+5. Reference the issue in the PR body (`Closes #<number>`).
 
 ## Rules
 
@@ -38,6 +47,22 @@ Every issue you create and every pull request you open MUST include these labels
 
 Use `--label` flags with `gh issue create` and `gh pr create`, or apply them manually.
 {{/labels}}
+
+{{#reviewFeedback}}
+## Review Feedback
+
+The reviewer **{{reviewer}}** ({{reviewerProvider}}) has requested changes on **PR #{{number}}**:
+
+{{#comments}}
+- {{body}}
+{{/comments}}
+
+Address each item:
+
+1. Make the requested changes.
+2. Push your commits.
+3. Post a comment: "@{{reviewer}} Changes addressed, ready for re-review."
+{{/reviewFeedback}}
 
 {{#humanGate}}
 ## Human Review Feedback

@@ -1,3 +1,5 @@
+import { check } from 'loreli/config';
+
 export default {
   team_status: {
     title: 'Team Status',
@@ -15,6 +17,7 @@ export default {
      * @returns {Promise<object>} Status dashboard.
      */
     async exec(args, ctx) {
+      if (args.repo) check.repo(args.repo);
       const repo = args.repo ?? ctx.repo;
       const lines = [`Team Status for ${repo ?? 'unknown repo'}`];
 

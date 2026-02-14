@@ -116,22 +116,77 @@ export class BackendRegistry {
   }
 
   /**
-   * Return the default backend name: 'claude' if available, else the
-   * first discovered backend, else throws.
+   * Select the best backend for a given AI provider.
+   *
+   * Resolution order:
+   *  1. Exact provider match (claude for anthropic, codex for openai)
+   *  2. Multi-provider backend (cursor-agent — runs any provider)
+   *  3. Generic default fallback via {@link defaultBackend}
+   *
+   * This is the primary entry point for provider-aware backend selection.
+   * The orchestrator and any other consumer should call this instead of
+   * implementing their own discovery logic.
+   *
+   * @param {string} provider - AI provider ('anthropic', 'openai').
+   * @returns {string} Backend name.
+   * @throws {Error} When no suitable backend is available.
+   */
+  forProvider(provider) {
+    // 1. Exact provider match among discovered CLI backends
+    for (const info of this.discovered.values()) {
+      if (info.provider === provider) return info.name;
+    }
+
+    // 2. Multi-provider backend (cursor-agent runs both sides)
+    for (const info of this.discovered.values()) {
+      if (info.provider === 'multi') return info.name;
+    }
+
+    // 3. Fall through to default
+    return this.defaultBackend();
+  }
+
+  /**
+   * Return the default backend name using priority:
+   *  1. claude (provider-specific, interactive)
+   *  2. cursor (multi-provider, interactive)
+   *  3. first discovered backend
+   *  4. sampling (always available, no binary needed)
    *
    * @returns {string} Backend name.
    * @throws {Error} When no backends are available.
    */
   defaultBackend() {
     if (this.discovered.has('claude')) return 'claude';
+    if (this.discovered.has('cursor')) return 'cursor';
 
     const first = this.discovered.keys().next();
     if (!first.done) return first.value;
 
-    // Fallback to sampling if nothing else is available
     if (this.backends.has('sampling')) return 'sampling';
 
-    throw new Error('No backends available — install claude or codex CLI');
+    throw new Error('No backends available — install claude, cursor-agent, or codex CLI');
+  }
+
+  /**
+   * Resolve the best backend for a provider with optional explicit override.
+   *
+   * Resolution order:
+   *  1. Explicit override: if provided and registered, use it directly
+   *  2. Provider-native match via {@link forProvider}
+   *
+   * This is the canonical entry point for all backend selection. It
+   * consolidates the duplicate resolution logic that previously existed
+   * in both BackendRegistry and the MCP tools layer.
+   *
+   * @param {string} provider - AI provider ('anthropic', 'openai', 'multi').
+   * @param {string} [explicit] - Explicitly requested backend name.
+   * @returns {string} Backend name.
+   * @throws {Error} When no suitable backend is available.
+   */
+  resolve(provider, explicit) {
+    if (explicit && this.has(explicit)) return explicit;
+    return this.forProvider(provider);
   }
 
   /**

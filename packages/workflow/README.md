@@ -1,0 +1,126 @@
+# loreli/workflow
+
+Shared contract for role-specific workflow packages. Provides a `Workflow` base class that planner, action, and review packages extend to implement their orchestration logic.
+
+## Research Findings
+
+Evaluated Temporal, Effect, and Flowcraft as potential base frameworks. All are full-featured workflow engines with durable execution, DAG-based routing, or functional effect systems — far too heavy for our lightweight abstract base class needs. Built from scratch using Node.js built-ins.
+
+## API Reference
+
+### `Workflow` (abstract base class)
+
+Subclasses define a `role` and a `template` path to their Mustache prompt file, then implement reactor handlers and event listeners.
+
+```js
+import { Workflow } from 'loreli/workflow';
+
+class Planner extends Workflow {
+  static role = 'planner';
+  static template = new URL('./prompts/planner.md', import.meta.url).pathname;
+
+  reactor() {
+    return { promote: this.promote.bind(this) };
+  }
+
+  events() {
+    return {}; // no orchestrator events needed
+  }
+
+  async promote(hub, repo) { /* ... */ }
+}
+```
+
+#### Constructor
+
+```js
+new Workflow(orchestrator, hub)
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `orchestrator` | `Orchestrator` | The orchestrator instance for agent coordination |
+| `hub` | `BaseHub` | GitHub hub instance for API calls |
+
+#### `static role` → string
+
+The role name this workflow handles (`'planner'`, `'action'`, `'reviewer'`). Must be overridden by subclasses.
+
+#### `static template` → string
+
+Absolute path to the Mustache prompt template file for this role. Must be overridden by subclasses.
+
+#### `workflow.reactor()` → Record\<string, Function\>
+
+Return a map of reactor handler names to functions. The orchestrator's `tick()` calls each registered handler on every reactor cycle. Subclasses override this to register their specific handlers.
+
+**Returns**: `object` — Map of handler name to async function.
+
+#### `workflow.events()` → Record\<string, Function\>
+
+Return a map of orchestrator event names to listener functions. These are auto-wired to the orchestrator's EventEmitter when the workflow is attached.
+
+**Returns**: `object` — Map of event name (e.g. `'removed'`, `'stall'`) to handler.
+
+#### `workflow.agents()` → Agent[]
+
+Filter the orchestrator's agent map to only those matching this workflow's role.
+
+**Returns**: `Agent[]` — Agents whose `role` matches `static role`.
+
+#### `workflow.pair(identity)` → object | null
+
+Find the opposing-provider agent for yin/yang review pairing. Delegates to the orchestrator's identity registry.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `identity` | `Identity` | The identity to find an opposite for |
+
+**Returns**: The matching agent, or `null`.
+
+#### `workflow.enlist(provider, role, opts?)` → Promise\<Agent\>
+
+Create and spawn a new agent via the orchestrator's factory. Convenience wrapper that delegates to `orchestrator.enlist()`.
+
+#### `workflow.render(vars)` → Promise\<string\>
+
+Load and render this workflow's prompt template with Mustache variables.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `vars` | `object` | Template variables (name, repo, faction, provider, model, labels) |
+
+**Returns**: `Promise<string>` — Rendered prompt text.
+
+#### `workflow.renderFrom(path, vars)` → Promise\<string\>
+
+Load and render an arbitrary Mustache template. Used for cross-role rendering (e.g. review package rendering the action prompt for `forward()`).
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `path` | `string` | Absolute path to a `.md` template file |
+| `vars` | `object` | Template variables |
+
+**Returns**: `Promise<string>` — Rendered prompt text.
+
+#### `workflow.dispatch(agent, vars)` → Promise\<void\>
+
+Send a rendered prompt to an agent. Renders this workflow's template and dispatches it to the agent's `send()` method.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `agent` | `Agent` | Target agent |
+| `vars` | `object` | Template variables |
+
+## Errors
+
+| Error | When | Resolution |
+|-------|------|------------|
+| `Cannot construct Workflow directly` | Instantiating `Workflow` without subclassing | Extend the class and define `static role` and `static template` |
+| `Template not found: {path}` | Template file missing at the specified path | Ensure the prompt `.md` file exists at the subclass's `static template` path |
+
+## Scope Boundary
+
+**In scope**: Role-based agent filtering, prompt template rendering, reactor/event registration contracts.
+
+**Out of scope**: Agent lifecycle (orchestrator), GitHub API calls (hub), process management (tmux).
