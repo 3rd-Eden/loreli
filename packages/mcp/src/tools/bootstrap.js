@@ -228,7 +228,8 @@ export default {
       // backends and model aliases so MCP clients see what's available.
       if (ctx.server?.updateTool) {
         const backendList = backends.map(function name(b) { return `${b.name} (${b.provider})`; }).join(', ');
-        const modelList = models.list().join(', ');
+        const aliases = [...new Set(backends.flatMap(function aliases(b) { return models.list(b.name, ctx.config); }))];
+        const modelList = aliases.join(', ');
         const providerList = providers.join(', ');
 
         ctx.server.updateTool('add_agent', {
@@ -275,19 +276,26 @@ export default {
      * @returns {Promise<object>} Environment report.
      */
     async exec(_args, ctx) {
-      const backendRegistry = ctx.backendRegistry;
-      await backendRegistry.discover();
+      try {
+        const backendRegistry = ctx.backendRegistry;
+        await backendRegistry.discover();
 
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            backends: backendRegistry.available(),
-            providers: backendRegistry.providers(),
-            tmux: (await import('loreli/tmux')).Tmux.available()
-          }, null, 2)
-        }]
-      };
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              backends: backendRegistry.available(),
+              providers: backendRegistry.providers(),
+              tmux: (await import('loreli/tmux')).Tmux.available()
+            }, null, 2)
+          }]
+        };
+      } catch (err) {
+        return {
+          content: [{ type: 'text', text: `Environment detection failed: ${err.message}` }],
+          isError: true
+        };
+      }
     }
   }
 };

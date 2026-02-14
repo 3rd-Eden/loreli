@@ -102,13 +102,19 @@ export default {
       const allComments = await ctx.hub.comments(repo, pr);
       const comments = allComments.filter(function afterGate(c) { return c.created > since; });
 
-      // Filter out comments from known agent names
+      // Filter out comments that carry an agent signature in the body.
+      // All agent comments are posted via hub.as(identity, role).comment()
+      // which appends a signature table containing "| Agent | {name} |".
+      // We cannot filter by c.author because all agents share the same
+      // GitHub token and therefore the same GitHub login.
       const agentNames = (ctx.identityRegistry?.active?.() ?? []).map(function name(a) {
         return a.name;
       });
 
       const human = comments.filter(function notAgent(c) {
-        return !agentNames.includes(c.author);
+        return !agentNames.some(function signed(name) {
+          return c.body?.includes(`| Agent | ${name} |`);
+        });
       });
 
       if (!human.length) {

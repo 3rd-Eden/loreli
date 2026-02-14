@@ -305,7 +305,70 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
     });
   });
 
-  // ── Relay ───────────────────────────────────────────────
+  // ── Relay (wired into work) ──────────────────────────────
+
+  describe('#work (one-shot relay)', function workRelay() {
+    it('calls relay() for one-shot agents after dispatching work', async function workCallsRelay(t) {
+      if (skipWithoutToken(t)) return;
+      if (await skipWithoutBackends(t, backends)) return;
+
+      await backends.discover();
+      if (!backends.has('codex')) {
+        t.skip('codex not available — one-shot relay requires codex backend');
+        return;
+      }
+
+      const hub = createHub();
+      const sh = hub.as(testIdentity(), 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const issue = await sh.open(TEST_REPO, {
+        title: `relay-work-test-${Date.now()}`,
+        body: 'Create a file called proof.md with content "relay test"',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue.number);
+
+      // Create a one-shot agent (codex is oneshot)
+      const agent = await createAgent(backends, registry, 'action', 'openai', {
+        backend: 'codex'
+      });
+      assert.equal(agent.oneshot, true, 'codex agent should be oneshot');
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      await orch.spawn(agent);
+
+      const workflow = new ActionWorkflow(orch, hub);
+      await workflow.work(TEST_REPO);
+
+      // After work(), one-shot agents should have their output relayed
+      // as a GitHub comment. Poll for the relay comment. We give 120s because
+      // codex sends a real prompt to OpenAI and external API latency varies.
+      const deadline = Date.now() + 120000;
+      let found = false;
+      while (Date.now() < deadline) {
+        const comments = await hub.comments(TEST_REPO, issue.number);
+        found = comments.some(function isRelay(c) {
+          return c.body.includes('One-shot agent');
+        });
+        if (found) break;
+        await new Promise(function wait(r) { setTimeout(r, 2000); });
+      }
+
+      assert.ok(found, 'work() should relay one-shot agent output as a GitHub comment');
+
+      for (const name of [...orch.agents.keys()]) {
+        try { await orch.kill(name); } catch { /* best-effort */ }
+      }
+      await cleanup.flush();
+    });
+  });
+
+  // ── Relay (direct) ─────────────────────────────────────
 
   describe('#relay', function relaySuite() {
     it('posts captured output as a real GitHub comment', async function relayPosts(t) {

@@ -643,6 +643,10 @@ export class GitHubHub extends BaseHub {
   /**
    * Post an inline review comment on a specific file line in a pull request.
    *
+   * **Reserved for future line-level review support.** Currently unused in
+   * production — the review workflow sends full-PR reviews via `review()`.
+   * Will be wired when the review workflow adds inline annotation support.
+   *
    * @param {string} repo - "owner/name" repository.
    * @param {number} number - Pull request number.
    * @param {object} opts - Annotation options.

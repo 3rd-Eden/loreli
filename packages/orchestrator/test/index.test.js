@@ -23,7 +23,7 @@
  */
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
@@ -147,16 +147,6 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       assert.equal(orch.stallTimeout, 600000);
     });
 
-    it('init sets session ID and config', async function initSetsSession() {
-      const orch = new Orchestrator({
-        hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage
-      });
-      await orch.init('test-session', { repo: 'owner/repo' });
-      assert.equal(orch.sessionId, 'test-session');
-      assert.equal(orch.config.repo, 'owner/repo');
-    });
-
     it('uses custom stall timeout from config', function customStall() {
       const config = new Config();
       config.merge({ timeouts: { stall: 300000 } });
@@ -202,6 +192,33 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
         backendRegistry: backends, storage
       });
       await assert.rejects(() => orch.kill('nope'), { message: /not found/ });
+    });
+
+    it('kill cleans up agent workspace when workspace.cleanup is enabled', async function killCleansWorkspace(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const config = new Config();
+      config.merge({ workspace: { cleanup: true } });
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      // Verify workspace was created by factory
+      const wsPath = agent.cwd;
+      await access(wsPath);
+
+      await orch.kill(agent.identity.name);
+
+      // Workspace directory should be removed when cleanup is enabled
+      await assert.rejects(
+        () => access(wsPath),
+        { code: 'ENOENT' },
+        'workspace should be cleaned up after kill when workspace.cleanup is true'
+      );
     });
 
     it('shutdown stops a real agent', async function shutdownGraceful(t) {
@@ -290,61 +307,6 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       await assert.rejects(() => orch.spawn(agent), { message: /boom/ });
       assert.equal(orch.agents.size, 0, 'agent map should be empty after rollback');
       assert.equal(orch._lastActivity.size, 0, 'activity map should be empty after rollback');
-    });
-  });
-
-  // ── Cross-Provider Pairing ─────────────────────────────
-
-  describe('#pair (cross-provider)', function pairSuite() {
-    it('returns opposing-provider reviewer', async function pairCross(t) {
-      if (await skipWithoutBackends(t, backends)) return;
-
-      const orch = new Orchestrator({
-        hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage
-      });
-
-      const action = await createAgent(backends, registry, 'action', 'openai');
-      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
-      await orch.spawn(action);
-      await orch.spawn(reviewer);
-
-      const result = orch.pair(action, [reviewer]);
-      assert.ok(result, 'should find the opposing-provider reviewer');
-      assert.equal(result.identity.provider, 'anthropic');
-
-      await orch.kill(action.identity.name);
-      await orch.kill(reviewer.identity.name);
-    });
-
-    it('returns null when only same-provider reviewers exist', async function pairSameProvider(t) {
-      if (await skipWithoutBackends(t, backends)) return;
-
-      const orch = new Orchestrator({
-        hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage
-      });
-
-      const action = await createAgent(backends, registry, 'action', 'openai');
-      const reviewer = await createAgent(backends, registry, 'reviewer', 'openai');
-      await orch.spawn(action);
-      await orch.spawn(reviewer);
-
-      const result = orch.pair(action, [reviewer]);
-      assert.equal(result, null, 'same-provider reviewer should not match');
-
-      await orch.kill(action.identity.name);
-      await orch.kill(reviewer.identity.name);
-    });
-
-    it('returns null when reviewer list is empty', function pairEmpty() {
-      const orch = new Orchestrator({
-        hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage
-      });
-      const id = registry.acquire('transformers', 'openai');
-      const result = orch.pair({ identity: id }, []);
-      assert.equal(result, null);
     });
   });
 

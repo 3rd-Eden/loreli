@@ -147,7 +147,11 @@ export class CliAgent extends Agent {
   }
 
   /**
-   * Kill the agent's tmux pane.
+   * Kill the agent's tmux pane and reap the session if it is now empty.
+   *
+   * After removing the pane, checks whether the session still has any
+   * remaining panes. If not, the session is killed — this prevents
+   * orphaned sessions from accumulating when all agents have stopped.
    *
    * @returns {Promise<void>}
    */
@@ -158,6 +162,15 @@ export class CliAgent extends Agent {
         await this.tmux.killPane(this.paneId);
       } catch { /* pane may already be dead */ }
       this.paneId = null;
+
+      // Reap the session when this was the last pane — prevents orphans
+      try {
+        const remaining = await this.tmux.panes(this.session);
+        if (remaining.length === 0) {
+          log.info(`session "${this.session}" is empty — reaping`);
+          await this.tmux.kill(this.session);
+        }
+      } catch { /* session may already be gone (tmux auto-destroyed it) */ }
     }
     this.transition('dormant');
   }

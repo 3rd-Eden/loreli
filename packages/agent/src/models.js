@@ -113,6 +113,8 @@ export function format(vars) {
  * @returns {string[]} Array of alias names.
  */
 export function list(backend, config) {
+  if (!backend) throw new Error('models.list() requires a backend name');
+
   const models = config?.get?.(`backends.${backend}.models`);
   if (models && typeof models === 'object') return Object.keys(models);
 

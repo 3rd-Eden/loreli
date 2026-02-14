@@ -297,6 +297,19 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const text = result.content[0].text;
       assert.ok(text.includes('Rate limit'));
     });
+
+    it('returns error when repo is requested but hub is not initialized', async function noHubWithRepo() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const ctx = { orchestrator: orch, hub: null, storage };
+      const result = await tools.team_status.exec({ repo: 'owner/repo' }, ctx);
+      assert.equal(result.isError, true, 'should return an error when hub is null');
+      assert.ok(result.content[0].text.includes('bootstrap'),
+        'should tell the user to run bootstrap first');
+    });
   });
 
   // ── Gate tool ──────────────────────────────────────────
@@ -580,6 +593,70 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
       await cleanup.flush();
     });
+
+    it('filters agent comments by body signature, not by author login (real GitHub)', async function watchFiltersAgentComments(t) {
+      if (skipWithoutToken(t)) return;
+      const hub = createHub();
+
+      // Acquire the agent identity from a real registry so that
+      // active() returns the same name that appears in the comment
+      // body signature. Using testIdentity() would mismatch because
+      // its name ("test-runner") is not in the theme pool.
+      const identityRegistry = new Registry();
+      const agentId = identityRegistry.acquire('transformers', 'openai');
+
+      // Ensure labels exist for the acquired identity
+      const { definitions } = await import('loreli/hub');
+      await hub.ensure(TEST_REPO, definitions(agentId.labels('action')));
+
+      const sh = hub.as(agentId, 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+
+      const issue = await sh.open(TEST_REPO, {
+        title: `watch-filter-${Date.now()}`,
+        body: 'Agent comment filter test'
+      });
+      cleanup.issues.push(issue.number);
+
+      const since = new Date(Date.now() - 60000).toISOString();
+
+      // Post a comment through the scoped hub — the body will contain the
+      // agent's signature table (| Agent | {agentId.name} |). This comment
+      // should be excluded by the watch filter because the name is in the
+      // identity registry's active() list.
+      await sh.comment(TEST_REPO, issue.number, 'Agent work completed');
+
+      // Post a "human" comment using a non-agent identity that is NOT in
+      // the identity registry. The body carries a signature with a name
+      // not in the registry, so the watch filter should NOT exclude it.
+      const { Identity } = await import('loreli/identity');
+      const humanId = new Identity({
+        name: 'human-reviewer', instance: 0,
+        faction: 'autobots', provider: 'openai',
+        model: 'human', theme: 'transformers'
+      });
+      const humanSh = hub.as(humanId, 'reviewer');
+      await humanSh.comment(TEST_REPO, issue.number, 'Looks good, just fix the typo on line 3');
+
+      const orch = { agents: new Map(), cfg: null };
+      const ctx = { hub, identityRegistry, orchestrator: orch, action: null };
+      const result = await tools.watch.exec(
+        { repo: TEST_REPO, pr: issue.number, since },
+        ctx
+      );
+      const parsed = JSON.parse(result.content[0].text);
+
+      // The agent-signed comment should be filtered out, leaving only the
+      // human comment. Both comments share the same GitHub author (same token),
+      // so the filter must use body signatures, not c.author.
+      assert.equal(parsed.status, 'feedback', 'should find human feedback');
+      assert.equal(parsed.comments.length, 1,
+        'should filter out the agent-signed comment and return only the human comment');
+      assert.ok(parsed.comments[0].body.includes('typo'),
+        'the human comment should be the one about the typo');
+
+      await cleanup.flush();
+    });
   });
 
   // ── add_agent tool ─────────────────────────────────────
@@ -812,6 +889,32 @@ describe('tool handlers (direct exec)', function directToolExec() {
         () => tools.bootstrap.exec({ repo: 'owner/repo', theme: 'naruto' }, {}),
         { message: /Invalid theme/ }
       );
+    });
+  });
+
+  // ── Environment tool ──────────────────────────────────
+
+  describe('#environment', function environmentTool() {
+    it('returns environment report with backends and tmux status', async function envReport() {
+      const ctx = { backendRegistry: backends };
+      const result = await tools.environment.exec({}, ctx);
+      const parsed = JSON.parse(result.content[0].text);
+      assert.ok(Array.isArray(parsed.backends));
+      assert.ok(Array.isArray(parsed.providers));
+      assert.ok(typeof parsed.tmux === 'boolean');
+    });
+
+    it('returns graceful error when discover throws', async function envDiscoverFails() {
+      const badRegistry = {
+        async discover() { throw new Error('disk error'); },
+        available() { return []; },
+        providers() { return []; }
+      };
+      const ctx = { backendRegistry: badRegistry };
+      const result = await tools.environment.exec({}, ctx);
+      assert.equal(result.isError, true,
+        'should return isError when discover throws');
+      assert.ok(result.content[0].text.includes('disk error'));
     });
   });
 });

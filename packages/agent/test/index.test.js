@@ -1,7 +1,7 @@
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -748,6 +748,36 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(a.paneId);
       await a.stop();
     });
+
+    it('writes multi-line prompt to file instead of sending directly', async function multiLinePromptToFile() {
+      const cwd = await mkdtemp(join(tmpdir(), 'loreli-claude-ml-'));
+      try {
+        const a = new ClaudeBackend({
+          identity: identity('claude-ml', 0), role: 'action', cwd
+        });
+
+        // Manually assign paneId so send() passes the spawned guard.
+        // tmux.send will fail (no real pane) — we catch that and verify
+        // the file was written, which is the real assertion.
+        a.paneId = 'fake-pane';
+        const message = 'line one\nline two\nline three';
+
+        try {
+          await a.send(message);
+        } catch {
+          // Expected: tmux.send fails on fake pane
+        }
+
+        const files = await readdir(cwd);
+        const taskFile = files.find(function isTask(f) { return f.startsWith('.loreli-task-') && f.endsWith('.md'); });
+        assert.ok(taskFile, 'should write a .loreli-task-*.md file for multi-line prompts');
+
+        const content = await readFile(join(cwd, taskFile), 'utf8');
+        assert.equal(content, message, 'file content should match the multi-line prompt');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('CursorBackend', function cursorBackend() {
@@ -875,6 +905,36 @@ describe('loreli/agent', function loreliAgent() {
       // Resolved directly from config — no translation table needed
       assert.ok(anthropicAgent.command.includes('sonnet-4.5-thinking'), 'anthropic side should use sonnet');
       assert.ok(openaiAgent.command.includes('gpt-5.3-codex'), 'openai side should use gpt');
+    });
+
+    it('writes multi-line prompt to file instead of sending directly', async function multiLinePromptToFile() {
+      const cwd = await mkdtemp(join(tmpdir(), 'loreli-cursor-ml-'));
+      try {
+        const a = new CursorBackend({
+          identity: cursorAnthropicIdentity(20), role: 'action', cwd
+        });
+
+        // Manually assign paneId so send() passes the spawned guard.
+        // tmux.send will fail (no real pane) — we catch that and verify
+        // the file was written, which is the real assertion.
+        a.paneId = 'fake-pane';
+        const message = 'line one\nline two\nline three';
+
+        try {
+          await a.send(message);
+        } catch {
+          // Expected: tmux.send fails on fake pane
+        }
+
+        const files = await readdir(cwd);
+        const taskFile = files.find(function isTask(f) { return f.startsWith('.loreli-task-') && f.endsWith('.md'); });
+        assert.ok(taskFile, 'should write a .loreli-task-*.md file for multi-line prompts');
+
+        const content = await readFile(join(cwd, taskFile), 'utf8');
+        assert.equal(content, message, 'file content should match the multi-line prompt');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
     });
 
     it('spawns in tmux when available', async function spawnsTmux(t) {
@@ -1478,6 +1538,12 @@ describe('loreli/agent', function loreliAgent() {
       };
       const aliases = models.list('claude', config);
       assert.ok(aliases.includes('turbo'));
+    });
+
+    it('list throws when backend is missing', function listThrowsNoBackend() {
+      assert.throws(function noArgs() { models.list(); }, { message: /requires a backend/ });
+      assert.throws(function undefinedArg() { models.list(undefined); }, { message: /requires a backend/ });
+      assert.throws(function emptyArg() { models.list(''); }, { message: /requires a backend/ });
     });
 
     it('list returns empty array for unknown backend', function listUnknown() {

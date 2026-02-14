@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { Factory } from 'loreli/agent';
 import { logger } from 'loreli/log';
@@ -73,17 +74,6 @@ export class Orchestrator extends EventEmitter {
 
     /** @type {Map<string, function>} Registered reactor handlers by name. */
     this._handlers = new Map();
-  }
-
-  /**
-   * Initialize the orchestrator for a session.
-   *
-   * @param {string} sessionId - Session ID.
-   * @param {object} config - Session configuration.
-   */
-  async init(sessionId, config) {
-    this.sessionId = sessionId;
-    this.config = config;
   }
 
   // ── Lifecycle ─────────────────────────────────────────
@@ -231,6 +221,14 @@ export class Orchestrator extends EventEmitter {
     // Phase 3: Force stop and clean up
     await agent.stop();
 
+    // Clean up the agent's workspace directory when configured
+    if (this.cfg?.get?.('workspace.cleanup') && agent.cwd) {
+      try {
+        await rm(agent.cwd, { recursive: true, force: true });
+        log.info(`workspace cleaned: ${name} (${agent.cwd})`);
+      } catch (err) { log.debug(`workspace cleanup failed for ${name}: ${err.message}`); }
+    }
+
     this.agents.delete(name);
     this._lastActivity.delete(name);
     this.identityRegistry.release(agent.identity);
@@ -263,6 +261,14 @@ export class Orchestrator extends EventEmitter {
     log.warn(`force killing agent: ${name}`);
     await agent.stop();
 
+    // Clean up the agent's workspace directory when configured
+    if (this.cfg?.get?.('workspace.cleanup') && agent.cwd) {
+      try {
+        await rm(agent.cwd, { recursive: true, force: true });
+        log.info(`workspace cleaned: ${name} (${agent.cwd})`);
+      } catch (err) { log.debug(`workspace cleanup failed for ${name}: ${err.message}`); }
+    }
+
     this.agents.delete(name);
     this._lastActivity.delete(name);
     this.identityRegistry.release(agent.identity);
@@ -271,24 +277,6 @@ export class Orchestrator extends EventEmitter {
   }
 
   // ── Coordination ──────────────────────────────────────
-
-  /**
-   * Find the opposing-provider reviewer for an agent using yin/yang pairing.
-   *
-   * Delegates to {@link Registry#pair} which owns the cross-provider
-   * matching logic.
-   *
-   * @param {object} agent - The agent to find a reviewer for.
-   * @param {Array<object>} reviewers - Available reviewer agents.
-   * @returns {object|null} The opposing-provider reviewer, or null.
-   */
-  pair(agent, reviewers) {
-    const match = this.identityRegistry.pair(agent.identity, reviewers);
-    if (!match) {
-      log.warn(`no opposing-provider reviewer for ${agent.identity.name} (${agent.identity.provider}) — cross-provider review unavailable`);
-    }
-    return match;
-  }
 
   /**
    * Auto-spawn an agent for a given provider and role when one is not

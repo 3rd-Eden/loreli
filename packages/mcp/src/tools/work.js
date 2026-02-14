@@ -45,11 +45,16 @@ export default {
       // Persist boardId in context for downstream tools (escalate, etc.)
       ctx.boardId = result.boardId;
 
-      // If a reviewer agent exists, dispatch adversarial plan review
+      // If a reviewer agent exists, dispatch adversarial plan review.
+      // Review is optional but errors should be surfaced, not swallowed.
       let review = null;
+      let reviewWarning = null;
       try {
         review = await ctx.planner.review(repo, result.boardId);
-      } catch { /* plan review is optional; planning proceeds regardless */ }
+      } catch (err) {
+        log.warn(`plan review failed: ${err.message}`);
+        reviewWarning = `Plan review skipped: ${err.message}`;
+      }
 
       return {
         content: [{
@@ -59,7 +64,8 @@ export default {
             `Objective: ${objective}`,
             `Board: ${result.boardId}`,
             `Planners dispatched: ${result.planners.join(', ')}`,
-            review?.reviewer ? `Plan reviewer: ${review.reviewer} (${review.drafts} drafts)` : ''
+            review?.reviewer ? `Plan reviewer: ${review.reviewer} (${review.drafts} drafts)` : '',
+            reviewWarning ? `⚠ ${reviewWarning}` : ''
           ].filter(Boolean).join('\n')
         }]
       };

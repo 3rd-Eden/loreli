@@ -81,7 +81,7 @@ export class PlannerWorkflow extends Workflow {
     const dispatched = [];
 
     for (const agent of planners) {
-      const prompt = await this.render({
+      await this.dispatch(agent, {
         name: agent.identity.name,
         repo,
         faction: agent.identity.faction,
@@ -91,7 +91,6 @@ export class PlannerWorkflow extends Workflow {
         labels: agent.identity.labels?.('planner')
       });
 
-      await agent.send(prompt);
       this.orchestrator.activity(agent.identity.name);
       dispatched.push(agent.identity.name);
     }

@@ -173,9 +173,12 @@ describe('MCP protocol integration', function mcpProtocol() {
 
   describe('#callTool — team_status', function statusViaProtocol() {
     it('returns dashboard text', async function teamStatus() {
+      // Pass no repo — we're testing the protocol/dashboard format,
+      // not GitHub integration. Passing repo without hub triggers
+      // the "run bootstrap first" guard.
       const result = await client.callTool({
         name: 'team_status',
-        arguments: { repo: 'owner/repo' }
+        arguments: {}
       });
       assert.ok(result.content[0].text.includes('Team Status'));
       assert.ok(result.content[0].text.includes('Agents: 0'));

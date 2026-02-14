@@ -210,6 +210,12 @@ export class ActionWorkflow extends Workflow {
       await agent.send(prompt);
       this.orchestrator.activity(agent.identity.name);
 
+      // One-shot backends (e.g. Codex) run a command and exit. Their output
+      // must be relayed to GitHub as a comment so the review cycle can proceed.
+      if (agent.oneshot) {
+        this.relay(agent, repo, issue.number);
+      }
+
       assignments.push({
         issue: issue.number,
         agent: agent.identity.name,
@@ -309,8 +315,8 @@ export class ActionWorkflow extends Workflow {
       });
     }
 
-    // Build a prompt with the human feedback
-    const prompt = await this.render({
+    // Build a prompt with the human feedback and dispatch
+    await this.dispatch(agent, {
       name: agent.identity.name,
       repo,
       faction: agent.identity.faction,
@@ -324,8 +330,6 @@ export class ActionWorkflow extends Workflow {
         reviewer: reviewers[0] ?? 'reviewer'
       }
     });
-
-    await agent.send(prompt);
     this.orchestrator.activity(agent.identity.name);
 
     // Re-request review after rework

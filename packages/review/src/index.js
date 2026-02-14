@@ -110,7 +110,7 @@ export class ReviewWorkflow extends Workflow {
       // Fetch files for the review context
       const files = await this.hub.files(repo, pr.number);
 
-      const prompt = await this.render({
+      await this.dispatch(reviewer, {
         name: reviewer.identity.name,
         repo,
         faction: reviewer.identity.faction,
@@ -128,8 +128,6 @@ export class ReviewWorkflow extends Workflow {
           files
         }
       });
-
-      await reviewer.send(prompt);
       this.orchestrator.activity(reviewer.identity.name);
 
       this._watched.set(pr.number, {
@@ -237,6 +235,12 @@ export class ReviewWorkflow extends Workflow {
       if (agent && reviewer && agent.identity.provider === reviewer.identity.provider) {
         log.warn(`land: PR #${prNum} approved by same-provider — not sufficient`);
         continue;
+      }
+
+      // Post audit trail comment before merging or gating — mandatory
+      // so every merged PR has a Loreli-signed approval record.
+      if (reviewer) {
+        await this.signoff(repo, prNum, reviewer.identity, reviewer.role ?? 'reviewer');
       }
 
       if (gateMode === 'human' && humanReviewers.length) {

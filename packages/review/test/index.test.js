@@ -199,9 +199,17 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
+      const comments = [];
       const hub = {
         reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
-        merge: async () => { merged = true; }
+        merge: async () => { merged = true; },
+        as(identity, role) {
+          return {
+            async comment(repo, number, body) {
+              comments.push({ repo, number, body, identity: identity.name, role });
+            }
+          };
+        }
       };
 
       const orch = new Orchestrator({
@@ -220,6 +228,53 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(landed[0].pr, 99);
       assert.equal(landed[0].merged, true);
       assert.ok(merged, 'hub.merge should have been called');
+
+      await orch.kill(action.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
+    it('posts signoff comment before merge for audit trail', async function landPostsSignoff(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      let merged = false;
+      const timeline = [];
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      // Hub tracks the order of operations: signoff comment before merge
+      const hub = {
+        reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
+        merge: async () => { timeline.push('merge'); merged = true; },
+        as(identity, role) {
+          return {
+            async comment(repo, number, body) {
+              timeline.push(`comment:${body}`);
+            }
+          };
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[99, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 0 }]]);
+
+      const landed = await workflow.land('owner/repo');
+      assert.equal(landed.length, 1);
+      assert.ok(merged, 'should merge');
+
+      // Signoff comment must appear BEFORE merge in the timeline
+      const signoffIdx = timeline.findIndex(function isSignoff(e) { return e.startsWith('comment:') && e.includes('Approved by'); });
+      const mergeIdx = timeline.indexOf('merge');
+      assert.ok(signoffIdx >= 0, 'signoff comment should be posted');
+      assert.ok(mergeIdx >= 0, 'merge should happen');
+      assert.ok(signoffIdx < mergeIdx, 'signoff comment must come before merge');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);
