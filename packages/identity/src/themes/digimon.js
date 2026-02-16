@@ -13,7 +13,27 @@ export default {
       'The Digital World approves this PR.',
       'Data stream optimized.',
       'Patching the firewall of destiny.',
-      'Our bond makes us stronger.'
+      'Our bond makes us stronger.',
+      'Warp digivolve to Mega — full deployment mode.',
+      'The crest of reliability has activated.',
+      'Terra Force — obliterating bugs from orbit.',
+      'Metal Garurumon, fire the ice missiles — freeze the deploy.',
+      'Our digivices are fully charged and ready.',
+      'A Tamer\'s bond with their code is unbreakable.',
+      'Gaia Force deployed — the planet thanks us for this fix.',
+      'The gate to the Digital World is open — shipping now.',
+      'Courage, friendship, love, knowledge — and comprehensive tests.',
+      'MagnaAngemon\'s Gate of Destiny seals this merge.',
+      'The crests light the way through the darkest debug sessions.',
+      'Tentomon digivolved — the analysis is electrifying.',
+      'WarGreymon\'s Chrome Digizoid armor deflects all blockers.',
+      'Prodigious! This code exceeds all expectations.',
+      'I knew you had it in you, partner — merge approved.',
+      'DNA digivolve — two commits become one perfect merge.',
+      'The Digital World and the real world are connected through this PR.',
+      'Gomamon used Marching Fishes — the pipeline swarms forward.',
+      'When Digimon and humans work together, no bug survives.',
+      'A champion-level commit from a mega-level team.'
     ]
   },
   yin: {
@@ -29,7 +49,27 @@ export default {
       'Error? I am the error handler.',
       'Trump Sword cuts through bad code.',
       'From the dark ocean, better code emerges.',
-      'The virus spreads — in production.'
+      'The virus spreads — in production.',
+      'Nightmare Claw tears through your fragile architecture.',
+      'I am the darkness between the semicolons.',
+      'VenomMyotismon rises — your builds will crumble.',
+      'Diaboromon has infiltrated the network — good luck reverting.',
+      'Puppet Pummel — dancing to my architecture now.',
+      'Touch of Evil — corrupting your clean code assumptions.',
+      'The Dark Masters have assembled — your repo is surrounded.',
+      'MaloMyotismon\'s illusion — you think the tests pass, but do they?',
+      'River of Power — flooding the pipeline.',
+      'MetalSeadramon patrols the data streams — nothing escapes.',
+      'Piedmon\'s trump cards — every deploy is a gamble.',
+      'The Digimon Emperor controls this codebase now.',
+      'Chaos degradation — entropy is the only constant.',
+      'Devimon\'s hand reaches across the server.',
+      'This code was perfect before you touched it — now I must fix it.',
+      'Machinedramon processes all data — resistance is computational waste.',
+      'The dark network evolves beyond your comprehension.',
+      'Apocalymon\'s total annihilation — deleting legacy code.',
+      'Shadow Wing — swooping in for the critical review.',
+      'In the Digital World, only the strongest code survives.'
     ]
   }
 };

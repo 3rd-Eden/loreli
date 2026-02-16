@@ -41,15 +41,15 @@ describe('loreli/identity', function loreliIdentity() {
     });
 
     describe('#labels', function labelsMethod() {
-      it('returns loreli and provider labels', function baseLabelSet() {
+      it('returns loreli and namespaced provider labels', function baseLabelSet() {
         const id = new Identity({
           name: 'optimus', instance: 0, faction: 'autobots',
           provider: 'openai', model: 'gpt-4o', theme: 'transformers'
         });
         const labels = id.labels();
         assert.ok(labels.includes('loreli'));
-        assert.ok(labels.includes('provider:openai'));
-        assert.ok(labels.includes('model:gpt-4o'));
+        assert.ok(labels.includes('loreli:openai'));
+        assert.ok(labels.includes('loreli:gpt-4o'));
       });
 
       it('includes role when provided', function includesRole() {
@@ -58,7 +58,7 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'openai', model: 'gpt-4o', theme: 'transformers'
         });
         const labels = id.labels('action');
-        assert.ok(labels.includes('role:action'));
+        assert.ok(labels.includes('loreli:action'));
       });
 
       it('omits role label when role is not provided', function omitsRole() {
@@ -67,7 +67,8 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'openai', model: 'gpt-4o', theme: 'transformers'
         });
         const labels = id.labels();
-        assert.ok(!labels.some(function hasRole(l) { return l.startsWith('role:'); }));
+        // Only loreli base + provider + model, no role
+        assert.equal(labels.length, 3);
       });
 
       it('uses display name for model labels', function displaysModelName() {
@@ -76,8 +77,8 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'anthropic', model: 'claude-sonnet-4-20250514', theme: 'transformers'
         });
         const labels = id.labels();
-        assert.ok(labels.includes('model:claude-sonnet-4'), 'Should use display name');
-        assert.ok(!labels.includes('model:claude-sonnet-4-20250514'), 'Should not use raw model');
+        assert.ok(labels.includes('loreli:claude-sonnet-4'), 'Should use display name');
+        assert.ok(!labels.includes('loreli:claude-sonnet-4-20250514'), 'Should not use raw model');
       });
 
       it('omits model label when model is empty', function omitsEmptyModel() {
@@ -86,7 +87,7 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'openai', model: '', theme: 'transformers'
         });
         const labels = id.labels();
-        assert.ok(!labels.some(function hasModel(l) { return l.startsWith('model:'); }));
+        assert.equal(labels.length, 2, 'Should only have loreli + provider');
       });
 
       it('returns correct labels for anthropic provider', function anthropicLabels() {
@@ -97,9 +98,9 @@ describe('loreli/identity', function loreliIdentity() {
         const labels = id.labels('reviewer');
         assert.deepEqual(labels, [
           'loreli',
-          'provider:anthropic',
-          'model:claude-opus-4',
-          'role:reviewer'
+          'loreli:anthropic',
+          'loreli:claude-opus-4',
+          'loreli:reviewer'
         ]);
       });
     });
@@ -139,7 +140,7 @@ describe('loreli/identity', function loreliIdentity() {
       });
 
       it('works for all themes', function allThemes() {
-        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon']) {
+        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon', 'starwars', 'lotr', 'dragonball', 'avatar', 'zelda']) {
           const id = new Identity({
             name: 'test', instance: 0, faction: 'test',
             provider: 'openai', model: 'gpt-4o', theme
@@ -167,13 +168,10 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'openai', model: 'gpt-4o', theme: 'transformers'
         });
         const sig = id.signature('action');
-        assert.ok(sig.includes('---'), 'Should contain horizontal rule');
+        assert.ok(sig.includes('***'), 'Should contain horizontal rule');
         assert.ok(sig.includes('**optimus-0**'), 'Should contain bold agent name');
-        assert.ok(sig.includes('| Agent | optimus-0 |'), 'Should contain agent row');
-        assert.ok(sig.includes('| Model | gpt-4o |'), 'Should contain model row');
-        assert.ok(sig.includes('| Provider | openai |'), 'Should contain provider row');
-        assert.ok(sig.includes('| Role | action |'), 'Should contain role row');
-        assert.ok(sig.includes('| Version | loreli@'), 'Should contain version row');
+        assert.ok(sig.includes('| Agent | Model | Provider | Faction | Role | Version |'), 'Should contain header row');
+        assert.ok(sig.includes('| optimus-0 | gpt-4o | openai | autobots | action | loreli@'), 'Should contain value row');
       });
 
       it('uses display names for models', function displayNames() {
@@ -182,7 +180,7 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'anthropic', model: 'claude-sonnet-4-20250514', theme: 'transformers'
         });
         const sig = id.signature('reviewer');
-        assert.ok(sig.includes('| Model | claude-sonnet-4 |'), 'Should use display name, not raw model ID');
+        assert.ok(sig.includes('| megatron-0 | claude-sonnet-4 | anthropic |'), 'Should use display name, not raw model ID');
       });
 
       it('includes the agent role', function includesRole() {
@@ -191,7 +189,7 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'openai', model: 'gpt-4o', theme: 'pokemon'
         });
         const sig = id.signature('planner');
-        assert.ok(sig.includes('| Role | planner |'));
+        assert.ok(sig.includes('| fire | planner |'), 'Should contain faction and role in value row');
       });
 
       it('shows unknown for empty model', function emptyModel() {
@@ -200,7 +198,7 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'openai', model: '', theme: 'transformers'
         });
         const sig = id.signature('action');
-        assert.ok(sig.includes('| Model | unknown |'));
+        assert.ok(sig.includes('| test-0 | unknown | openai |'), 'Should show unknown for missing model');
       });
 
       it('includes version from package.json', function includesVersion() {
@@ -219,11 +217,78 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'openai', model: 'gpt-4o', theme: 'digimon'
         });
         const sig = id.signature('action');
-        assert.ok(sig.includes('| Field | Value |'), 'Should have header');
-        assert.ok(sig.includes('|-------|-------|'), 'Should have separator');
+        assert.ok(sig.includes('| Agent | Model | Provider | Faction | Role | Version |'), 'Should have header');
+        assert.ok(sig.includes('|-------|-------|----------|---------|------|---------|'), 'Should have separator');
       });
     });
   });
+
+  describe('.strip', function stripMethod() {
+      it('removes a trailing signature block', function removesSignature() {
+        const body = [
+          '## Hello',
+          '',
+          'Some content here.',
+          '',
+          '***',
+          '',
+          'Power flows to the one who knows how. — **megatron-0**',
+          '',
+          '| Agent | Model | Provider | Faction | Role | Version |',
+          '|-------|-------|----------|---------|------|---------|',
+          '| megatron-0 | claude-sonnet-4 | anthropic | decepticons | planner | loreli@0.0.0 |'
+        ].join('\n');
+
+        const result = Identity.strip(body);
+        assert.equal(result, '## Hello\n\nSome content here.');
+      });
+
+      it('returns body unchanged when no signature present', function noSignature() {
+        const body = '## Just content\n\nNothing special.';
+        assert.equal(Identity.strip(body), body);
+      });
+
+      it('returns body unchanged when *** exists but is not a signature', function notASignature() {
+        const body = '## Content\n***\nJust a horizontal rule, not a signature.';
+        assert.equal(Identity.strip(body), body);
+      });
+
+      it('removes only the last signature when multiple exist', function doublyStamped() {
+        const sig = [
+          '',
+          '***',
+          '',
+          'No sacrifice, no victory. — **optimus-0**',
+          '',
+          '| Agent | Model | Provider | Faction | Role | Version |',
+          '|-------|-------|----------|---------|------|---------|',
+          '| optimus-0 | gpt-4o | openai | autobots | planner | loreli@0.0.0 |'
+        ].join('\n');
+
+        const body = `## Content${sig}${sig}`;
+        const once = Identity.strip(body);
+        // First strip removes the second signature
+        assert.ok(once.includes('| Agent | Model |'), 'Should still have one signature');
+        // Second strip removes the remaining one
+        const clean = Identity.strip(once);
+        assert.ok(!clean.includes('| Agent | Model |'), 'Should have no signatures');
+        assert.equal(clean, '## Content');
+      });
+
+      it('handles empty string', function emptyBody() {
+        assert.equal(Identity.strip(''), '');
+      });
+
+      it('works with a real Identity.signature() output', function realSignature() {
+        const id = new Identity({
+          name: 'megatron', instance: 0, faction: 'decepticons',
+          provider: 'anthropic', model: 'claude-sonnet-4-20250514', theme: 'transformers'
+        });
+        const body = `## Plan content\n\nDetails here.${id.signature('planner')}`;
+        const result = Identity.strip(body);
+        assert.equal(result, '## Plan content\n\nDetails here.');
+      });
+    });
 
   describe('Registry', function registryClass() {
     let registry;
@@ -262,14 +327,14 @@ describe('loreli/identity', function loreliIdentity() {
       });
 
       it('works with all supported themes', function allThemes() {
-        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon']) {
+        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon', 'starwars', 'lotr', 'dragonball', 'avatar', 'zelda']) {
           const id = registry.acquire(theme, 'openai');
           assert.equal(id.theme, theme);
         }
       });
 
       it('throws for unknown theme', function unknownTheme() {
-        assert.throws(() => registry.acquire('starwars', 'openai'), { message: /theme/ });
+        assert.throws(() => registry.acquire('naruto', 'openai'), { message: /theme/ });
       });
 
       it('resolves unknown providers via hash-based side', function unknownProvider() {
@@ -349,8 +414,43 @@ describe('loreli/identity', function loreliIdentity() {
         assert.equal(yin.faction, 'virus');
       });
 
+      it('starwars has jedi and sith', function starwarsTheme() {
+        const yang = registry.acquire('starwars', 'openai');
+        const yin = registry.acquire('starwars', 'anthropic');
+        assert.equal(yang.faction, 'jedi');
+        assert.equal(yin.faction, 'sith');
+      });
+
+      it('lotr has fellowship and mordor', function lotrTheme() {
+        const yang = registry.acquire('lotr', 'openai');
+        const yin = registry.acquire('lotr', 'anthropic');
+        assert.equal(yang.faction, 'fellowship');
+        assert.equal(yin.faction, 'mordor');
+      });
+
+      it('dragonball has zfighters and villains', function dragonballTheme() {
+        const yang = registry.acquire('dragonball', 'openai');
+        const yin = registry.acquire('dragonball', 'anthropic');
+        assert.equal(yang.faction, 'zfighters');
+        assert.equal(yin.faction, 'villains');
+      });
+
+      it('avatar has benders and firenation', function avatarTheme() {
+        const yang = registry.acquire('avatar', 'openai');
+        const yin = registry.acquire('avatar', 'anthropic');
+        assert.equal(yang.faction, 'benders');
+        assert.equal(yin.faction, 'firenation');
+      });
+
+      it('zelda has hyrule and shadow', function zeldaTheme() {
+        const yang = registry.acquire('zelda', 'openai');
+        const yin = registry.acquire('zelda', 'anthropic');
+        assert.equal(yang.faction, 'hyrule');
+        assert.equal(yin.faction, 'shadow');
+      });
+
       it('each faction has at least 10 characters', function tenCharacters() {
-        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon']) {
+        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon', 'starwars', 'lotr', 'dragonball', 'avatar', 'zelda']) {
           for (let i = 0; i < 10; i++) {
             const id = registry.acquire(theme, 'openai');
             assert.ok(id.name, `Failed to acquire identity #${i} for ${theme}`);
@@ -359,7 +459,7 @@ describe('loreli/identity', function loreliIdentity() {
       });
 
       it('each faction has at least 10 sign-off messages', function tenSignoffs() {
-        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon']) {
+        for (const theme of ['transformers', 'pokemon', 'marvel', 'digimon', 'starwars', 'lotr', 'dragonball', 'avatar', 'zelda']) {
           const yang = registry.acquire(theme, 'openai');
           const yin = registry.acquire(theme, 'anthropic');
 

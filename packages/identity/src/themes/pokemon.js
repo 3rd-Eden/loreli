@@ -13,7 +13,27 @@ export default {
       'Ember to inferno — that\'s how we ship.',
       'The heat is on.',
       'Igniting the codebase.',
-      'Flamethrower engaged.'
+      'Flamethrower engaged.',
+      'Burn away the bugs!',
+      'This commit hits like a critical hit.',
+      'Blaziken used Blaze Kick — super effective on that bug!',
+      'The fire inside never goes out.',
+      'Hotter than a Charizard\'s tail flame.',
+      'Eruption — maximum power, maximum coverage.',
+      'Overheat activated — shipping at full power.',
+      'A true fire-type thrives under pressure.',
+      'Sunny Day in effect — clear skies for this deploy.',
+      'Forged in fire, tested in battle.',
+      'Will-O-Wisp deployed — haunting bugs since gen one.',
+      'Inferno spiral — no bug escapes.',
+      'Sacred fire cleanses all technical debt.',
+      'This code burns with the intensity of a thousand Solarbeams.',
+      'Heat Wave across the codebase.',
+      'Mega evolved and ready to merge.',
+      'Flash Fire activated — absorbing every blocker.',
+      'No ice-type can freeze this deploy.',
+      'Charcoal boost applied — commits hit harder.',
+      'The flame that burns twice as bright ships twice as fast.'
     ]
   },
   yin: {
@@ -29,7 +49,27 @@ export default {
       'Making waves in the codebase.',
       'Flow like water, ship like thunder.',
       'The tide turns in our favor.',
-      'Cool, calm, and committed.'
+      'Cool, calm, and committed.',
+      'Rain Dance in effect — let the bugs wash away.',
+      'Aqua Jet — first to merge, every time.',
+      'The ocean does not hurry, yet everything gets shipped.',
+      'Bubble Beam of quality deployed.',
+      'Drizzle ability activated — sustained improvement.',
+      'Vaporeon used Acid Armor — defenses fortified.',
+      'Whirlpool of refactoring — nothing escapes.',
+      'Ice Beam — freezing bugs in their tracks.',
+      'Torrent ability engaged — power surges when it matters.',
+      'Waterfall — climbing upstream to better code.',
+      'Muddy Water clears to reveal clean architecture.',
+      'Origin Pulse — reshaping the codebase at its core.',
+      'Scald deployed — burns on contact.',
+      'Shell Smash — trading safety for speed to ship.',
+      'Liquidation — cutting through blockers clean.',
+      'The depth of this code rivals the Mariana Trench.',
+      'Mega Blastoise cannons locked — deploying now.',
+      'Swift Swim — double speed in the rain of reviews.',
+      'Water Absorb — every critique only makes us stronger.',
+      'Still waters run deep — and so does this diff.'
     ]
   }
 };

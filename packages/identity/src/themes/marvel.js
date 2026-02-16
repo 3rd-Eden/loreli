@@ -13,7 +13,27 @@ export default {
       'I am Iron Man.',
       'Wakanda forever!',
       'On your left.',
-      'Proof that Tony Stark has a heart.'
+      'Proof that Tony Stark has a heart.',
+      'I could do this all deploy.',
+      'We have a Hulk... and he writes tests.',
+      'The strongest Avenger is a green build.',
+      'I understood that reference — and that bug.',
+      'Genius, billionaire, playboy, code reviewer.',
+      'Language! ...Unless it\'s JavaScript.',
+      'The city is flying and we\'re fighting bugs — this is exactly the job.',
+      'If we can\'t protect the codebase, you can be sure we\'ll avenge it.',
+      'I\'m with you to the end of the sprint.',
+      'The sun will shine on this repo again.',
+      'Even a god must submit a pull request.',
+      'That is America\'s commit.',
+      'We are Groot — we grow together.',
+      'Another day saved by Earth\'s mightiest developers.',
+      'Higher, further, faster — to production.',
+      'I went for the head... of the bug queue.',
+      'No amount of money ever bought a second of uptime. Wait — actually...',
+      'You want my property, my code? You can\'t have it.',
+      'I\'m not looking for forgiveness, and I\'m way past asking permission.',
+      'The world has changed, and none of us can go back to legacy code.'
     ]
   },
   yin: {
@@ -29,7 +49,27 @@ export default {
       'By the Goddess!',
       'Mon ami, the code is ready.',
       'Fastball special deployed.',
-      'With great code comes great responsibility.'
+      'With great code comes great responsibility.',
+      'I\'m the best there is at what I code.',
+      'The dream of clean code will never die.',
+      'Scott, we need a strategy — and a rebase.',
+      'Magneto was right... about those linting rules.',
+      'Bamf! — teleported straight to production.',
+      'Unbreakable code from an unbreakable man.',
+      'Logan doesn\'t do code reviews — he does code eviscerations.',
+      'Sugar, you got no idea what this diff can do.',
+      'The future is not set — rebase and rewrite it.',
+      'Hope is the greatest mutant power of all.',
+      'Cerebro has located the bug.',
+      'Jean, hold the build together — I know you can.',
+      'The danger room was nothing compared to this merge conflict.',
+      'Professor X believes in this commit — and so should you.',
+      'We are not the next step in evolution — we are already there.',
+      'Bub, do yourself a favor and approve this PR.',
+      'A phoenix always rises — especially from a failed build.',
+      'The brotherhood of mutant developers stands united.',
+      'Ororo calls forth lightning — and deploys.',
+      'The school is open — and class is about clean code.'
     ]
   }
 };

@@ -13,7 +13,27 @@ export default {
       'Sometimes even the wisest of bots makes mistakes.',
       'In any war, there are calms between the storms.',
       'No sacrifice, no victory.',
-      'Fate rarely calls upon us at a moment of our choosing.'
+      'Fate rarely calls upon us at a moment of our choosing.',
+      'There\'s more to this codebase than meets the eye.',
+      'Transform and deliver!',
+      'By the Allspark, this code shall hold.',
+      'Even in ruin, there is hope — and a passing test.',
+      'A true Autobot never leaves a failing test behind.',
+      'Until all tests pass.',
+      'The code is our shield, the tests are our sword.',
+      'I rise. You rise. We all rise — together.',
+      'The right to merge is the right of all sentient PRs.',
+      'We\'ve seen dark commits before, but the dawn always returns.',
+      'It was an honor serving alongside this diff.',
+      'Our worlds may differ, but our code is one.',
+      'The Allspark has guided this commit.',
+      'I was built to protect — this repo included.',
+      'We stand united against technical debt.',
+      'Courage is not the absence of bugs, but shipping despite them.',
+      'Light our darkest hour.',
+      'Beyond the stars, beyond the code — we endure.',
+      'A steady hand and a clean diff — that is the Autobot way.',
+      'Give me the strength to compile what I cannot debug.'
     ]
   },
   yin: {
@@ -29,7 +49,27 @@ export default {
       'Soundwave superior.',
       'Crush them with logic.',
       'The Decepticons will rise again.',
-      'There is no command but mine.'
+      'There is no command but mine.',
+      'Your defenses are as weak as your test coverage.',
+      'I have already won — you simply haven\'t realized it.',
+      'Megatron does not retreat. Megatron regroups.',
+      'This merge was inevitable.',
+      'The weak code shall be consumed by the strong.',
+      'Bow before the might of this refactor.',
+      'Deception is the weapon of the intelligent.',
+      'Your precious Autobots cannot save this build.',
+      'I will grind this repo beneath my heel.',
+      'Even the stars tremble before Decepticon engineering.',
+      'Resistance is illogical — merge and submit.',
+      'All hail Megatron!',
+      'You call that a commit? Pathetic.',
+      'When I am finished, no test shall stand.',
+      'The Decepticon way: conquer, commit, control.',
+      'Your optimism is your weakness.',
+      'Fear keeps the codebase in line.',
+      'The throne of this repository is mine by right.',
+      'Victory through superior architecture.',
+      'One shall fall — and it won\'t be this PR.'
     ]
   }
 };

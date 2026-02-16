@@ -62,7 +62,7 @@ This is the single source of truth for what labels an agent should apply to GitH
 
 #### `identity.signoff()` → string
 
-Returns a randomly selected, faction-specific sign-off message from the agent's theme. Each faction has 10 unique messages. The selection is random per call, giving each GitHub interaction a unique personality.
+Returns a randomly selected, faction-specific sign-off message from the agent's theme. Each faction has 30 unique messages. The selection is random per call, giving each GitHub interaction a unique personality.
 
 #### `identity.signature(role)` → string
 
@@ -71,17 +71,13 @@ Generates a full markdown signature block for GitHub comments. Every agent commu
 The signature block includes a themed sign-off message above a metadata table:
 
 ```markdown
----
+***
 
 Autobots, roll out! — **optimus-0**
 
-| Field | Value |
-|-------|-------|
-| Agent | optimus-0 |
-| Model | gpt-4o |
-| Provider | openai |
-| Role | action |
-| Version | loreli@0.0.0 |
+| Agent | Model | Provider | Faction | Role | Version |
+|-------|-------|----------|---------|------|---------|
+| optimus-0 | gpt-4o | openai | autobots | action | loreli@0.0.0 |
 ```
 
 This is automatically appended by claim, signoff, and relay comments in the orchestration workflow.
@@ -151,8 +147,13 @@ const match = registry.pair(action, reviewers);
 | `pokemon` | Fire (Charizard, Arcanine, ...) | Water (Blastoise, Gyarados, ...) |
 | `marvel` | Avengers (IronMan, Captain, Thor, ...) | X-Men (Wolverine, Cyclops, ...) |
 | `digimon` | Vaccine (Agumon, Gabumon, ...) | Virus (Devimon, Myotismon, ...) |
+| `starwars` | Jedi (Luke, Obiwan, Yoda, ...) | Sith (Vader, Palpatine, Maul, ...) |
+| `lotr` | Fellowship (Gandalf, Aragorn, Legolas, ...) | Mordor (Sauron, Saruman, Witchking, ...) |
+| `dragonball` | Z Fighters (Goku, Vegeta, Gohan, ...) | Villains (Frieza, Cell, Buu, ...) |
+| `avatar` | Benders (Aang, Katara, Toph, ...) | Fire Nation (Ozai, Azula, Amon, ...) |
+| `zelda` | Hyrule (Link, Zelda, Impa, ...) | Shadow (Ganondorf, Majora, Zant, ...) |
 
-Each faction contains 10 characters and 10 sign-off messages.
+Each faction contains 10 characters and 30 sign-off messages.
 
 ## Sign-Off Messages
 
@@ -164,6 +165,11 @@ Every faction has its own set of themed sign-off messages that are randomly sele
 | Pokemon | "The flame burns bright!" | "Surf's up!" |
 | Marvel | "Avengers, assemble!" | "To me, my X-Men!" |
 | Digimon | "Digivolve into champion!" | "Darkness is the ultimate debugger." |
+| Star Wars | "May the Force be with you." | "I find your lack of tests disturbing." |
+| LOTR | "You shall not pass — without tests!" | "One codebase to rule them all." |
+| Dragon Ball | "It's over 9000 commits!" | "This isn't even my final form." |
+| Avatar | "The code is like water — it flows where it needs to." | "Everything changed when the fire nation committed." |
+| Zelda | "It's dangerous to go alone — take this PR." | "You've met with a terrible fate, haven't you?" |
 
 ## Naming Convention
 

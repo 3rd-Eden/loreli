@@ -5,6 +5,11 @@ import transformers from './themes/transformers.js';
 import pokemon from './themes/pokemon.js';
 import marvel from './themes/marvel.js';
 import digimon from './themes/digimon.js';
+import starwars from './themes/starwars.js';
+import lotr from './themes/lotr.js';
+import dragonball from './themes/dragonball.js';
+import avatar from './themes/avatar.js';
+import zelda from './themes/zelda.js';
 /**
  * Infer the AI provider from a model identifier string.
  *
@@ -70,7 +75,7 @@ function version() {
  *
  * @type {Record<string, ThemeData>}
  */
-const themes = { transformers, pokemon, marvel, digimon };
+const themes = { transformers, pokemon, marvel, digimon, starwars, lotr, dragonball, avatar, zelda };
 
 /**
  * Explicit provider-to-side mapping for known providers.
@@ -163,16 +168,19 @@ export class Identity {
 
   /**
    * Generate GitHub labels that identify this agent.
-   * Model names are converted to human-readable display names
-   * (e.g. 'claude-sonnet-4' instead of 'claude-sonnet-4-20250514').
+   *
+   * All labels are namespaced under `loreli:` to avoid collisions
+   * with existing repository labels. Model names are converted to
+   * human-readable display names (e.g. 'claude-sonnet-4' instead of
+   * 'claude-sonnet-4-20250514').
    *
    * @param {string} [role] - Agent role to include as label.
    * @returns {string[]} Label names for GitHub issues/PRs.
    */
   labels(role) {
-    const result = ['loreli', `provider:${this.provider}`];
-    if (this.model) result.push(`model:${display(this.model)}`);
-    if (role) result.push(`role:${role}`);
+    const result = ['loreli', `loreli:${this.provider}`];
+    if (this.model) result.push(`loreli:${display(this.model)}`);
+    if (role) result.push(`loreli:${role}`);
     return result;
   }
 
@@ -193,21 +201,40 @@ export class Identity {
   }
 
   /**
+   * Remove the trailing Loreli signature block from a body string.
+   *
+   * Splits on the `***` horizontal rule delimiter, verifies the last
+   * segment contains the agent metadata table, and drops it. Returns
+   * the body unchanged when no signature is detected.
+   *
+   * @param {string} body - Content that may end with a signature.
+   * @returns {string} Content with trailing signature removed.
+   */
+  static strip(body) {
+    const parts = body.split('\n***\n');
+    if (parts.length < 2) return body;
+
+    const tail = parts.at(-1);
+    if (tail.includes('| Agent | Model | Provider | Faction | Role | Version |')) {
+      parts.pop();
+      return parts.join('\n***\n').trimEnd();
+    }
+
+    return body;
+  }
+
+  /**
    * Generate a full GitHub signature block for this agent.
    *
    * Format:
    * ```
-   * ---
+   * ***
    *
    * {signoff} — **{name}**
    *
-   * | Field | Value |
-   * |-------|-------|
-   * | Agent | {name} |
-   * | Model | {displayModel} |
-   * | Provider | {provider} |
-   * | Role | {role} |
-   * | Version | loreli@{version} |
+   * | Agent | Model | Provider | Faction | Role | Version |
+   * |-------|-------|----------|---------|------|---------|
+   * | {name} | {displayModel} | {provider} | {faction} | {role} | loreli@{version} |
    * ```
    *
    * @param {string} role - The agent's current role.
@@ -220,17 +247,13 @@ export class Identity {
 
     return [
       '',
-      '---',
+      '***',
       '',
       `${msg} — **${this.name}**`,
       '',
-      '| Field | Value |',
-      '|-------|-------|',
-      `| Agent | ${this.name} |`,
-      `| Model | ${model} |`,
-      `| Provider | ${this.provider} |`,
-      `| Role | ${role} |`,
-      `| Version | loreli@${ver} |`
+      '| Agent | Model | Provider | Faction | Role | Version |',
+      '|-------|-------|----------|---------|------|---------|',
+      `| ${this.name} | ${model} | ${this.provider} | ${this.faction} | ${role} | loreli@${ver} |`
     ].join('\n');
   }
 }
