@@ -2,43 +2,73 @@
 
 Agentic team orchestration via GitHub.
 
-Loreli is an MCP server that coordinates AI agents using GitHub's native collaboration primitives — issues for task planning, pull requests for deliverables, comments for communication, and reviews for quality gates. The name combines **Lore** (creating project lore through GitHub artifacts) and **CLI** (exposed as a command-line tool via MCP).
+Loreli is an MCP server that coordinates AI agents using GitHub's native collaboration primitives — issues for tasks, pull requests for deliverables, discussions for plans, comments for communication, and reviews for quality gates. The name combines **Lore** (creating project lore through GitHub artifacts) and **CLI** (exposed as a command-line tool via MCP).
 
 ## Architecture
 
 ```mermaid
 graph TD
   User["User / Parent Agent"] -->|"MCP tools"| Server["loreli/mcp"]
-  Server -->|"@mcp-layer/cli"| CLI["loreli CLI"]
-  Server -->|"reads"| Config["loreli/config"]
-  Config -->|"loreli.yml"| GH
   Server -->|"spawns via tmux"| Claude["Claude Backend"]
   Server -->|"spawns via tmux"| Cursor["Cursor Backend"]
   Server -->|"spawns via tmux"| Codex["Codex Backend"]
   Server -->|"MCP sampling"| Sampling["Sampling Backend"]
-  Server -->|"loreli/hub"| GH["GitHub API"]
+  Server --> Orch["loreli/orchestrator"]
+  Orch --> Planner["loreli/planner"]
+  Orch --> Action["loreli/action"]
+  Orch --> Review["loreli/review"]
+  Planner -->|"Discussions"| GH["GitHub API"]
+  Action -->|"Issues + PRs"| GH
+  Review -->|"PR Reviews"| GH
+  Server -->|"reads"| Config["loreli/config"]
+  Config -->|"loreli.yml"| GH
+  Server -->|"loreli/hub"| GH
   Claude -->|"interactive"| GH
   Cursor -->|"interactive, multi-provider"| GH
   Codex -->|"one-shot"| GH
-  GH -->|"Projects V2"| Board["Project Board"]
-  Board -->|"drafts → issues"| Issues["GitHub Issues"]
-  Issues -->|"claim → work → PR"| PR["GitHub PR"]
-  PR -->|"review → sign-off"| Main["main branch"]
 ```
 
 GitHub is the single source of truth. Any machine with a `GITHUB_TOKEN` can participate in orchestration. No local state files, no file locking — just GitHub.
 
 ## Packages
 
+The monorepo is structured as internal packages exposed via Node.js `exports` (e.g. `import { Tmux } from 'loreli/tmux'`).
+
+### Core
+
 | Package | Purpose |
 |---------|---------|
-| [`loreli/tmux`](packages/tmux/README.md) | Zero-dependency Node.js tmux wrapper with pane-level control |
-| [`loreli/log`](packages/log/README.md) | Structured, session-aware logging with per-agent log files |
-| [`loreli/identity`](packages/identity/README.md) | Themed agent naming with provider-based yin/yang pairing |
-| [`loreli/hub`](packages/hub/README.md) | Provider-agnostic git hosting abstraction (GitHub REST + GraphQL Projects V2) with rate limit tracking and automatic 429 backoff |
-| [`loreli/agent`](packages/agent/README.md) | Agent lifecycle, pluggable backends (Claude, Cursor, Codex, Sampling), session persistence |
-| [`loreli/config`](packages/config/README.md) | Centralized configuration — reads `loreli.yml` from target repos |
 | [`loreli/mcp`](packages/mcp/README.md) | MCP server with orchestration tools, workflow engine, CLI entry |
+| [`loreli/orchestrator`](packages/orchestrator/README.md) | Generic agent lifecycle coordination — spawn, shutdown, reactor polling, stall detection |
+| [`loreli/config`](packages/config/README.md) | Centralized configuration — reads `loreli.yml` from target repos, merges layers |
+| [`loreli/hub`](packages/hub/README.md) | Provider-agnostic git hosting abstraction (GitHub REST + GraphQL) with rate limit tracking and automatic 429 backoff |
+
+### Agent Infrastructure
+
+| Package | Purpose |
+|---------|---------|
+| [`loreli/agent`](packages/agent/README.md) | Agent lifecycle, pluggable backends (Claude, Cursor, Codex, Sampling), session state machine |
+| [`loreli/identity`](packages/identity/README.md) | Themed agent naming with provider-based yin/yang pairing (9 themes) |
+| [`loreli/tmux`](packages/tmux/README.md) | Zero-dependency Node.js tmux wrapper with pane-level control |
+| [`loreli/workspace`](packages/workspace/README.md) | Agent environment lifecycle — worktrees, MCP config scaffolding, deny hooks, git operations |
+| [`loreli/session`](packages/session/README.md) | Persistent session storage for detached agents (`~/.loreli/sessions/`) |
+| [`loreli/log`](packages/log/README.md) | Structured, session-aware logging with per-agent log files |
+
+### Role Workflows
+
+| Package | Purpose |
+|---------|---------|
+| [`loreli/workflow`](packages/workflow/README.md) | Abstract base class for role-specific workflows — reactor, dispatch, prompt rendering |
+| [`loreli/planner`](packages/planner/README.md) | Planning workflow — GitHub Discussions, adversarial plan review, revision, promotion to issues |
+| [`loreli/action`](packages/action/README.md) | Action workflow — issue claiming, work dispatch, one-shot relay, rework from human feedback |
+| [`loreli/review`](packages/review/README.md) | Review workflow — PR scanning, cross-provider review, merge/gate landing, signoff protocol |
+
+### Utilities
+
+| Package | Purpose |
+|---------|---------|
+| [`loreli/marker`](packages/marker/README.md) | Machine-readable HTML comment markers for GitHub content (`<!-- loreli:TYPE key="value" -->`) |
+| [`loreli/test-utils`](packages/test-utils/README.md) | Shared integration test infrastructure — skip guards, cleanup, agent helpers |
 
 ## Quick Start
 
@@ -90,6 +120,7 @@ This config works with any MCP-compatible client: Cursor, VS Code, Claude Deskto
 sequenceDiagram
     participant User as User / Parent Agent
     participant L as Loreli MCP
+    participant Orch as Orchestrator
     participant P as Planner Agent
     participant A as Action Agent
     participant R as Review Agent
@@ -100,29 +131,35 @@ sequenceDiagram
     User->>L: add_agent(planner) + add_agent(action) + add_agent(reviewer)
     User->>L: start_planning(objective)
     L->>P: Render prompt + spawn
-    P->>GH: Create drafts on project board
+    P->>GH: Create plan discussion (Loreli category)
+    Orch->>R: Auto-assign plan reviewer
+    R->>GH: Verdict (approved / changes-requested)
+    alt changes requested
+        Orch->>P: Dispatch revision
+        P->>GH: Revise plan
+    end
     Note over P,GH: Plan approved
-    L->>GH: Promote drafts → issues
+    Orch->>GH: Promote discussions → issues
     User->>L: start_work
-    L->>A: Assign unclaimed issue
+    Orch->>A: Assign unclaimed issue
     A->>GH: Claim issue + create PR
-    L->>R: Auto-assign as reviewer
+    Orch->>R: Auto-assign as reviewer
     R->>GH: Review PR (adversarial)
     A->>GH: Address feedback
     R->>GH: Approve + sign off
     A->>GH: Sign off
     alt auto-merge
-        L->>GH: Merge PR
+        Orch->>GH: Merge PR
     else human gate
         L->>GH: Request human review
-        L->>L: Kill agents
+        Orch->>Orch: Kill agents
     end
 ```
 
-1. **Bootstrap** — Point Loreli at a GitHub repo. It discovers existing files and scaffolds any missing ones (PR template, issue template, `loreli.yml`). This is idempotent — safe to re-run.
-2. **Plan** — A planner agent creates draft work items on a GitHub Project board. The planner receives an objective describing what to analyze and plan. A polar-opposite reviewer challenges the plan.
-3. **Action** — Action agents claim approved issues (first-comment-wins), create branches, do work, and open PRs.
-4. **Review** — Cross-provider reviewers (OpenAI vs Anthropic) review PRs adversarially.
+1. **Bootstrap** — Point Loreli at a GitHub repo. It discovers existing files and scaffolds any missing ones (PR template, issue templates, MCP configs, `loreli.yml`, devDependency). This is idempotent — safe to re-run.
+2. **Plan** — Planner agents create plan discussions in the Loreli category on GitHub Discussions. An opposing-provider reviewer challenges the plan. The planner can revise; a tiebreaker resolves stalemates. Approved plans are promoted to issues.
+3. **Action** — Action agents claim approved issues (first-comment-wins), create git worktree branches, implement work, and open PRs. One-shot backends (Codex) have output relayed via the orchestrator.
+4. **Review** — Cross-provider reviewers (OpenAI vs Anthropic) review PRs adversarially. Feedback loops iterate until dual sign-off is reached.
 5. **Human Gate** (optional) — If `reviewers` are configured in `loreli.yml`, PRs are handed off to human reviewers after agent approval. Agents are shut down while awaiting human decision.
 6. **Merge** — Dual sign-off triggers auto-merge, or human merges manually.
 
@@ -135,9 +172,8 @@ Loreli supports multiple agent backends. The `BackendRegistry` auto-discovers wh
 | Claude | `claude` | Anthropic | Interactive | Stays running in tmux, receives messages |
 | Cursor | `cursor-agent` | Multi-provider | Interactive | Multi-provider via Cursor's model routing |
 | Codex | `codex` | OpenAI | One-shot | Executes task, exits, output relayed |
-| Sampling | — | MCP client | API | Fallback: uses MCP sampling API |
 | Codex MCP | `codex` | OpenAI | MCP | Uses `codex --mcpserver` mode |
-| Copilot | `copilot-cli` | — | Placeholder | Future: when CLI support is available |
+| Sampling | — | MCP client | API | Fallback: uses MCP sampling API |
 
 When cross-provider review isn't possible (e.g., only `cursor-agent` is available), the system falls back to cross-model or fresh-instance review.
 
@@ -147,7 +183,7 @@ Each target repository can have a `loreli.yml` in its root. If absent, bootstrap
 
 ```yaml
 # loreli.yml — key settings
-theme: transformers        # agent naming theme
+theme: transformers        # agent naming theme (9 themes available)
 reviewers: []              # GitHub usernames; empty = auto-merge
 merge:
   method: squash           # squash | merge | rebase
@@ -157,6 +193,17 @@ model: balanced            # fast | balanced | powerful
 labels:
   track: true              # enable provider/model label tracking
   extra: []                # additional labels applied to all loreli items
+timeouts:
+  stall: 600000            # ms before agent is considered stalled
+  shutdown: 60000          # ms for graceful shutdown before kill
+  poll: 2000               # ms between orchestrator poll ticks
+watch:
+  interval: 60000          # ms between reactor ticks
+  maxRounds: 3             # max review rounds before escalation
+agents:
+  disallowedTools:         # CLI tools denied in agent workspaces
+    - gh
+    - curl
 ```
 
 Config values are resolved through four layers (highest priority first):
@@ -198,51 +245,68 @@ sequenceDiagram
 
 ## Yin/Yang Review
 
-Loreli pairs agents from opposing AI providers for adversarial review. OpenAI agents create work that Anthropic agents review, and vice versa. Themed identities (Transformers, Pokemon, Marvel, Digimon) make agent teams visually distinct.
+Loreli pairs agents from opposing AI providers for adversarial review. OpenAI agents create work that Anthropic agents review, and vice versa. Themed identities make agent teams visually distinct — each theme has a yang faction (mapped to OpenAI) and a yin faction (mapped to Anthropic).
 
-| Theme | OpenAI (Yang) | Anthropic (Yin) |
+| Theme | Yang (OpenAI) | Yin (Anthropic) |
 |-------|---------------|-----------------|
 | Transformers | Autobots | Decepticons |
 | Pokemon | Fire types | Water types |
 | Marvel | Avengers | X-Men |
 | Digimon | Vaccine | Virus |
+| Star Wars | Jedi | Sith |
+| Lord of the Rings | Fellowship | Mordor |
+| Dragon Ball | Z Fighters | Villains |
+| Avatar | Benders | Fire Nation |
+| Zelda | Hyrule | Shadow |
 
 When cross-provider review isn't possible, the system falls back to cross-model, then fresh-instance review.
 
 ## Label Tracking
 
-Every agent-created artifact (issue or PR) gets labeled for tracking and attribution:
+Every agent-created artifact (issue, PR, or discussion) gets labeled for tracking and attribution:
 
 | Label | Example | Description |
 |-------|---------|-------------|
 | `loreli` | `loreli` | Marks all Loreli-managed items |
-| `provider:<name>` | `provider:anthropic` | AI provider that created the artifact |
+| `loreli:<provider>` | `loreli:anthropic` | AI provider that created the artifact |
 | `model:<name>` | `model:claude-sonnet-4` | Human-readable model name |
-| `role:<role>` | `role:action` | Agent role |
+| `loreli:<role>` | `loreli:action` | Agent role |
+| `loreli:approved` | `loreli:approved` | Plan or PR approved |
+| `loreli:changes-requested` | `loreli:changes-requested` | Revision required |
 
-Colors are generated deterministically from label names using [text-hex](https://www.npmjs.com/package/text-hex). Model names use display names (e.g. `claude-sonnet-4` instead of `claude-sonnet-4-20250514`).
+Bootstrap creates base labels (`loreli`, `loreli:planner`, `loreli:action`, `loreli:reviewer`, etc.), and `add_agent` ensures model-specific labels exist. Set `labels.track: false` in `loreli.yml` to disable label tracking. Use `labels.extra` to add custom labels to all agent artifacts.
 
-Bootstrap creates base labels (`loreli`, `role:*`, `provider:*`), and `add_agent` ensures model-specific labels. Set `labels.track: false` in `loreli.yml` to disable label tracking. Use `labels.extra` to add custom labels to all agent artifacts.
+## Machine-Readable Markers
+
+Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed machine-readable metadata in GitHub content without affecting the visible presentation. Marker types include `claim`, `signoff`, `release`, `gate`, `agent`, `signature`, and `review-event`. This decouples workflow state from human-visible text — markers survive edits to the visible body and are used by the orchestrator to detect claims, sign-offs, and gate transitions. See [packages/marker/README.md](packages/marker/README.md) for the full API.
 
 ## MCP Tools
 
-All tools are visible from first connection:
+### Orchestration Tools (called by the user or parent agent)
 
 | Tool | Description |
 |------|-------------|
-| `bootstrap` | Initialize repo, discover/scaffold files, create project board |
+| `bootstrap` | Initialize repo — discover/scaffold files, MCP configs, labels, load config, create session |
 | `environment` | Report tmux, backends, providers, review strategy |
 | `add_agent` | Spawn agent with identity, backend, model, role |
-| `list_agents` | Show all agents with state |
-| `start_planning` | Activate planners with an objective |
+| `agents` | Query agent team — `list` all agents or `check` health of one/all |
+| `start_planning` | Activate planners with an objective, start reactor |
 | `start_work` | Begin claim-work-review cycle |
-| `team_status` | Dashboard of issues, PRs, agents, review loops |
-| `escalate` | Signal concern to planner queue |
-| `gate` | Hand PR to human reviewers |
+| `team_status` | Dashboard of issues, PRs, agents, review loops, rate limits |
+| `gate` | Hand PR to human reviewers, shut down agents |
 | `watch` | Check gated PR for human feedback |
-| `health_check` | Check agent health |
-| `shutdown_agent` | Graceful shutdown |
-| `force_kill` | Emergency termination |
+| `stop` | Stop an agent — `shutdown` (graceful) or `kill` (forced) |
+
+### Agent Tools (called by spawned agents via their MCP connection)
+
+These tools are called by agents running in tmux panes via their `.mcp.json` connection back to Loreli. All context (repo, identity, role, task) is resolved from the agent's session — zero identifier parameters, eliminating hallucination vectors.
+
+| Tool | Description |
+|------|-------------|
+| `plan` | Manage plan discussions — `create`, `revise`, `verdict`, `escalate` |
+| `pr` | Manage pull requests — `create` (with auto-commit/push), `review` |
+| `comment` | Post comments on current work item, or `claim` an issue |
+| `read` | Read any issue, PR, or discussion by number with optional comments |
 
 ## Environment Variables
 
@@ -254,6 +318,9 @@ Copy `.env.example` to `.env` and fill in the values. Variables set in the shell
 | `LORELI_HOME` | No | Override `~/.loreli/` session storage path |
 | `LORELI_LOG_LEVEL` | No | Log level: `error`, `warn`, `info` (default), `debug` |
 | `LORELI_TEST_REPO` | No | GitHub repo for integration tests (`owner/name` format) |
+| `LORELI_SESSION` | No | Set automatically for agent MCP servers — session ID |
+| `LORELI_AGENT` | No | Set automatically for agent MCP servers — agent name |
+| `LORELI_REPO` | No | Set automatically for agent MCP servers — target repo |
 
 See [packages/config/README.md](packages/config/README.md) for the full env-to-config mapping and `loadEnv()` API.
 
@@ -269,6 +336,9 @@ pnpm test
 
 # Run a specific package's tests
 node --test packages/tmux/test/index.test.js
+
+# Run end-to-end tests (requires LORELI_TEST_REPO)
+pnpm e2e
 ```
 
 ## License
