@@ -5,7 +5,7 @@
  * from a clean slate before every test run.
  *
  * Closes stale issues, PRs, and branches left behind by previous test
- * runs, and removes project board items. Skips silently when
+ * runs, and removes discussions from the Loreli category. Skips silently when
  * GITHUB_TOKEN is not set (unit-only runs don't need GitHub).
  *
  * Runs as `pretest` in package.json:
@@ -27,8 +27,8 @@ if (!token) {
 const hub = new GitHubHub({ token });
 const [owner, name] = repo.split('/');
 
-/** @type {{ issues: number, prs: number, branches: number, boards: number }} */
-const stats = { issues: 0, prs: 0, branches: 0, boards: 0 };
+/** @type {{ issues: number, prs: number, branches: number, discussions: number, labels: number }} */
+const stats = { issues: 0, prs: 0, branches: 0, discussions: 0, labels: 0 };
 
 /**
  * Close all open issues in the test repo.
@@ -110,38 +110,142 @@ async function deleteBranches() {
 }
 
 /**
- * Delete all items from project boards associated with the test repo.
+ * Delete all discussions in the Loreli category.
+ *
+ * Discussions are the planning primitive — all plan proposals live here.
+ * On cleanup we find the Loreli category, list all discussions, and
+ * delete each one via the deleteDiscussion GraphQL mutation.
  */
-async function cleanBoards() {
+async function cleanDiscussions() {
+  let categoryId;
+
   try {
-    const result = await hub.client.graphql(`query($owner: String!, $repo: String!) {
-      repository(owner: $owner, name: $repo) {
-        projectsV2(first: 10) {
-          nodes {
-            id
-            items(first: 100) {
-              nodes { id }
-            }
-          }
-        }
-      }
-    }`, { owner, repo: name });
+    const cat = await hub.category(repo, 'Loreli');
+    categoryId = cat.id;
+  } catch {
+    // No Loreli category — nothing to clean
+    return;
+  }
 
-    const projects = result.repository?.projectsV2?.nodes ?? [];
+  const discussions = await hub.discussions(repo, categoryId);
 
-    for (const project of projects) {
-      for (const item of project.items?.nodes ?? []) {
-        try {
-          await hub.client.graphql(`mutation($projectId: ID!, $itemId: ID!) {
-            deleteProjectV2Item(input: { projectId: $projectId, itemId: $itemId }) {
-              deletedItemId
-            }
-          }`, { projectId: project.id, itemId: item.id });
-          stats.boards++;
-        } catch { /* best-effort */ }
-      }
+  for (const disc of discussions) {
+    try {
+      await hub.deleteDiscussion(disc.id);
+      stats.discussions++;
+    } catch { /* best-effort */ }
+  }
+}
+
+/**
+ * Delete labels left behind by integration tests.
+ *
+ * Test runs create ephemeral `label-apply-<timestamp>` and
+ * `test-label-<timestamp>` labels. These accumulate across runs
+ * and clutter the label list.
+ */
+async function cleanLabels() {
+  const labels = await hub.client.paginate(hub.client.issues.listLabelsForRepo, {
+    owner, repo: name,
+    per_page: 100
+  });
+
+  const stale = labels.filter(function isTestLabel(l) {
+    return l.name.startsWith('label-apply-') || l.name.startsWith('test-label-');
+  });
+
+  for (const label of stale) {
+    try {
+      await hub.client.issues.deleteLabel({
+        owner, repo: name,
+        name: label.name
+      });
+      stats.labels++;
+    } catch { /* best-effort */ }
+  }
+}
+
+/**
+ * Kill the loreli tmux session and any zombie E2E processes.
+ *
+ * Previous E2E runs leave behind Node.js processes with active
+ * setInterval reactors. Without killing them, multiple reactors
+ * dispatch work against the same GitHub repo simultaneously —
+ * the root cause of runaway review dispatch.
+ */
+async function killZombies() {
+  const { execSync } = await import('node:child_process');
+
+  // Kill the loreli tmux session (agent panes)
+  try {
+    execSync('tmux kill-session -t loreli 2>/dev/null');
+    console.log('[clean] killed loreli tmux session');
+  } catch { /* no session to kill */ }
+
+  // Kill zombie E2E test processes from previous runs.
+  // Uses the test file name as a reliable identifier.
+  try {
+    const result = execSync("ps aux | grep 'workflow.test' | grep -v grep | awk '{print $2}'", { encoding: 'utf8' });
+    const pids = result.trim().split('\n').filter(Boolean);
+
+    // Exclude our own PID to avoid self-kill
+    const self = process.pid;
+    const zombies = pids.filter(function notSelf(p) { return Number(p) !== self; });
+
+    if (zombies.length) {
+      execSync(`kill -9 ${zombies.join(' ')} 2>/dev/null`);
+      console.log(`[clean] killed ${zombies.length} zombie E2E processes`);
     }
-  } catch { /* project access may not be available */ }
+  } catch { /* no zombies to kill */ }
+
+  // Kill any orphaned loreli MCP server processes
+  try {
+    const result = execSync("ps aux | grep 'loreli.*mcp' | grep -v grep | awk '{print $2}'", { encoding: 'utf8' });
+    const pids = result.trim().split('\n').filter(Boolean);
+
+    if (pids.length) {
+      execSync(`kill -9 ${pids.join(' ')} 2>/dev/null`);
+      console.log(`[clean] killed ${pids.length} orphaned loreli MCP processes`);
+    }
+  } catch { /* nothing to kill */ }
+}
+
+/**
+ * Remove code-golf artifacts from main that were merged by previous
+ * E2E runs. Without this, the next agent's PR branch conflicts with
+ * stale content on main, causing 405 "not mergeable" during land().
+ */
+async function cleanCodeGolf() {
+  const info = await hub.repo(repo);
+  const defaultBranch = info.default_branch;
+
+  try {
+    const { data: contents } = await hub.client.repos.getContent({
+      owner, repo: name,
+      path: 'code-golf',
+      ref: defaultBranch
+    });
+
+    if (!Array.isArray(contents)) return;
+
+    // Delete each file in code-golf/ via the Contents API
+    for (const file of contents) {
+      try {
+        await hub.client.repos.deleteFile({
+          owner, repo: name,
+          path: file.path,
+          message: `clean: remove ${file.path} from previous E2E run`,
+          sha: file.sha,
+          branch: defaultBranch
+        });
+      } catch { /* best-effort */ }
+    }
+
+    // Delete the directory itself by removing its last file (directory auto-deletes)
+    console.log(`[clean] removed ${contents.length} code-golf artifacts from ${defaultBranch}`);
+  } catch {
+    // code-golf/ doesn't exist — nothing to clean
+  }
 }
 
 /**
@@ -152,14 +256,19 @@ async function clean() {
   const start = Date.now();
   console.log(`[clean] cleaning test repo: ${repo}`);
 
+  // Kill zombie processes FIRST — they interfere with GitHub cleanup
+  await killZombies();
+
   // PRs first — they block branch deletion
   await closePRs();
   await closeIssues();
   await deleteBranches();
-  await cleanBoards();
+  await cleanDiscussions();
+  await cleanLabels();
+  await cleanCodeGolf();
 
   const elapsed = Date.now() - start;
-  const total = stats.issues + stats.prs + stats.branches + stats.boards;
+  const total = stats.issues + stats.prs + stats.branches + stats.discussions + stats.labels;
 
   if (total === 0) {
     console.log(`[clean] repo already clean (${elapsed}ms)`);
@@ -167,7 +276,7 @@ async function clean() {
     console.log(
       `[clean] done in ${elapsed}ms — ` +
       `closed ${stats.issues} issues, ${stats.prs} PRs, ` +
-      `deleted ${stats.branches} branches, ${stats.boards} board items`
+      `deleted ${stats.branches} branches, ${stats.discussions} discussions, ${stats.labels} labels`
     );
   }
 }
