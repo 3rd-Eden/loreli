@@ -124,6 +124,12 @@ merge:
 # --- Agent defaults ---
 model: balanced              # fast | balanced | powerful | exact model string
 
+# --- Agent security ---
+agents:
+  disallowedTools:           # Commands agents are forbidden from executing
+    - gh                     # Blocks gh CLI (bypasses MCP guardrails)
+    - curl                   # Blocks curl (direct API calls bypass stamping)
+
 # --- Backend model overrides ---
 # Override model IDs per backend/tier/provider. See agent README for defaults.
 # backends:
@@ -185,6 +191,7 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `backends.cursor.models.balanced.anthropic` | `sonnet-4.5-thinking` | Cursor balanced anthropic |
 | `backends.cursor.models.powerful.anthropic` | `opus-4.6-thinking` | Cursor powerful anthropic |
 | `backends.{name}.env` | *(none)* | Backend-specific env var overrides (flat string map) |
+| `agents.disallowedTools` | `['gh', 'curl']` | Commands agents cannot execute |
 | `merge.method` | `squash` | PR merge method |
 | `merge.gate` | `auto` | Merge gate mode |
 | `merge.base` | `main` | Default PR base branch |
@@ -245,6 +252,49 @@ backends:
 ```
 
 The `env` section is a flat string-to-string map. Non-string values and empty objects are silently discarded by schema validation.
+
+## Tool Blocking
+
+Agents can bypass Loreli's MCP guardrails (stamping, role guards, label enforcement) by using raw CLI tools like `gh` or `curl` to interact with GitHub directly. The `agents.disallowedTools` config prevents this by blocking specified commands across all CLI backends.
+
+### How It Works
+
+The deny list is enforced through each backend's native mechanism:
+
+| Backend | Enforcement | Source |
+|---------|-------------|--------|
+| Claude Code | `--disallowedTools` CLI flag + `PreToolUse` hooks | [Hooks guide](https://code.claude.com/docs/en/hooks-guide) |
+| Cursor Agent | `beforeShellExecution` hooks (`.cursor/hooks.json`) | [Cursor hooks](https://cursor.com/docs/agent/hooks) |
+| Codex CLI | `rules.prefix_rules` via `-c` flags | [Codex config](https://developers.openai.com/codex/config-reference) |
+| SamplingBackend | N/A — MCP-level guards already enforce restrictions | |
+| CodexMcpBackend | N/A — communicates via MCP protocol only | |
+
+When `prepare()` scaffolds an agent workspace with a non-empty deny list, it creates/updates three enforcement files:
+
+- **`.loreli/deny.sh`** — Common deny script used by both Claude and Cursor hooks. Reads JSON from stdin, extracts the command, and exits with code 2 (block) if the first token matches a denied command. Exit code 2 is the universal block signal recognized by both Claude Code and Cursor Agent. Always overwritten when the deny list changes.
+- **`.claude/settings.local.json`** — Claude Code project hooks config referencing `deny.sh` for `PreToolUse` events on Bash tools. **Merged** into existing file — user-defined hooks and non-hook settings (e.g. `permissions`) are preserved.
+- **`.cursor/hooks.json`** — Cursor Agent hooks config referencing `deny.sh` for `beforeShellExecution` events with a regex matcher. **Merged** into existing file — user-defined hooks are preserved.
+
+Loreli's hook entry is identified by its reference to `deny.sh` in the command string. On subsequent runs, the existing Loreli entry is updated in place (e.g. when the deny list changes) rather than duplicated.
+
+### Customizing the Deny List
+
+Override the default deny list in `loreli.yml`:
+
+```yaml
+agents:
+  disallowedTools:
+    - gh
+    - curl
+    - wget
+```
+
+To disable tool blocking entirely, set an empty array:
+
+```yaml
+agents:
+  disallowedTools: []
+```
 
 ## Input Validation (`check`)
 

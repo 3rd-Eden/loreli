@@ -109,6 +109,16 @@ export function validate(raw) {
     if (!Object.keys(out.backends).length) delete out.backends;
   }
 
+  if (raw.agents && typeof raw.agents === 'object') {
+    const agents = {};
+    if (Array.isArray(raw.agents.disallowedTools)) {
+      agents.disallowedTools = raw.agents.disallowedTools.filter(
+        function isString(t) { return typeof t === 'string'; }
+      );
+    }
+    if (Object.keys(agents).length) out.agents = agents;
+  }
+
   if (raw.github && typeof raw.github === 'object') {
     out.github = {};
     if (typeof raw.github.token === 'string') out.github.token = raw.github.token;

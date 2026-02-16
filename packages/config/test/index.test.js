@@ -43,6 +43,11 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.backends.cursor.models.fast.anthropic, 'sonnet-4.5');
       assert.equal(defaults.backends.cursor.models.balanced.openai, 'gpt-5.3-codex');
     });
+
+    it('agents.disallowedTools defaults to [gh, curl]', function agentsDisallowedDefaults() {
+      assert.ok(defaults.agents, 'should have agents key');
+      assert.deepEqual(defaults.agents.disallowedTools, ['gh', 'curl']);
+    });
   });
 
   describe('#validate', function validateFn() {
@@ -195,6 +200,26 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(result.backends, undefined);
     });
 
+    it('validates agents.disallowedTools as array of strings', function validatesAgentsDisallowed() {
+      const result = validate({ agents: { disallowedTools: ['gh', 'curl', 'wget'] } });
+      assert.deepEqual(result.agents.disallowedTools, ['gh', 'curl', 'wget']);
+    });
+
+    it('strips non-string entries from agents.disallowedTools', function stripsNonStringDisallowed() {
+      const result = validate({ agents: { disallowedTools: ['gh', 42, null, 'curl'] } });
+      assert.deepEqual(result.agents.disallowedTools, ['gh', 'curl']);
+    });
+
+    it('ignores agents when not an object', function ignoresNonObjectAgents() {
+      const result = validate({ agents: 'bad' });
+      assert.equal(result.agents, undefined);
+    });
+
+    it('strips empty agents to avoid overriding defaults with nothing', function stripsEmptyAgents() {
+      const result = validate({ agents: {} });
+      assert.equal(result.agents, undefined);
+    });
+
     it('passes through custom backend names and providers', function customBackendsProviders() {
       const result = validate({
         backends: {
@@ -273,6 +298,17 @@ describe('loreli/config', function loreliConfig() {
         assert.equal(config.get('backends.claude.models.fast.anthropic'), 'custom-haiku');
         // Unset keys still fall through to defaults
         assert.equal(config.get('backends.codex.models.fast.openai'), 'gpt-5-mini');
+      });
+
+      it('resolves agents.disallowedTools from defaults', function agentsDisallowedDefaults() {
+        const config = new Config();
+        assert.deepEqual(config.get('agents.disallowedTools'), ['gh', 'curl']);
+      });
+
+      it('resolves agents.disallowedTools from file override', function agentsDisallowedFile() {
+        const config = new Config();
+        config.file = { agents: { disallowedTools: ['gh', 'curl', 'wget'] } };
+        assert.deepEqual(config.get('agents.disallowedTools'), ['gh', 'curl', 'wget']);
       });
 
       it('resolves backends from overrides over file layer', function backendsOverridesOverFile() {
@@ -465,6 +501,7 @@ describe('loreli/config', function loreliConfig() {
         assert.equal(json.backends.claude.models.fast.anthropic, 'claude-haiku-4-5-20251001');
         assert.equal(json.backends.codex.models.balanced.openai, 'gpt-5.1-codex');
         assert.equal(json.backends.cursor.models.fast.anthropic, 'sonnet-4.5');
+        assert.deepEqual(json.agents.disallowedTools, ['gh', 'curl']);
       });
 
       it('includes backends in toJSON output with file overrides', async function backendsInJson() {

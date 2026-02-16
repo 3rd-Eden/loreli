@@ -251,12 +251,23 @@ export class Tmux {
   /**
    * Send text to a pane followed by Enter.
    *
+   * Text and Enter are sent as separate operations with a brief delay.
+   * TUI applications (Claude Code, Cursor Agent) run in raw TTY mode
+   * and process keystrokes via an async event loop. When send-keys
+   * delivers text + Enter in a single call, both arrive in one PTY
+   * read buffer. The TUI's event loop processes them in a single tick,
+   * causing Enter to be consumed by the text rendering pipeline instead
+   * of triggering "submit". Splitting into two calls guarantees Enter
+   * arrives in a separate stdin data event.
+   *
    * @param {string} target - Pane ID or session:window.pane target.
    * @param {string} text - The text to send.
    * @returns {Promise<void>}
    */
   async send(target, text) {
-    await this.#exec(['send-keys', '-t', target, text, 'Enter']);
+    await this.#exec(['send-keys', '-t', target, text]);
+    await new Promise(function settle(r) { setTimeout(r, 200); });
+    await this.#exec(['send-keys', '-t', target, 'Enter']);
   }
 
   /**

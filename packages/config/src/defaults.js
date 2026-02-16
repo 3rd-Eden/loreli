@@ -29,7 +29,7 @@ export default {
   },
   watch: {
     interval: 60000,
-    maxRounds: 10
+    maxRounds: 3
   },
   workspace: {
     root: '/tmp',
@@ -64,6 +64,9 @@ export default {
         powerful: { anthropic: 'opus-4.6-thinking', openai: 'gpt-5.1-codex-max' }
       }
     }
+  },
+  agents: {
+    disallowedTools: ['gh', 'curl']
   },
   github: {
     token: undefined

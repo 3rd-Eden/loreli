@@ -236,8 +236,11 @@ export class Cleanup {
     /** @type {string[]} Branch names to delete. */
     this.branches = [];
 
-    /** @type {Array<{boardId: string, itemIds: string[]}>} Board items to archive. */
-    this.boards = [];
+    /** @type {string[]} Discussion node IDs to delete. */
+    this.discussions = [];
+
+    /** @type {string[]} Label names to delete. */
+    this.labels = [];
   }
 
   /**
@@ -265,16 +268,21 @@ export class Cleanup {
       } catch { /* best-effort */ }
     }
 
-    for (const { boardId, itemIds } of this.boards) {
-      for (const itemId of itemIds) {
-        try { await this.hub.archive(boardId, itemId); } catch { /* best-effort */ }
-      }
+    for (const discId of this.discussions) {
+      try { await this.hub.deleteDiscussion(discId); } catch { /* best-effort */ }
+    }
+
+    for (const label of this.labels) {
+      try {
+        await this.hub.client.issues.deleteLabel({ owner, repo: name, name: label });
+      } catch { /* best-effort */ }
     }
 
     this.issues.length = 0;
     this.prs.length = 0;
     this.branches.length = 0;
-    this.boards.length = 0;
+    this.discussions.length = 0;
+    this.labels.length = 0;
   }
 }
 

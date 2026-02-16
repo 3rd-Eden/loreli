@@ -57,7 +57,7 @@ Kill the test tmux session entirely.
 
 #### `Cleanup`
 
-Tracks GitHub resources (issues, PRs, branches, board items) created during tests and provides `flush()` for best-effort cleanup.
+Tracks GitHub resources (issues, PRs, branches, discussions) created during tests and provides `flush()` for best-effort cleanup.
 
 ```js
 const cleanup = new Cleanup(hub, TEST_REPO);

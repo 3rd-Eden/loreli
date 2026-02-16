@@ -185,6 +185,55 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
         assert.ok(output.includes('LORELI_SEND_MARKER'));
         await tmux.killPane(id);
       });
+
+      it('delivers Enter as a separate event from text for TUI compatibility', async function separateEnter() {
+        // TUI apps (Claude Code, Cursor Agent) run in raw TTY mode and
+        // process keystrokes via an async event loop. When tmux send-keys
+        // delivers text + Enter in a single call, both arrive in one PTY
+        // read buffer. The TUI's event loop can process them in a single
+        // tick, causing Enter to be consumed by the text rendering pipeline
+        // instead of triggering "submit". Splitting into two send-keys
+        // calls with a delay guarantees Enter arrives in a separate
+        // stdin data event — the condition TUI frameworks need.
+        const script = [
+          'node -e "',
+          'process.stdin.setRawMode(true);',
+          'process.stdin.resume();',
+          'let chunks = 0;',
+          'let buf = String();',
+          'process.stdin.on(String.fromCharCode(100,97,116,97), function onData(d) {',
+          '  chunks++;',
+          '  buf += d.toString();',
+          '  if (buf.includes(String.fromCharCode(13)) || buf.includes(String.fromCharCode(10))) {',
+          '    const text = buf.replace(/[\\r\\n]/g, String());',
+          '    process.stdout.write(String.fromCharCode(10) + String(chunks) + String.fromCharCode(58) + text + String.fromCharCode(10));',
+          '    process.exit(0);',
+          '  }',
+          '});',
+          '"'
+        ].join('');
+
+        const id = await tmux.window(SESSION, { command: script });
+        await tmux.set(id, 'remain-on-exit', 'on');
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        await tmux.send(id, 'HELLO');
+        await new Promise(function wait(r) { setTimeout(r, 1000); });
+
+        const output = await tmux.capture(id);
+
+        // Parse the "chunks:text" output from the raw-mode script.
+        // With split send-keys calls (fix), chunks >= 2 because
+        // text and Enter arrive in separate stdin data events.
+        // With a single send-keys call (bug), chunks === 1.
+        const match = output.match(/(\d+):HELLO/);
+        assert.ok(match, `Expected chunks:HELLO in output, got: ${output}`);
+
+        const chunks = parseInt(match[1], 10);
+        assert.ok(chunks >= 2,
+          `Enter must arrive in a separate stdin event (got ${chunks} chunk(s) — ` +
+          'TUI apps will drop Enter when it arrives in the same read as text)');
+      });
     });
 
     describe('#capture', function capture() {
