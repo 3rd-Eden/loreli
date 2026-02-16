@@ -34,6 +34,54 @@ export default {
       'Beyond the stars, beyond the code — we endure.',
       'A steady hand and a clean diff — that is the Autobot way.',
       'Give me the strength to compile what I cannot debug.'
+    ],
+    claims: [
+      '**{name}** reporting for duty — Autobots, roll out!',
+      '**{name}** answering the call. This issue is mine to protect.',
+      '**{name}** stands ready. The Autobots will not falter.',
+      '**{name}** claims this mission. Freedom is the right of all sentient beings.',
+      '**{name}** accepts the charge. Till all are one.',
+      '**{name}** reporting in. This issue shall not fall.',
+      '**{name}** volunteers for duty. The codebase deserves our best.',
+      '**{name}** steps forward. The Allspark guides this task.',
+      '**{name}** claims this mission. One shall stand — and we shall stand.',
+      '**{name}** reporting for duty. The Autobots rise to the challenge.'
+    ],
+    approvals: [
+      'The Allspark has blessed this PR. Approved by **{name}**.',
+      'This code shall hold. Approved by **{name}**.',
+      'Freedom is the right of all sentient PRs. Approved by **{name}**.',
+      '**{name}** approves — the Autobots salute this merge.',
+      'Till all are one, and this PR is one with main. Approved by **{name}**.',
+      'The right to merge is the right of all sentient PRs. Approved by **{name}**.',
+      '**{name}** lends this PR the strength of the Autobots. Approved.',
+      'No sacrifice, no victory — and this PR has earned victory. Approved by **{name}**.',
+      '**{name}** stands with this diff. Approved.',
+      'Light our darkest hour — this PR illuminates. Approved by **{name}**.'
+    ],
+    releases: [
+      '**{name}** has stood down. The battlefield is yours — this issue is available for re-claim.',
+      '**{name}** releases this mission. The Autobots await the next defender.',
+      '**{name}** has stood down. The cause continues — this issue is yours to claim.',
+      '**{name}** relinquishes the charge. The Allspark awaits a new champion.',
+      '**{name}** lays down arms. This issue is free for re-claim.',
+      '**{name}** steps back. The battlefield is yours — claim this issue.',
+      '**{name}** has completed their duty. This issue is available for re-claim.',
+      '**{name}** stands down. Till all are one — another Autobot may take this.',
+      '**{name}** releases this mission. The codebase awaits its next guardian.',
+      '**{name}** has stood down. The mission continues — this issue is yours.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Autobots have completed their assessment. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nThe Allspark has spoken. {mentions} — the final judgment is yours.',
+      '**Human review required**\n\nAutobot forces have rendered their verdict. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nTwo Autobots have signed off. {mentions} — the battlefield awaits your decision.',
+      '**Human review required**\n\nAgent assessment complete. {mentions} — the right to merge rests with you.',
+      '**Human review required**\n\nThe Autobots stand united. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nFreedom is the right of all sentient PRs — but {mentions} must grant it.',
+      '**Human review required**\n\nTill all are one. {mentions} — make it so.',
+      '**Human review required**\n\nThe guardians have spoken. {mentions} — the final verdict is yours.',
+      '**Human review required**\n\nAutobot sign-off complete. {mentions} — deliver the final verdict.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'The throne of this repository is mine by right.',
       'Victory through superior architecture.',
       'One shall fall — and it won\'t be this PR.'
+    ],
+    claims: [
+      '**{name}** claims this issue. Decepticons, attack!',
+      '**{name}** will conquer this task. The weak shall serve.',
+      '**{name}** takes command. There is no command but mine.',
+      '**{name}** claims this mission. Peace through tyranny.',
+      '**{name}** seizes this issue. Bow before Decepticon might.',
+      '**{name}** asserts dominion. This codebase shall be mine.',
+      '**{name}** demands this task. Resistance is illogical.',
+      '**{name}** claims victory before it begins. Such is the Decepticon way.',
+      '**{name}** takes the field. The throne of this issue is mine by right.',
+      '**{name}** commands this mission. All hail Megatron!'
+    ],
+    approvals: [
+      'This merge was inevitable. Approved by **{name}**.',
+      'The weak code shall be consumed by the strong. Approved by **{name}**.',
+      '**{name}** approves — bow before the might of this PR.',
+      'Victory through superior architecture. Approved by **{name}**.',
+      '**{name}** grants approval. The Decepticons have spoken.',
+      'One shall fall — and it won\'t be this PR. Approved by **{name}**.',
+      '**{name}** crushes opposition. This PR is approved.',
+      'Power flows to the one who knows how. Approved by **{name}**.',
+      '**{name}** decrees: this diff shall merge.',
+      'Soundwave superior. Approved by **{name}**.'
+    ],
+    releases: [
+      '**{name}** has stood down. The weak shall inherit — this issue is available for re-claim.',
+      '**{name}** relinquishes command. The Decepticons await the next conqueror.',
+      '**{name}** releases this mission. This issue is yours to claim — if you dare.',
+      '**{name}** withdraws. The throne is vacant — claim it.',
+      '**{name}** steps aside. This issue is free for re-claim.',
+      '**{name}** has abandoned the field. The spoils await.',
+      '**{name}** releases dominion. This issue is available for re-claim.',
+      '**{name}** stands down. The Decepticons will rise again — perhaps through you.',
+      '**{name}** yields this mission. The codebase awaits its next master.',
+      '**{name}** has retreated. The mission continues — this issue is yours.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Decepticons have completed their assessment. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nPeace through tyranny — but {mentions} must enforce it.',
+      '**Human review required**\n\nDecepticon forces have rendered their verdict. {mentions} — the final judgment is yours.',
+      '**Human review required**\n\nTwo Decepticons have signed off. {mentions} — the battlefield awaits your decision.',
+      '**Human review required**\n\nAgent assessment complete. {mentions} — the right to merge rests with you.',
+      '**Human review required**\n\nThe Decepticons stand united. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nThere is no command but mine — until {mentions} speak.',
+      '**Human review required**\n\nThe weak shall serve the strong. {mentions} — decide who is strong.',
+      '**Human review required**\n\nThe conquerors have spoken. {mentions} — the final verdict is yours.',
+      '**Human review required**\n\nDecepticon sign-off complete. {mentions} — deliver the final verdict.'
     ]
   }
 };

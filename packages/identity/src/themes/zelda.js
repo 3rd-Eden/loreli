@@ -34,6 +34,54 @@ export default {
       'Recalled to the Shrine of Resurrection — the build will live again.',
       'Wild — untamed — but the tests are green.',
       'The wind waker conducts this merge — in three-quarter time.'
+    ],
+    claims: [
+      '**{name}** draws the Master Sword — this issue is claimed!',
+      '**{name}** answers the call of Hyrule. Claim accepted.',
+      '**{name}** has proven their courage — this issue is theirs.',
+      '**{name}** has been chosen by the Goddess. Issue claimed.',
+      '**{name}** steps forth as the hero. This task is claimed.',
+      '**{name}** has awakened. The Champion claims this issue.',
+      '**{name}** has drawn the sacred blade. This issue is claimed.',
+      '**{name}** has answered destiny\'s call. Claim accepted.',
+      '**{name}** has proven worthy. The Master Sword is drawn — issue claimed.',
+      '**{name}** has entered the Temple of Time. This issue is claimed.'
+    ],
+    approvals: [
+      'The Triforce glows. Approved by **{name}**.',
+      '**{name}** has sealed the darkness. Approved.',
+      '**{name}** has proven their courage. This PR is approved.',
+      'The Goddess smiles upon **{name}**\'s judgment. Approved.',
+      '**{name}** has vanquished the bugs. Approved.',
+      '**{name}** has restored the light. The merge is approved.',
+      '**{name}** has earned the Triforce\'s blessing. Approved.',
+      '**{name}** has completed the quest. This code is approved.',
+      '**{name}** has saved Hyrule. Approved.',
+      '**{name}** has fulfilled the prophecy. Approved.'
+    ],
+    releases: [
+      '**{name}** has returned to the Sacred Realm. This issue is available for re-claim.',
+      '**{name}** has sheathed the Master Sword. Issue released.',
+      '**{name}** has completed their quest. Re-claim available.',
+      '**{name}** has returned to the Temple of Time. This issue is free.',
+      '**{name}** has answered another call. Issue released for re-claim.',
+      '**{name}** has left the field. The hero\'s task awaits a new champion.',
+      '**{name}** has returned to the Shrine of Resurrection. Issue released.',
+      '**{name}** has departed Hyrule. Re-claim open.',
+      '**{name}** has fulfilled their destiny elsewhere. This issue is available.',
+      '**{name}** has returned the sword to the stone. Issue released for re-claim.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Champions of Hyrule have completed their assessment. {mentions} — the Triforce now awaits your wisdom.',
+      '**Human review required**\n\n**{name}** has sealed the darkness. {mentions} — the Goddess awaits your judgment.',
+      '**Human review required**\n\n**{name}** has proven their courage. {mentions} — the Master Sword awaits your approval.',
+      '**Human review required**\n\nThe hero has completed their quest. {mentions} — Hyrule awaits your wisdom.',
+      '**Human review required**\n\n**{name}** has vanquished the bugs. {mentions} — the Sacred Realm seeks your guidance.',
+      '**Human review required**\n\n**{name}** has restored the light. {mentions} — the Triforce rests in your hands.',
+      '**Human review required**\n\nThe Champions have spoken. {mentions} — the final word is yours.',
+      '**Human review required**\n\n**{name}** has fulfilled the prophecy. {mentions} — the Goddess awaits your judgment.',
+      '**Human review required**\n\n**{name}** has saved Hyrule. {mentions} — your wisdom is needed.',
+      '**Human review required**\n\nThe hero of time has completed their assessment. {mentions} — destiny awaits your approval.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'The Phantom army marches on your tests.',
       'Skull Kid plays a sorrowful tune — for your failed build.',
       'The hero of time is too late — this deploy is mine.'
+    ],
+    claims: [
+      '**{name}** shall consume this issue. Claimed.',
+      '**{name}** has cast a shadow over this task. Claim accepted.',
+      '**{name}** will not be denied. This issue is claimed.',
+      '**{name}** has claimed this issue in darkness.',
+      '**{name}** spreads malice across this task. Claimed.',
+      '**{name}** has descended. The issue is theirs.',
+      '**{name}** has emerged from the Twilight Realm. Claim accepted.',
+      '**{name}** has seized this issue with power. Claimed.',
+      '**{name}** has cast the shadow. This issue is claimed.',
+      '**{name}** has risen. The darkness claims this task.'
+    ],
+    approvals: [
+      '**{name}**\'s darkness approves. The merge is sealed.',
+      '**{name}** has consumed this code. Approved.',
+      '**{name}** finds this worthy of the Triforce of Power. Approved.',
+      '**{name}** has cast judgment. Approved.',
+      '**{name}** has spread malice — and approval. Approved.',
+      '**{name}** has spoken from the shadows. Approved.',
+      '**{name}** has risen. This PR is approved.',
+      '**{name}** has claimed this merge. Approved.',
+      '**{name}** has descended upon this code. Approved.',
+      '**{name}** has asserted dominance. The merge is approved.'
+    ],
+    releases: [
+      '**{name}** has returned to the darkness. This issue is available for re-claim.',
+      '**{name}** has retreated to the Twilight Realm. Issue released.',
+      '**{name}** has released this conquest. Re-claim available.',
+      '**{name}** has withdrawn to the shadows. This issue is free.',
+      '**{name}** has moved to darker prey. Issue released for re-claim.',
+      '**{name}** has left the field. The darkness yields this issue.',
+      '**{name}** has returned to the source of malice. Issue released.',
+      '**{name}** has abandoned this task. Re-claim open.',
+      '**{name}** has descended elsewhere. This issue is available.',
+      '**{name}** has released the grip. Issue released for re-claim.'
+    ],
+    gates: [
+      '**Human review required**\n\n**{name}** has cast judgment from the shadows. {mentions} — the darkness awaits your wisdom.',
+      '**Human review required**\n\n**{name}** has consumed this code. {mentions} — the Triforce of Power seeks your judgment.',
+      '**Human review required**\n\n**{name}** has descended. {mentions} — the Twilight Realm awaits your approval.',
+      '**Human review required**\n\n**{name}** has spread malice. {mentions} — the final verdict is yours.',
+      '**Human review required**\n\n**{name}** has risen. {mentions} — the darkness awaits your wisdom.',
+      '**Human review required**\n\n**{name}** has asserted dominance. {mentions} — your authority is required.',
+      '**Human review required**\n\n**{name}** has completed the conquest. {mentions} — the shadows await your decision.',
+      '**Human review required**\n\n**{name}** has spoken. {mentions} — the Triforce of Power rests in your hands.',
+      '**Human review required**\n\n**{name}** has delivered judgment. {mentions} — the darkness seeks your guidance.',
+      '**Human review required**\n\n**{name}** has claimed this code. {mentions} — the final word is yours.'
     ]
   }
 };

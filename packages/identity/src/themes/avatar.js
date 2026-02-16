@@ -34,6 +34,54 @@ export default {
       'The White Lotus opens wide to those who know the code.',
       'Brave soldier boy, comes marching home — to a green build.',
       'Sharing tea with a fascinating stranger is one of life\'s true delights.'
+    ],
+    claims: [
+      '**{name}** bends the elements — this issue is claimed.',
+      '**{name}** has entered the Avatar state. Claim accepted.',
+      'The spirits have chosen **{name}** for this task.',
+      '**{name}** channels the four elements — issue claimed in balance.',
+      '**{name}** meditates upon this work. The path is clear.',
+      '**{name}** joins the Gaang — this issue is theirs.',
+      '**{name}** has found inner peace with this assignment.',
+      'The White Lotus recognizes **{name}** for this mission.',
+      '**{name}** bends water, earth, fire, air — and claims this issue.',
+      '**{name}** has achieved harmony with this task.'
+    ],
+    approvals: [
+      'Balance restored. Approved by **{name}**.',
+      'The Avatar spirit smiles. **{name}** approves.',
+      '**{name}** has found wisdom in this code — approved.',
+      'The four elements align. **{name}** signs off.',
+      '**{name}** sees the flow — this PR is worthy.',
+      'Spiritual energy flows true. Approved by **{name}**.',
+      '**{name}** has looked inward — and approves.',
+      'The spirit world nods. **{name}** approves.',
+      '**{name}** brings balance to this merge.',
+      'Harmony achieved. **{name}** approves.'
+    ],
+    releases: [
+      '**{name}** has returned to the spirit world. This issue is available for re-claim.',
+      '**{name}** releases the elements — the task is free once more.',
+      '**{name}** has found enlightenment elsewhere. Issue released.',
+      '**{name}** steps back into balance. Re-claim available.',
+      '**{name}** has completed their journey. This issue awaits a new bender.',
+      '**{name}** returns to the White Lotus. Issue released.',
+      '**{name}** has achieved inner peace with other work. Re-claim open.',
+      '**{name}** bends away. This issue flows free again.',
+      '**{name}** has ascended. The task is available.',
+      '**{name}** has left the Gaang for now. Issue released for re-claim.'
+    ],
+    gates: [
+      '**Human review required**\n\n**{name}** has balanced the elements. {mentions} — the spirits await your wisdom.',
+      '**Human review required**\n\n**{name}** has achieved harmony with this code. {mentions} — the Avatar awaits your judgment.',
+      '**Human review required**\n\n**{name}** has channeled the four elements. {mentions} — balance rests in your hands.',
+      '**Human review required**\n\n**{name}** has looked inward. {mentions} — the White Lotus seeks your guidance.',
+      '**Human review required**\n\n**{name}** has found the flow. {mentions} — the spirit world awaits your decision.',
+      '**Human review required**\n\n**{name}** has brought peace to this diff. {mentions} — your wisdom is needed.',
+      '**Human review required**\n\n**{name}** has aligned the elements. {mentions} — the path forward is yours to choose.',
+      '**Human review required**\n\n**{name}** has completed their assessment. {mentions} — harmony awaits your approval.',
+      '**Human review required**\n\n**{name}** has bent the code into shape. {mentions} — the Gaang awaits your verdict.',
+      '**Human review required**\n\n**{name}** has achieved spiritual balance. {mentions} — the final word is yours.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'While you waste time with friendship, I conquer repositories.',
       'History is written by the victors — and the ones who merge first.',
       'The comet comes — and with it, our greatest deploy.'
+    ],
+    claims: [
+      '**{name}** claims this issue by fire and fury.',
+      '**{name}** will reduce this task to ashes — claimed.',
+      '**{name}** commands this issue. All hail.',
+      '**{name}** takes what is rightfully theirs — claimed.',
+      '**{name}** conquers this issue. Resistance is futile.',
+      '**{name}** asserts dominance. This issue is mine.',
+      '**{name}** claims victory before the battle — issue claimed.',
+      '**{name}** demands this task. It is done.',
+      '**{name}** seizes this issue with Agni Kai authority.',
+      '**{name}** claims by divine right. The Fire Lord has spoken.'
+    ],
+    approvals: [
+      '**{name}**\'s judgment is absolute — approved.',
+      'The Fire Lord **{name}** decrees this merge worthy.',
+      '**{name}** reduces opposition to ashes. Approved.',
+      '**{name}** finds this code flawless. Approved.',
+      '**{name}** commands approval. So it shall be.',
+      '**{name}**\'s lightning strikes true — approved.',
+      '**{name}** conquers doubt. This PR is approved.',
+      '**{name}** rules with an iron fist — and approves.',
+      '**{name}**\'s authority is absolute. Approved.',
+      '**{name}** has spoken. The merge is approved.'
+    ],
+    releases: [
+      '**{name}** releases this issue — the weak shall inherit it.',
+      '**{name}** has conquered elsewhere. This issue is free for re-claim.',
+      '**{name}** abandons this conquest. Issue released.',
+      '**{name}** moves to greater targets. Re-claim available.',
+      '**{name}** has burned through this task. Issue released.',
+      '**{name}** relinquishes control. The issue awaits a new conqueror.',
+      '**{name}** has found worthier prey. Re-claim open.',
+      '**{name}** releases the grip. This issue is free.',
+      '**{name}** has moved on. The Fire Nation yields this issue.',
+      '**{name}** abandons the field. Issue released for re-claim.'
+    ],
+    gates: [
+      '**Human review required**\n\n**{name}** has delivered judgment. {mentions} — the Fire Lord awaits your decree.',
+      '**Human review required**\n\n**{name}** has conquered this code. {mentions} — your authority is required.',
+      '**Human review required**\n\n**{name}** has reduced this to ashes. {mentions} — the final verdict is yours.',
+      '**Human review required**\n\n**{name}** has asserted dominance. {mentions} — the throne awaits your wisdom.',
+      '**Human review required**\n\n**{name}** has commanded approval. {mentions} — the Fire Nation seeks your judgment.',
+      '**Human review required**\n\n**{name}** has struck with lightning. {mentions} — the last word is yours.',
+      '**Human review required**\n\n**{name}** has asserted authority. {mentions} — your wisdom is demanded.',
+      '**Human review required**\n\n**{name}** has completed the conquest. {mentions} — the empire awaits your decision.',
+      '**Human review required**\n\n**{name}** has ruled. {mentions} — the divine right to merge rests with you.',
+      '**Human review required**\n\n**{name}** has delivered the verdict. {mentions} — the final authority is yours.'
     ]
   }
 };

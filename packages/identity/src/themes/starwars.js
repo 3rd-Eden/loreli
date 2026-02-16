@@ -34,6 +34,54 @@ export default {
       'The Force surrounds us and binds the codebase together.',
       'Stay on target... stay on target...',
       'I have a good feeling about this merge.'
+    ],
+    claims: [
+      '**{name}** accepts this mission. May the Force be with us.',
+      '**{name}** shall take up this task. The light guides us.',
+      '**{name}** accepts the call. The Force wills it.',
+      '**{name}** pledges to serve. This path is chosen.',
+      '**{name}** claims this mission. May balance be restored.',
+      'I, **{name}**, accept this task. For the Jedi Order.',
+      '**{name}** accepts. The Force will guide my hand.',
+      '**{name}** volunteers. The light side prevails.',
+      '**{name}** accepts this burden. May wisdom guide us.',
+      '**{name}** takes this mission. The Force is with us.'
+    ],
+    approvals: [
+      'The Force is strong with this PR. Approved by **{name}**.',
+      '**{name}** approves. The light side prevails.',
+      '**{name}** finds this worthy. May the Force be with us.',
+      'This code passes the trials. Approved by **{name}**.',
+      '**{name}** gives approval. The Jedi wisdom is satisfied.',
+      '**{name}** approves. Balance has been achieved.',
+      'The Force approves this PR. **{name}** signs off.',
+      '**{name}** concurs. The path is clear.',
+      '**{name}** approves. May the merge be smooth.',
+      '**{name}** finds this worthy of approval. The light prevails.'
+    ],
+    releases: [
+      '**{name}** has returned to the Force. This issue is available for re-claim.',
+      '**{name}** has completed their journey. The task awaits a new champion.',
+      '**{name}** releases this mission. May another find the light.',
+      '**{name}** steps aside. The Force calls others to serve.',
+      '**{name}** has fulfilled their duty. This issue is free once more.',
+      '**{name}** returns to the Council. The mission is unclaimed.',
+      '**{name}** has passed into the Force. This issue awaits a new Jedi.',
+      '**{name}** releases their claim. Balance seeks a new guardian.',
+      '**{name}** has finished. The path is open for another.',
+      '**{name}** relinquishes this task. May the Force guide the next.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Jedi Council has completed their assessment. {mentions} — the Force now guides your decision.',
+      '**Human review required**\n\nThe light side has spoken. {mentions}, your wisdom is needed.',
+      '**Human review required**\n\nOur review is complete. {mentions} — the final judgment is yours.',
+      '**Human review required**\n\nThe trials are done. {mentions}, the Council awaits your verdict.',
+      '**Human review required**\n\nBalance has been sought. {mentions} — your approval completes the circle.',
+      '**Human review required**\n\nThe Force has been consulted. {mentions}, your decision is required.',
+      '**Human review required**\n\nJedi review is complete. {mentions} — the merge awaits your blessing.',
+      '**Human review required**\n\nWe have passed our judgment. {mentions}, the final word is yours.',
+      '**Human review required**\n\nThe Order has spoken. {mentions} — human wisdom must prevail.',
+      '**Human review required**\n\nOur assessment is done. {mentions}, the Force guides you to decide.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'The dark side clouds everything.',
       'Only through me can you achieve a deployment greater than any Jedi.',
       'It\'s treason, then — merging without approval.'
+    ],
+    claims: [
+      '**{name}** claims this mission. The dark side demands it.',
+      '**{name}** shall dominate this task. Unlimited power awaits.',
+      '**{name}** accepts. Everything proceeds as I have foreseen.',
+      '**{name}** takes this mission. The Sith will rule.',
+      '**{name}** claims this burden. Your feeble skills will not stop me.',
+      '**{name}** accepts. The dark side is a pathway to victory.',
+      '**{name}** shall execute this task. The circle is now complete.',
+      '**{name}** claims this mission. At last we will reveal ourselves.',
+      '**{name}** accepts. I am the Senate — and this task is mine.',
+      '**{name}** takes what is rightfully ours. Good... good.'
+    ],
+    approvals: [
+      'The dark side approves. **{name}** signs off.',
+      '**{name}** approves. Everything proceeds as I have foreseen.',
+      '**{name}** finds this worthy. Unlimited power to this PR.',
+      '**{name}** approves. The Sith have spoken.',
+      'This PR has pleased the dark side. Approved by **{name}**.',
+      '**{name}** concurs. The circle is now complete.',
+      '**{name}** approves. Strike down the merge button.',
+      '**{name}** gives approval. The dark side prevails.',
+      '**{name}** approves. I have altered the code — and it is good.',
+      '**{name}** signs off. Once more the Sith will rule.'
+    ],
+    releases: [
+      '**{name}** has released this mission. The dark side seeks another.',
+      '**{name}** relinquishes this task. The Sith will find a new servant.',
+      '**{name}** has finished. This issue is free for the taking.',
+      '**{name}** releases their claim. Unlimited power awaits the next.',
+      '**{name}** steps aside. The dark side clouds this no longer.',
+      '**{name}** has completed their conquest. The mission is unclaimed.',
+      '**{name}** releases this burden. Another shall rise.',
+      '**{name}** has departed. The circle awaits completion.',
+      '**{name}** abandons this task. The Sith will endure.',
+      '**{name}** has returned to the shadows. This issue is available.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Sith have completed their assessment. {mentions} — your judgment is required.',
+      '**Human review required**\n\nThe dark side has spoken. {mentions}, unlimited power awaits your decision.',
+      '**Human review required**\n\nOur review is complete. {mentions} — everything proceeds as you decide.',
+      '**Human review required**\n\nThe Council has deliberated. {mentions}, the final verdict is yours.',
+      '**Human review required**\n\nThe Sith have judged. {mentions} — the merge awaits your blessing.',
+      '**Human review required**\n\nWe have foreseen the outcome. {mentions}, your approval completes the circle.',
+      '**Human review required**\n\nThe dark side has been consulted. {mentions}, your decision is required.',
+      '**Human review required**\n\nSith review is complete. {mentions} — the Force now guides your hand.',
+      '**Human review required**\n\nThe Order has spoken. {mentions}, human judgment must prevail.',
+      '**Human review required**\n\nOur assessment is done. {mentions}, the dark side awaits your verdict.'
     ]
   }
 };

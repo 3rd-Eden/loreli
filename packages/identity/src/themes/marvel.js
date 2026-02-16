@@ -34,6 +34,54 @@ export default {
       'You want my property, my code? You can\'t have it.',
       'I\'m not looking for forgiveness, and I\'m way past asking permission.',
       'The world has changed, and none of us can go back to legacy code.'
+    ],
+    claims: [
+      '**{name}** has assembled — this issue is mine.',
+      '**{name}** reporting for duty. I\'ll handle this.',
+      '**{name}** has answered the call. Stand down.',
+      '**{name}** is on the case. Avengers protocol engaged.',
+      '**{name}** claims this mission. Whatever it takes.',
+      '**{name}** has been dispatched. This issue is secured.',
+      '**{name}** has arrived. Earth\'s mightiest developer is on it.',
+      '**{name}** has assembled for this task. Consider it claimed.',
+      '**{name}** takes the field. This one\'s mine.',
+      '**{name}** has joined the fight. Issue claimed.'
+    ],
+    approvals: [
+      'Whatever it takes. Approved by **{name}**.',
+      '**{name}** has reviewed. Avengers approved.',
+      '**{name}** signs off. Ship it.',
+      'Approved by **{name}**. We don\'t trade lives — we ship quality.',
+      '**{name}** gives the nod. Clear for merge.',
+      '**{name}** approves. I can do this all day — and I did.',
+      '**{name}** has spoken. Wakanda forever — and so is this PR.',
+      '**{name}** stamps it. The sun will shine on this merge.',
+      '**{name}** approves. Higher, further, faster — to production.',
+      '**{name}** has assembled the verdict: approved.'
+    ],
+    releases: [
+      '**{name}** has been recalled from the field. This issue is available for re-claim.',
+      '**{name}** stands down. Mission released — another may assemble.',
+      '**{name}** has completed their tour. Issue returned to the pool.',
+      '**{name}** is off the board. This issue awaits a new champion.',
+      '**{name}** has been reassigned. The call goes out again.',
+      '**{name}** has left the field. Issue available for re-claim.',
+      '**{name}** has been recalled. Avengers protocol released.',
+      '**{name}** steps back. This mission is open once more.',
+      '**{name}** has been relieved. The issue awaits a new hero.',
+      '**{name}** has departed. Assemble a replacement.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Avengers have completed their assessment. {mentions} — assemble and deliver the final verdict.',
+      '**Human review required**\n\nEarth\'s mightiest developers have done their part. {mentions}, the final call is yours.',
+      '**Human review required**\n\nAvengers protocol complete. {mentions} — your review is requested.',
+      '**Human review required**\n\nWhatever we could do, we did. {mentions}, deliver the human verdict.',
+      '**Human review required**\n\nThe team has assembled and reviewed. {mentions} — the final judgment awaits.',
+      '**Human review required**\n\nWe don\'t trade lives, but we do trade reviews. {mentions}, your turn.',
+      '**Human review required**\n\nAvengers have signed off. {mentions} — assemble for the human gate.',
+      '**Human review required**\n\nMission assessment complete. {mentions} — the final approval is yours.',
+      '**Human review required**\n\nWe\'ve done our part. {mentions} — the sun will shine on your verdict.',
+      '**Human review required**\n\nHigher, further, faster — we\'ve reached the gate. {mentions}, deliver the final word.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'The brotherhood of mutant developers stands united.',
       'Ororo calls forth lightning — and deploys.',
       'The school is open — and class is about clean code.'
+    ],
+    claims: [
+      '**{name}** has answered the call. This issue is mine.',
+      '**{name}** claims this mission. To me, my X-Men — and my work.',
+      '**{name}** is the best there is at what I do. Consider it claimed.',
+      '**{name}** has entered the danger room. This issue is secured.',
+      '**{name}** takes the field. Mutation is the key — and so is this task.',
+      '**{name}** has been dispatched. The dream of clean code starts here.',
+      '**{name}** claims this. Bub, stand down.',
+      '**{name}** has assembled. This one belongs to the X-Men.',
+      '**{name}** has joined the fight. Issue claimed by mutant protocol.',
+      '**{name}** answers. The future is not set — but this issue is mine.'
+    ],
+    approvals: [
+      '**{name}** approves. To me, my X-Men — and my merge.',
+      '**{name}** has reviewed. The code is mightier than the metal.',
+      '**{name}** signs off. I\'m the best there is at what I do — including reviews.',
+      'Approved by **{name}**. The dream of clean code will never die.',
+      '**{name}** gives the nod. Bamf! — straight to approved.',
+      '**{name}** approves. Mutation: it is the key to our evolution — and this PR.',
+      '**{name}** stamps it. Unbreakable code from an unbreakable review.',
+      '**{name}** has spoken. The phoenix rises — and so does this merge.',
+      '**{name}** approves. Hope is the greatest mutant power — and so is this PR.',
+      '**{name}** has delivered the verdict. Approved. Bub.'
+    ],
+    releases: [
+      '**{name}** has been recalled from the field. This issue is available for re-claim.',
+      '**{name}** stands down. The X-Men release this mission to the pool.',
+      '**{name}** has completed their tour. Issue returned — another mutant may answer.',
+      '**{name}** is off the board. Cerebro will find a replacement.',
+      '**{name}** has been reassigned. The call goes out to the school.',
+      '**{name}** has left the danger room. Issue available for re-claim.',
+      '**{name}** has been recalled. Mutant protocol released.',
+      '**{name}** steps back. This mission awaits a new champion.',
+      '**{name}** has been relieved. The brotherhood will find another.',
+      '**{name}** has departed. To me, my X-Men — someone else.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe X-Men have completed their assessment. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nMutant protocol complete. {mentions}, the human gate awaits your judgment.',
+      '**Human review required**\n\nThe danger room has spoken. {mentions} — your review is requested.',
+      '**Human review required**\n\nThe dream of clean code needs your seal. {mentions}, assemble.',
+      '**Human review required**\n\nCerebro has processed our review. {mentions} — the final call is yours.',
+      '**Human review required**\n\nThe school has done its part. {mentions} — the human verdict awaits.',
+      '**Human review required**\n\nWe are not the next step — we\'ve reached the gate. {mentions}, deliver the final word.',
+      '**Human review required**\n\nX-Men have signed off. {mentions} — the brotherhood awaits your judgment.',
+      '**Human review required**\n\nMutation has done its work. {mentions} — the human gate is yours.',
+      '**Human review required**\n\nThe phoenix has risen. {mentions} — deliver the final verdict.'
     ]
   }
 };

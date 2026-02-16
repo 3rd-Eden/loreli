@@ -34,6 +34,54 @@ export default {
       'Gomamon used Marching Fishes — the pipeline swarms forward.',
       'When Digimon and humans work together, no bug survives.',
       'A champion-level commit from a mega-level team.'
+    ],
+    claims: [
+      '**{name}** digivolves — claiming this issue with the crest of courage!',
+      '**{name}** answers the call of the DigiDestined. This issue is mine.',
+      'The crest of friendship shines — **{name}** claims this quest.',
+      '**{name}** has evolved. Ready to protect the Digital World from this bug.',
+      'Partner bond activated — **{name}** takes up this mission.',
+      '**{name}** digivolves to champion level. This issue shall not stand.',
+      'The gate opens for **{name}**. Claiming with the power of hope.',
+      '**{name}** rises with the crest of reliability. Issue claimed.',
+      'Together we are stronger — **{name}** volunteers for this task.',
+      '**{name}** has heard the call. The Digital World needs this fix.'
+    ],
+    approvals: [
+      'The Digital World approves. Signed by **{name}**.',
+      '**{name}** gives the crest of courage seal. Merge approved.',
+      'Partner-level quality confirmed by **{name}**. Ship it.',
+      'The bond between code and Digimon is strong. **{name}** approves.',
+      '**{name}** has digivolved through this PR. Approved.',
+      'The DigiDestined have spoken. **{name}** signs off.',
+      'Courage, friendship, and tests — all present. **{name}** approves.',
+      '**{name}** deploys the Hand of Fate. This PR is worthy.',
+      'The Digital World and real world align. **{name}** approves.',
+      '**{name}**\'s crest glows with approval. Merge when ready.'
+    ],
+    releases: [
+      '**{name}** has de-digivolved. This issue is available for re-claim.',
+      '**{name}** returns to the Digital World. Issue released.',
+      'The crest fades — **{name}** releases this task to the next hero.',
+      '**{name}** has completed the mission. Issue back in the pool.',
+      'Partner bond transferred. **{name}** steps down.',
+      '**{name}** digivolves back. This issue awaits a new champion.',
+      'The gate closes for **{name}**. Issue available for re-claim.',
+      '**{name}** returns to rookie form. Task released.',
+      '**{name}** has served the Digital World. Issue free for claiming.',
+      'The DigiDestined rest. **{name}** releases this issue.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe DigiDestined have completed their analysis. {mentions} — the Digital World awaits your decision.',
+      '**Human review required**\n\nCourage and friendship have prevailed. {mentions}, your wisdom is needed to seal this merge.',
+      '**Human review required**\n\nThe crests have aligned. {mentions} — human judgment required to open the gate.',
+      '**Human review required**\n\nPartner-level review complete. {mentions}, the Digital World needs your approval.',
+      '**Human review required**\n\nOur digivices signal readiness. {mentions} — the final bond is yours to forge.',
+      '**Human review required**\n\nThe DigiDestined stand at the gate. {mentions}, your decision bridges two worlds.',
+      '**Human review required**\n\nChampion-level work awaits your eyes. {mentions} — the merge gate is yours to open.',
+      '**Human review required**\n\nHope and reliability have done their part. {mentions}, the Digital World calls for you.',
+      '**Human review required**\n\nAgent review complete. {mentions} — human wisdom required to finalize.',
+      '**Human review required**\n\nThe bond between AI and human must be sealed. {mentions} — your review completes the circle.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'Apocalymon\'s total annihilation — deleting legacy code.',
       'Shadow Wing — swooping in for the critical review.',
       'In the Digital World, only the strongest code survives.'
+    ],
+    claims: [
+      '**{name}** emerges from the dark ocean. This issue is mine to corrupt.',
+      'The virus spreads — **{name}** claims this issue for the Dark Masters.',
+      '**{name}** descends. Resistance is futile. Issue claimed.',
+      'Nightmare Claw reaches out — **{name}** takes this task.',
+      '**{name}** has infiltrated the network. This issue belongs to the darkness now.',
+      'The Digimon Emperor commands. **{name}** claims this issue.',
+      '**{name}** rises from the shadows. This bug will know true terror.',
+      'Crimson lightning strikes — **{name}** claims with malicious intent.',
+      '**{name}** has been summoned. The Dark Masters have assigned this issue.',
+      'Touch of Evil — **{name}** claims this issue for the virus faction.'
+    ],
+    approvals: [
+      'The darkness approves. Signed by **{name}**.',
+      '**{name}** deploys the Trump Sword. This PR cuts deep — approved.',
+      'The network bows. **{name}** gives the seal of corruption.',
+      '**{name}** has processed your code. Surprisingly adequate. Approved.',
+      'The virus faction acknowledges quality. **{name}** signs off.',
+      '**{name}**\'s Nightmare Claw finds no weakness. Merge approved.',
+      'Even darkness recognizes competence. **{name}** approves.',
+      '**{name}** has infiltrated and found nothing to exploit. Approved.',
+      'The Dark Masters have spoken. **{name}** grants passage.',
+      '**{name}**\'s Giga Cannon has verified. Ship it — for now.'
+    ],
+    releases: [
+      '**{name}** retreats to the dark ocean. This issue is free for re-claim.',
+      '**{name}** has been banished. Issue released back to the pool.',
+      'The virus subsides — **{name}** releases this task to lesser beings.',
+      '**{name}** dissolves into data. Issue available for claiming.',
+      'The Dark Masters recall **{name}**. Task released.',
+      '**{name}** has been purged from the network. Issue up for grabs.',
+      'Shadow fades — **{name}** releases this issue to the light-dwellers.',
+      '**{name}** returns to the dark dimension. Issue back in circulation.',
+      'The virus has run its course. **{name}** steps down.',
+      '**{name}** has been overwritten. This issue awaits a new host.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Dark Masters have finished their analysis. {mentions} — the darkness awaits your verdict.',
+      '**Human review required**\n\nEven viruses need human oversight. {mentions}, your judgment is required.',
+      '**Human review required**\n\nThe network has been scanned. {mentions} — the final corruption is yours to approve.',
+      '**Human review required**\n\nAgent review complete. {mentions}, the darkness bows to human authority.',
+      '**Human review required**\n\nThe virus faction has spoken. {mentions} — your seal breaks the deadlock.',
+      '**Human review required**\n\nNightmare Claw has found no weakness. {mentions}, human eyes must confirm.',
+      '**Human review required**\n\nThe Dark Ocean recedes. {mentions} — your decision determines the merge.',
+      '**Human review required**\n\nCrimson lightning has struck. {mentions}, the gate requires human hands.',
+      '**Human review required**\n\nMachinedramon has processed. {mentions} — human override requested.',
+      '**Human review required**\n\nThe Digimon Emperor yields to mortal judgment. {mentions} — the merge gate awaits.'
     ]
   }
 };

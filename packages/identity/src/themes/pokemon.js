@@ -34,6 +34,54 @@ export default {
       'No ice-type can freeze this deploy.',
       'Charcoal boost applied — commits hit harder.',
       'The flame that burns twice as bright ships twice as fast.'
+    ],
+    claims: [
+      '**{name}** uses Flame Charge — claiming this issue at full speed!',
+      '**{name}** ignites the claim — this issue is on fire!',
+      '**{name}** launches Fire Spin — trapping this issue for a burning deep dive!',
+      '**{name}** blazes through — claiming this issue!',
+      '**{name}** uses Blaze Kick — this issue is mine!',
+      '**{name}** erupts with determination — claiming this task!',
+      '**{name}** burns with intent — taking on this issue!',
+      '**{name}** uses Flame Wheel — rolling into this issue!',
+      '**{name}** strikes with Incinerate — claiming this work!',
+      '**{name}** unleashes Sacred Fire — this issue is claimed!'
+    ],
+    approvals: [
+      'This PR is super effective! Approved by **{name}**.',
+      '**{name}** burns with approval — merge it!',
+      'Inferno-level quality. Approved by **{name}**.',
+      '**{name}** used Heat Wave — this PR clears the bar!',
+      '**{name}** ignites the approval — ship it!',
+      'Critical hit on quality! Approved by **{name}**.',
+      '**{name}** fans the flames of approval — ready to merge!',
+      'Fire-type seal of approval from **{name}**.',
+      '**{name}** burns the bugs away — approved!',
+      '**{name}** brings the heat — this PR is approved!'
+    ],
+    releases: [
+      '**{name}** has fainted. This issue is available for re-claim.',
+      "**{name}**'s flame has dimmed. Issue released.",
+      "**{name}** burns out — this issue is back on the market!",
+      "**{name}** used Explosion — releasing all assigned issues.",
+      "**{name}**'s Blaze has ended. This issue is free.",
+      "**{name}** fades into embers — issue released.",
+      "**{name}** has retreated. This issue awaits the next trainer.",
+      "**{name}**'s fire has gone out. Issue available.",
+      "**{name}** used Memento — releasing this issue with fond memories.",
+      "**{name}** leaves the battlefield. This issue is yours to claim."
+    ],
+    gates: [
+      '**Human review required**\n\nThe fire-type assessment is complete. {mentions} — it\'s your move, trainer.',
+      '**Human review required**\n\nInferno review finished. {mentions}, the final call is yours.',
+      '**Human review required**\n\nFlame seal applied. {mentions} — human eyes needed.',
+      '**Human review required**\n\nBlaze assessment done. {mentions} — over to you.',
+      '**Human review required**\n\nFire-type verdict rendered. {mentions} — your review requested.',
+      '**Human review required**\n\nHeat Wave review complete. {mentions} — it\'s your turn.',
+      '**Human review required**\n\nInferno cleared. {mentions} — human gate awaits.',
+      '**Human review required**\n\nFire-type stamp applied. {mentions} — final approval needed.',
+      '**Human review required**\n\nBlaze sealed. {mentions} — your review, please.',
+      '**Human review required**\n\nInferno verdict in. {mentions} — human eyes required.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'Swift Swim — double speed in the rain of reviews.',
       'Water Absorb — every critique only makes us stronger.',
       'Still waters run deep — and so does this diff.'
+    ],
+    claims: [
+      '**{name}** uses Surf — riding this issue to completion!',
+      '**{name}** flows in — claiming this issue with calm waters.',
+      '**{name}** dives deep — taking on this issue.',
+      '**{name}** uses Aqua Jet — swift claim on this issue!',
+      '**{name}** rises with the tide — claiming this task.',
+      '**{name}** rides the current — this issue is mine!',
+      '**{name}** uses Waterfall — climbing into this issue!',
+      '**{name}** glides in smoothly — claiming this work.',
+      '**{name}** uses Liquidation — cutting through to claim this issue!',
+      '**{name}** surfaces with purpose — this issue is claimed.'
+    ],
+    approvals: [
+      'Smooth sailing. Approved by **{name}**.',
+      '**{name}** flows with approval — merge it!',
+      'Hydro pump-level quality. Approved by **{name}**.',
+      '**{name}** used Surf — this PR clears the bar!',
+      '**{name}** rides the wave of approval — ship it!',
+      'Still waters run deep. Approved by **{name}**.',
+      '**{name}** brings calm approval — ready to merge!',
+      'Water-type seal of approval from **{name}**.',
+      '**{name}** washes the bugs away — approved!',
+      '**{name}** brings the flow — this PR is approved!'
+    ],
+    releases: [
+      '**{name}** has retreated to the depths. This issue is available for re-claim.',
+      "**{name}**'s current has stilled. Issue released.",
+      "**{name}** flows onward — this issue is back on the market!",
+      "**{name}** used Whirlpool — releasing all assigned issues.",
+      "**{name}**'s tide has ebbed. This issue is free.",
+      "**{name}** recedes into the flow — issue released.",
+      "**{name}** has drifted away. This issue awaits the next trainer.",
+      "**{name}**'s waters have calmed. Issue available.",
+      "**{name}** used Memento — releasing this issue with fond memories.",
+      "**{name}** leaves the current. This issue is yours to claim."
+    ],
+    gates: [
+      '**Human review required**\n\nThe water-type assessment is complete. {mentions} — it\'s your move, trainer.',
+      '**Human review required**\n\nHydro review finished. {mentions}, the final call is yours.',
+      '**Human review required**\n\nFlow seal applied. {mentions} — human eyes needed.',
+      '**Human review required**\n\nSurf assessment done. {mentions} — over to you.',
+      '**Human review required**\n\nWater-type verdict rendered. {mentions} — your review requested.',
+      '**Human review required**\n\nTide review complete. {mentions} — it\'s your turn.',
+      '**Human review required**\n\nCurrent cleared. {mentions} — human gate awaits.',
+      '**Human review required**\n\nWater-type stamp applied. {mentions} — final approval needed.',
+      '**Human review required**\n\nFlow sealed. {mentions} — your review, please.',
+      '**Human review required**\n\nHydro verdict in. {mentions} — human eyes required.'
     ]
   }
 };

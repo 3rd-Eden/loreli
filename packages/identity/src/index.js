@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mark, has, strip as stripMarker } from 'loreli/marker';
 import transformers from './themes/transformers.js';
 import pokemon from './themes/pokemon.js';
 import marvel from './themes/marvel.js';
@@ -45,6 +46,10 @@ export function display(model) {
  * @property {string} faction - Faction name.
  * @property {string[]} names - Character names.
  * @property {string[]} signoffs - Themed sign-off messages.
+ * @property {string[]} claims - Themed claim messages (use `{name}` placeholder).
+ * @property {string[]} approvals - Themed approval messages (use `{name}` placeholder).
+ * @property {string[]} releases - Themed release messages (use `{name}` placeholder).
+ * @property {string[]} gates - Themed human gate messages (use `{mentions}` placeholder).
  */
 
 /**
@@ -201,16 +206,90 @@ export class Identity {
   }
 
   /**
+   * Pick a random themed claim message for this identity's faction.
+   * The `{name}` placeholder in the theme data is replaced with the
+   * agent's full name.
+   *
+   * @returns {string} A themed claim message.
+   */
+  claim() {
+    return this._themed('claims', `Claimed by **${this.name}**`);
+  }
+
+  /**
+   * Pick a random themed approval message for this identity's faction.
+   *
+   * @returns {string} A themed approval message.
+   */
+  approval() {
+    return this._themed('approvals', `Approved by **${this.name}**`);
+  }
+
+  /**
+   * Pick a random themed release message for this identity's faction.
+   *
+   * @returns {string} A themed release message.
+   */
+  release() {
+    return this._themed('releases', `**Released** — agent \`${this.name}\` was terminated. This issue is available for re-claim.`);
+  }
+
+  /**
+   * Pick a random themed human gate message for this identity's faction.
+   * The `{mentions}` placeholder is replaced with the provided reviewer
+   * mentions string. The `**Human review required**` header is always
+   * preserved for human readability.
+   *
+   * @param {string} mentions - Reviewer mentions (e.g. '@alice, @bob').
+   * @returns {string} A themed gate message with header and mentions.
+   */
+  gate(mentions) {
+    const data = themes[this.theme];
+    const faction = data?.[side(this.provider)];
+    const arr = faction?.gates;
+
+    if (!arr?.length) {
+      return `**Human review required**\n\nAgent review is complete. ${mentions} — please review and merge when satisfied.`;
+    }
+
+    const index = Math.floor(Math.random() * arr.length);
+    return arr[index].replace('{mentions}', mentions).replace('{name}', this.name);
+  }
+
+  /**
+   * Internal helper that picks a random message from a themed array,
+   * replacing the `{name}` placeholder with the agent's full name.
+   *
+   * @param {string} key - Theme data array key ('claims', 'approvals', 'releases').
+   * @param {string} fallback - Fallback message when theme data is missing.
+   * @returns {string} The resolved themed message.
+   */
+  _themed(key, fallback) {
+    const data = themes[this.theme];
+    const faction = data?.[side(this.provider)];
+    const arr = faction?.[key];
+
+    if (!arr?.length) return fallback;
+
+    const index = Math.floor(Math.random() * arr.length);
+    return arr[index].replace('{name}', this.name);
+  }
+
+  /**
    * Remove the trailing Loreli signature block from a body string.
    *
-   * Splits on the `***` horizontal rule delimiter, verifies the last
-   * segment contains the agent metadata table, and drops it. Returns
-   * the body unchanged when no signature is detected.
+   * Uses the machine-readable `loreli:signature` marker when present.
+   * Falls back to the legacy `***` + table-header heuristic for
+   * content created before the marker migration.
    *
    * @param {string} body - Content that may end with a signature.
    * @returns {string} Content with trailing signature removed.
    */
   static strip(body) {
+    // Prefer marker-based detection
+    if (has(body, 'signature')) return stripMarker(body, 'signature');
+
+    // Legacy fallback for pre-marker signatures
     const parts = body.split('\n***\n');
     if (parts.length < 2) return body;
 
@@ -246,6 +325,8 @@ export class Identity {
     const msg = this.signoff();
 
     return [
+      '',
+      mark('signature'),
       '',
       '***',
       '',

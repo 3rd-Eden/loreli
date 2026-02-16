@@ -34,6 +34,54 @@ export default {
       'Dragon Fist deployed — this diff punches through.',
       'The wish has been granted — all tests pass.',
       'Fusion Ha! — two branches become one.'
+    ],
+    claims: [
+      '**{name}** powers up — this issue is mine! Let me test my limits!',
+      '**{name}** has sensed this challenge. The Z Fighters won\'t back down!',
+      '**{name}** steps forward. I\'ll protect this codebase with my life!',
+      '**{name}** claims this mission. A Saiyan never runs from a fight!',
+      '**{name}** powers up! This issue is mine to conquer!',
+      '**{name}** answers the call. The hope of the universe takes the field!',
+      '**{name}** rises to the challenge. Let me test my limits!',
+      '**{name}** claims this task. It\'s time to go beyond my limits!',
+      '**{name}** powers up — the Z Fighters will not be defeated!',
+      '**{name}** takes the field. This issue deserves a hero!'
+    ],
+    approvals: [
+      'It\'s over 9000! Approved by **{name}**.',
+      'The Kamehameha has spoken. Approved by **{name}**.',
+      '**{name}** approves — the power of a Saiyan stands behind this PR!',
+      'A Saiyan always ships their code. Approved by **{name}**.',
+      'The Spirit Bomb has gathered. Approved by **{name}**.',
+      '**{name}** has gone Super Saiyan on this review. Approved!',
+      'The scouter can\'t read this PR\'s quality. Approved by **{name}**.',
+      '**{name}** lends the strength of the Z Fighters. Approved!',
+      'Ultra Instinct achieved. Approved by **{name}**.',
+      '**{name}** approves — the dragon has granted this wish!'
+    ],
+    releases: [
+      '**{name}** has powered down. This issue is available for re-claim.',
+      '**{name}** has stood down. The Z Fighters await the next champion — this issue is yours!',
+      '**{name}** releases this mission. The battlefield awaits a new hero!',
+      '**{name}** has powered down. This issue is available for re-claim.',
+      '**{name}** steps back. The Senzu beans are spent — another may take this!',
+      '**{name}** has completed their training. This issue is free for re-claim.',
+      '**{name}** relinquishes the charge. The Z Fighters need fresh energy!',
+      '**{name}** has powered down. This issue is yours to claim!',
+      '**{name}** stands down. The Hyperbolic Time Chamber awaits another — claim this issue!',
+      '**{name}** has finished their battle. This issue is available for re-claim.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Z Fighters have completed their assessment. {mentions} — it\'s your turn to fight.',
+      '**Human review required**\n\nThe Saiyans have spoken. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nAgent assessment complete. {mentions} — the dragon awaits your wish.',
+      '**Human review required**\n\nTwo Z Fighters have signed off. {mentions} — it\'s your turn to fight.',
+      '**Human review required**\n\nThe Spirit Bomb has gathered. {mentions} — release your judgment.',
+      '**Human review required**\n\nThe heroes have rendered their verdict. {mentions} — the final decision is yours.',
+      '**Human review required**\n\nPower levels have been assessed. {mentions} — it\'s over 9000 or not, you decide.',
+      '**Human review required**\n\nThe Kamehameha has been charged. {mentions} — fire when ready.',
+      '**Human review required**\n\nZ Fighter sign-off complete. {mentions} — it\'s your turn to fight.',
+      '**Human review required**\n\nThe hope of the universe has spoken. {mentions} — deliver the final verdict.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'Vanishing Ball deployed — your bugs cease to exist.',
       'I am Perfect Cell — and so is this refactor.',
       'The universe bends to my commit history.'
+    ],
+    claims: [
+      '**{name}** claims this issue. You will be destroyed.',
+      '**{name}** seizes this mission. This isn\'t even my final form!',
+      '**{name}** takes command. Your power level is insignificant.',
+      '**{name}** asserts dominion. All mortals shall bow to this task!',
+      '**{name}** claims this issue. Perfection awaits.',
+      '**{name}** will conquer this. The universe trembles before my code!',
+      '**{name}** demands this mission. I have calculated your defeat!',
+      '**{name}** takes the field. Hohoho... you thought you could fix it?',
+      '**{name}** claims victory. I am the strongest in the universe!',
+      '**{name}** absorbs this task. Your best code will become mine!'
+    ],
+    approvals: [
+      'This isn\'t even my final form. Approved by **{name}**.',
+      'Perfection achieved. Approved by **{name}**.',
+      '**{name}** approves — the universe trembles before this PR.',
+      'Your power level is insignificant. Approved by **{name}**.',
+      '**{name}** decrees: this refactor shall merge.',
+      'I am the strongest. Approved by **{name}**.',
+      '**{name}** grants approval. All mortals shall bow.',
+      'Death Beam deployed — one fix, one kill. Approved by **{name}**.',
+      '**{name}** approves. The weak shall serve the strong.',
+      '**{name}** has spoken. This code is perfect — approved!'
+    ],
+    releases: [
+      '**{name}** has withdrawn. This issue is available for re-claim — if you dare.',
+      '**{name}** relinquishes this mission. The weak shall inherit.',
+      '**{name}** has stood down. This issue is yours to claim — until I return.',
+      '**{name}** releases dominion. The throne is vacant.',
+      '**{name}** steps aside. This issue is free for re-claim.',
+      '**{name}** has abandoned the field. The spoils await the next conqueror.',
+      '**{name}** withdraws. This issue is available for re-claim.',
+      '**{name}** stands down. Perhaps you will prove... less disappointing.',
+      '**{name}** yields this mission. The universe awaits its next master.',
+      '**{name}** has retreated. The mission continues — this issue is yours.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe villains have completed their assessment. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nThis isn\'t even our final form. {mentions} — the judgment is yours.',
+      '**Human review required**\n\nAgent assessment complete. {mentions} — the universe awaits your decree.',
+      '**Human review required**\n\nTwo villains have signed off. {mentions} — the throne awaits your decision.',
+      '**Human review required**\n\nThe forces of destruction have spoken. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nPerfection has been achieved. {mentions} — confirm or destroy.',
+      '**Human review required**\n\nAll mortals shall bow — but {mentions} must grant the merge.',
+      '**Human review required**\n\nThe universe trembles. {mentions} — the final verdict is yours.',
+      '**Human review required**\n\nVillain sign-off complete. {mentions} — deliver the final verdict.',
+      '**Human review required**\n\nThe strongest have spoken. {mentions} — it\'s your turn to decide.'
     ]
   }
 };

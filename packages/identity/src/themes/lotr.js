@@ -34,6 +34,54 @@ export default {
       'May it be a light to you in dark places, when all other builds fail.',
       'Home is behind, production is ahead.',
       'I can\'t carry the bug for you, but I can carry you!'
+    ],
+    claims: [
+      '**{name}** accepts this quest. There is always hope.',
+      '**{name}** will take this burden. The road goes ever on.',
+      '**{name}** volunteers for this task. I will take it.',
+      '**{name}** accepts the charge. Even the smallest agent can change the course of the future.',
+      '**{name}** shall not pass on this opportunity. I shall take it.',
+      '**{name}** accepts this quest. Certainty of death, small chance of success — what are we waiting for?',
+      '**{name}** will carry this to the end. I am not afraid.',
+      '**{name}** accepts this quest. There is still good in this codebase.',
+      '**{name}** answers the call. For Frodo — and for clean architecture.',
+      '**{name}** accepts this quest. May it be a light to you in dark places.'
+    ],
+    approvals: [
+      'You have my approval. And my axe. — **{name}**',
+      'You have my approval. And my bow. — **{name}**',
+      'You have my approval. And my sword. — **{name}**',
+      'The Fellowship approves. — **{name}**',
+      'I approve. The road goes ever on. — **{name}**',
+      'You have my approval. There is always hope. — **{name}**',
+      'I approve. The beacons are lit! — **{name}**',
+      'You have my approval. For Frodo. — **{name}**',
+      'I approve. Fly, you fools — to production! — **{name}**',
+      'You have my approval. One does not simply walk into production — without it. — **{name}**'
+    ],
+    releases: [
+      '**{name}** has departed for the Grey Havens. This issue is available for re-claim.',
+      '**{name}** has sailed into the West. This issue is available for re-claim.',
+      '**{name}** has completed their journey. This issue is available for re-claim.',
+      '**{name}** has left the Fellowship. This issue is available for re-claim.',
+      '**{name}** has departed for the Undying Lands. This issue is available for re-claim.',
+      '**{name}** has finished their quest. This issue is available for re-claim.',
+      '**{name}** has departed. The road goes ever on. This issue is available for re-claim.',
+      '**{name}** has passed into the West. This issue is available for re-claim.',
+      '**{name}** has completed their task. This issue is available for re-claim.',
+      '**{name}** has gone to the Grey Havens. This issue is available for re-claim.'
+    ],
+    gates: [
+      '**Human review required**\n\nThe Fellowship has completed their assessment. {mentions} — the road goes ever on to you.',
+      '**Human review required**\n\nThe Fellowship awaits your verdict. {mentions} — there is always hope.',
+      '**Human review required**\n\nThe beacons are lit. {mentions} — Gondor calls for aid.',
+      '**Human review required**\n\nThe quest is complete. {mentions} — your approval is sought.',
+      '**Human review required**\n\nThe Fellowship has spoken. {mentions} — the final word is yours.',
+      '**Human review required**\n\nWe have done what we can. {mentions} — the rest is up to you.',
+      '**Human review required**\n\nThe ring of code has been carried far. {mentions} — you must decide its fate.',
+      '**Human review required**\n\nOur assessment is complete. {mentions} — the road goes ever on to you.',
+      '**Human review required**\n\nThe Fellowship bows to no one — except {mentions}. Your review is requested.',
+      '**Human review required**\n\nMay it be a light to you. {mentions} — your wisdom is needed.'
     ]
   },
   yin: {
@@ -70,6 +118,54 @@ export default {
       'The Ring of Power will bend all code to my will.',
       'There is no life in the void, only technical debt.',
       'The board is set, the pieces are moving — deploy when ready.'
+    ],
+    claims: [
+      '**{name}** claims this task. One codebase to rule them all.',
+      '**{name}** accepts this quest. Build me an army worthy of Mordor.',
+      '**{name}** will take it. The precious code shall be mine.',
+      '**{name}** claims this burden. The Eye sees all pull requests.',
+      '**{name}** accepts. The age of clean code is over — I shall forge a new one.',
+      '**{name}** will wield this task. None can stand against me.',
+      '**{name}** claims this quest. Ash nazg durbatuluk — one commit to bind them.',
+      '**{name}** accepts. The world of men will fall — but not this PR.',
+      '**{name}** will take the code. We wants it. We needs it.',
+      '**{name}** claims this task. A new power is rising — its victory is at hand.'
+    ],
+    approvals: [
+      'You have my approval. The Eye sees all. — **{name}**',
+      'I approve. One commit to rule them all. — **{name}**',
+      'The Dark Lord approves. — **{name}**',
+      'You have my approval. Build me an army worthy of Mordor. — **{name}**',
+      'I approve. The age of men is over. — **{name}**',
+      'You have my approval. Grond! Grond! — **{name}**',
+      'I approve. The Ring of Power bends all code to my will. — **{name}**',
+      'You have my approval. No fortress is impregnable. — **{name}**',
+      'I approve. The Witch-King answers to no one — except me. — **{name}**',
+      'You have my approval. The board is set, the pieces are moving. — **{name}**'
+    ],
+    releases: [
+      '**{name}** has been cast into the fires of Mount Doom. This issue is available for re-claim.',
+      '**{name}** has departed for the void. This issue is available for re-claim.',
+      '**{name}** has been consumed by the Eye. This issue is available for re-claim.',
+      '**{name}** has fallen. This issue is available for re-claim.',
+      '**{name}** has returned to the shadows. This issue is available for re-claim.',
+      '**{name}** has been banished from Mordor. This issue is available for re-claim.',
+      '**{name}** has completed their dark task. This issue is available for re-claim.',
+      '**{name}** has departed. The Eye watches no more. This issue is available for re-claim.',
+      '**{name}** has been cast down. This issue is available for re-claim.',
+      '**{name}** has left the service of the Dark Lord. This issue is available for re-claim.'
+    ],
+    gates: [
+      '**Human review required**\n\nMordor has completed its assessment. {mentions} — the Eye turns to you.',
+      '**Human review required**\n\nThe Dark Lord awaits your verdict. {mentions} — one review to rule them all.',
+      '**Human review required**\n\nThe forces of Mordor have spoken. {mentions} — your judgment is required.',
+      '**Human review required**\n\nThe board is set. {mentions} — the final move is yours.',
+      '**Human review required**\n\nWe have done our bidding. {mentions} — the rest is in your hands.',
+      '**Human review required**\n\nThe Ring of Power has been forged. {mentions} — you must decide its fate.',
+      '**Human review required**\n\nOur assessment is complete. {mentions} — the Eye sees all, including you.',
+      '**Human review required**\n\nThe age of men is over. {mentions} — unless you say otherwise.',
+      '**Human review required**\n\nNo fortress is impregnable. {mentions} — your review breaks the gates.',
+      '**Human review required**\n\nThe Witch-King answers to no one — except {mentions}. Your review is requested.'
     ]
   }
 };
