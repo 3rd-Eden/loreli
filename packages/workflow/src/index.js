@@ -116,6 +116,31 @@ export class Workflow {
   }
 
   /**
+   * Write task context to the agent's session in storage.
+   *
+   * Called by workflows before dispatching an agent so the agent's
+   * MCP server can read the task context (discussion ID, PR number,
+   * etc.) without the agent needing to pass it as a parameter.
+   *
+   * No-op when sessionId or storage is not available (e.g. tests
+   * without persistent storage).
+   *
+   * @param {string} agentName - Agent identity name.
+   * @param {object} task - Task context object (e.g. { type: 'review_pr', pr: 42 }).
+   * @returns {Promise<void>}
+   */
+  async saveTask(agentName, task) {
+    const { storage, sessionId } = this.orchestrator;
+    if (!sessionId || !storage) return;
+
+    const data = await storage.load(sessionId, agentName);
+    if (!data) return;
+
+    data.task = task;
+    await storage.save(sessionId, agentName, data);
+  }
+
+  /**
    * Render this workflow's template and send to an agent.
    *
    * @param {object} agent - Target agent with a send() method.

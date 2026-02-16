@@ -333,6 +333,37 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       await orch.kill(existing.identity.name);
       await orch.kill(enlisted.identity.name);
     });
+
+    it('saves session data to storage before spawn so agent can hydrate', async function enlistSavesBeforeSpawn(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const sid = `enlist-pre-${Date.now()}`;
+      await storage.init(sid);
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.sessionId = sid;
+      orch.repo = 'owner/repo';
+
+      // Intercept spawn to check storage state at spawn time
+      const originalSpawn = orch.spawn.bind(orch);
+      let dataAtSpawnTime = null;
+      orch.spawn = async function interceptedSpawn(agent) {
+        dataAtSpawnTime = await storage.load(sid, agent.identity.name);
+        return originalSpawn(agent);
+      };
+
+      const enlisted = await orch.enlist('anthropic', 'reviewer');
+
+      assert.ok(dataAtSpawnTime, 'session data should exist before spawn() is called');
+      assert.equal(dataAtSpawnTime.role, 'reviewer', 'saved role should match');
+      assert.equal(dataAtSpawnTime.repo, 'owner/repo', 'saved repo should match');
+      assert.ok(dataAtSpawnTime.identity, 'saved identity should exist');
+
+      await orch.kill(enlisted.identity.name);
+    });
   });
 
   // ── Activity Tracking ─────────────────────────────────
@@ -460,6 +491,72 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       assert.equal(orch.repo, 'owner/repo');
       orch.unwatch();
     });
+
+    it('watch prevents tick overlap structurally via setTimeout chain', async function watchNoOverlap() {
+      const config = new Config();
+      config.merge({ watch: { interval: 50 } });
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      let concurrent = 0;
+      let maxConcurrent = 0;
+
+      // Register a handler that takes longer than the interval.
+      // With setInterval this would cause overlap; with setTimeout
+      // chain each tick waits for the previous to finish.
+      orch.register('slow', async function slow() {
+        concurrent++;
+        if (concurrent > maxConcurrent) maxConcurrent = concurrent;
+        await new Promise(function wait(r) { setTimeout(r, 80); });
+        concurrent--;
+      });
+
+      orch.watch('owner/repo');
+      await new Promise(function wait(r) { setTimeout(r, 500); });
+      orch.unwatch();
+
+      assert.equal(maxConcurrent, 1,
+        'handler should never run concurrently — setTimeout chain ensures serial execution');
+    });
+
+    it('watch fires ticks reliably after slow async handlers', async function watchReliableAfterSlow() {
+      const config = new Config();
+      config.merge({ watch: { interval: 100 } });
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const ticks = [];
+
+      // Register a handler that takes 50ms — shorter than the 100ms interval,
+      // but exercises the async scheduling path that broke with setInterval.
+      orch.register('slow', async function slow() {
+        ticks.push(Date.now());
+        await new Promise(function wait(r) { setTimeout(r, 50); });
+      });
+
+      orch.watch('owner/repo');
+
+      // Wait for at least 5 ticks (500ms + buffer for scheduling)
+      await new Promise(function wait(r) { setTimeout(r, 800); });
+      orch.unwatch();
+
+      assert.ok(ticks.length >= 4,
+        `expected >= 4 ticks in 800ms with 100ms interval, got ${ticks.length}`);
+
+      // Verify tick spacing is roughly correct (100ms + 50ms handler time)
+      for (let i = 1; i < ticks.length; i++) {
+        const gap = ticks[i] - ticks[i - 1];
+        assert.ok(gap >= 90, `tick gap ${i} was ${gap}ms, expected >= 90ms`);
+        // Gap should be interval + handler duration (≈150ms), not 2x or more
+        assert.ok(gap < 500, `tick gap ${i} was ${gap}ms — scheduling gap detected`);
+      }
+    });
   });
 
   // ── Monitor (Stall Detection) ──────────────────────────
@@ -533,6 +630,57 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       await orch.kill(agent.identity.name);
     });
 
+    it('tier 1: skips nudge for one-shot agents to avoid destroying in-progress prompt', async function tier1SkipsOneshot(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      // One-shot agents (Codex) process prompts server-side. send()
+      // kills the tmux pane and creates a fresh one with the new message.
+      // If stall detection nudges a one-shot agent, it destroys the
+      // original prompt, replacing it with "You appear to be stalled."
+      // The agent then responds "I'm ready" and exits — the real task
+      // is lost, causing E2E timeouts.
+      const config = new Config();
+      config.merge({ timeouts: { stall: 2000 } });
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const agent = await createAgent(backends, registry, 'action', 'openai', { backend: 'codex' });
+      await orch.spawn(agent);
+
+      // Verify this is truly a one-shot agent
+      assert.ok(agent.oneshot, 'test requires a one-shot agent backend (codex)');
+
+      // Track send() calls — nudge should NOT call send() on one-shot agents
+      let sendCalled = false;
+      const origSend = agent.send.bind(agent);
+      agent.send = async function trackSend(msg) {
+        sendCalled = true;
+        return origSend(msg);
+      };
+
+      // Set last activity to 2.5s ago — firmly in tier 1
+      orch._lastActivity.set(agent.identity.name, new Date(Date.now() - 2500).toISOString());
+
+      const events = [];
+      orch.on('stall', function handler(evt) { events.push(evt); });
+
+      orch.monitor();
+      await new Promise(function wait(r) { setTimeout(r, 1500); });
+      orch.stopMonitor();
+
+      // Stall event should still be emitted (for observability)
+      assert.ok(events.length >= 1, 'should still emit stall event');
+      assert.equal(events[0].severity, 'nudge');
+
+      // But send() must NOT be called — it would destroy the prompt
+      assert.ok(!sendCalled,
+        'send() must NOT be called for one-shot agents — nudge destroys in-progress prompt');
+
+      await orch.kill(agent.identity.name);
+    });
+
     it('tier 3: emits stall event with critical severity and kills agent', async function tier3Critical(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
@@ -561,6 +709,43 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
 
       // Agent should have been killed by tier 3
       assert.equal(orch.agents.has(agent.identity.name), false, 'agent should be removed after tier 3');
+    });
+
+    it('interactive agent escalates from tier 1 to tier 3 without activity', async function escalates(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const config = new Config();
+      // 200ms stall timeout: tier 1 at >200ms, tier 2 >400ms, tier 3 >600ms
+      // Monitor interval = 100ms. Total wait: 800ms covers all tiers.
+      config.merge({ timeouts: { stall: 200 } });
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      // Set activity far enough back to start at tier 1
+      orch._lastActivity.set(agent.identity.name, new Date(Date.now() - 250).toISOString());
+
+      const events = [];
+      orch.on('stall', function handler(evt) { events.push(evt); });
+
+      orch.monitor();
+      // Wait enough time for the agent to escalate through all tiers.
+      // Tier 1 at >200ms, tier 2 at >400ms, tier 3 at >600ms.
+      // With 100ms interval, ~8 cycles in 800ms should cover progression.
+      await new Promise(function wait(r) { setTimeout(r, 1000); });
+      orch.stopMonitor();
+
+      // Agent must have been killed by tier 3 — the nudge must NOT
+      // have reset the activity timer (which would trap it at tier 1).
+      assert.equal(orch.agents.has(agent.identity.name), false,
+        'agent should be killed by tier 3 — nudge must not reset activity timer');
+
+      const critical = events.find(function isCritical(e) { return e.severity === 'critical'; });
+      assert.ok(critical, 'should have reached critical (tier 3) severity');
     });
   });
 

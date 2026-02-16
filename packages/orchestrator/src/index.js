@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
-import { Factory } from 'loreli/agent';
+import { Factory, Session } from 'loreli/agent';
+import { prepare } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 
 const log = logger('orchestrator');
@@ -300,13 +301,39 @@ export class Orchestrator extends EventEmitter {
       return a.server != null;
     });
 
+    // Build context for the factory so prepare() writes session env vars.
+    // Include home and token so agent subprocesses use the same storage
+    // location and can create a hub for stamped GitHub operations.
+    const context = this.sessionId ? {
+      session: this.sessionId,
+      agent: null, // set after identity is acquired inside factory
+      repo: this.repo,
+      home: this.storage?.home,
+      token: process.env.GITHUB_TOKEN
+    } : undefined;
+
     const agent = await this.factory.create(provider, role, {
       theme: this.cfg?.get?.('theme'),
       model: this.cfg?.get?.('model'),
       config: this.cfg,
       server: peer?.server,
+      context,
       ...opts
     });
+
+    // Persist session data BEFORE spawn so the agent's MCP server
+    // subprocess can hydrate from storage on startup. Without this,
+    // the agent's _hydrate() call races against the host's save.
+    if (this.sessionId && this.storage && agent.identity?.name) {
+      const session = new Session({
+        identity: agent.identity.toJSON?.() ?? agent.identity,
+        role,
+        backend: agent.constructor.name,
+        paneId: null, // not yet known
+        repo: this.repo
+      });
+      await this.storage.save(this.sessionId, agent.identity.name, session.toJSON());
+    }
 
     await this.spawn(agent);
     return agent;
@@ -344,6 +371,8 @@ export class Orchestrator extends EventEmitter {
    * @returns {Promise<void>}
    */
   async tick(repo) {
+    log.debug('tick start');
+
     for (const [name, handler] of this._handlers) {
       try {
         await handler(repo);
@@ -351,12 +380,18 @@ export class Orchestrator extends EventEmitter {
         log.error(`reactor handler "${name}" failed: ${err.message}`);
       }
     }
+
+    log.debug('tick end');
   }
 
   /**
-   * Start the polling reactor loop. Calls tick() on a configurable
-   * interval (default 60s). The timer is unref()'d so it doesn't
-   * keep the process alive in CLI mode or tests.
+   * Start the polling reactor loop using a self-scheduling setTimeout
+   * chain. Each tick runs to completion before the next is scheduled,
+   * eliminating overlap risk without a reentrant guard. This pattern
+   * is more reliable than setInterval for async callbacks — setInterval
+   * does not await its callback, and combined with unref() it can
+   * silently stop firing after heavy async operations (observed in
+   * production after agent spawn via tmux).
    *
    * @param {string} repo - Repository in "owner/name" format.
    */
@@ -369,11 +404,16 @@ export class Orchestrator extends EventEmitter {
 
     log.info(`watcher started for ${repo} (interval: ${interval}ms)`);
 
-    this._watchHandle = setInterval(async function poll() {
-      await self.tick(repo);
-    }, interval);
+    function schedule() {
+      self._watchHandle = setTimeout(async function cycle() {
+        await self.tick(repo);
+        if (self._watchHandle) schedule();
+      }, interval);
 
-    this._watchHandle.unref();
+      self._watchHandle.unref();
+    }
+
+    schedule();
   }
 
   /**
@@ -381,7 +421,7 @@ export class Orchestrator extends EventEmitter {
    */
   unwatch() {
     if (this._watchHandle) {
-      clearInterval(this._watchHandle);
+      clearTimeout(this._watchHandle);
       this._watchHandle = null;
       log.info('watcher stopped');
     }
@@ -419,6 +459,21 @@ export class Orchestrator extends EventEmitter {
       // calls kill() which deletes from self.agents mid-loop.
       const snapshot = [...self.agents.entries()];
       for (const [name, agent] of snapshot) {
+        // Dormant agents are kept registered so downstream workflows
+        // (e.g. review scan) can still match them by identity. Skip
+        // nudge/warning, but allow Tier 3 kill for eventual cleanup.
+        if (agent.state === 'dormant') {
+          const last = self._lastActivity.get(name);
+          if (!last) continue;
+          const elapsed = now - new Date(last).getTime();
+          if (elapsed > stallTimeout * 3) {
+            self.agents.delete(name);
+            self._lastActivity.delete(name);
+            log.info(`stall: cleaned up dormant agent ${name}`);
+          }
+          continue;
+        }
+
         const last = self._lastActivity.get(name);
         if (!last) continue;
 
@@ -450,10 +505,20 @@ export class Orchestrator extends EventEmitter {
         } else if (elapsed > stallTimeout) {
           // Tier 1: Nudge — send a message to the agent
           log.warn(`agent ${name} stalled tier 1 (${Math.round(elapsed / 1000)}s) — nudging`);
-          try {
-            await agent.send('You appear to be stalled. Please report your current status or continue working.');
-            self._lastActivity.set(name, new Date().toISOString());
-          } catch (err) { log.debug(`monitor: nudge failed for ${name}: ${err.message}`); }
+
+          // One-shot agents (Codex) process prompts server-side. Their
+          // send() kills the tmux pane and spawns a fresh one with the
+          // new message as the sole prompt. Nudging would replace the
+          // original task with "You appear to be stalled", the agent
+          // responds "I'm ready" and exits — losing all work.
+          if (!agent.oneshot) {
+            try {
+              await agent.send('You appear to be stalled. Please report your current status or continue working.');
+              // Activity resets only when the agent responds (via MCP tool
+              // calls or hub activity), NOT when we nudge it. Resetting
+              // here would trap agents at tier 1 forever.
+            } catch (err) { log.debug(`monitor: nudge failed for ${name}: ${err.message}`); }
+          }
           self.emit('stall', { name, elapsed, severity: 'nudge' });
         }
       }

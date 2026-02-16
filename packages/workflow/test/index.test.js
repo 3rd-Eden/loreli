@@ -1,8 +1,9 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { Storage } from 'loreli/session';
 
 import { Workflow } from '../src/index.js';
 
@@ -10,10 +11,12 @@ import { Workflow } from '../src/index.js';
  * Minimal orchestrator stub that provides the interface Workflow expects.
  * Uses real Maps and arrays — no mock frameworks.
  */
-function createOrchestrator() {
+function createOrchestrator(storage, sessionId) {
   const agents = new Map();
   return {
     agents,
+    storage: storage ?? null,
+    sessionId: sessionId ?? null,
     identityRegistry: {
       pair(identity, candidates) {
         return candidates.find(function match(c) {
@@ -173,6 +176,62 @@ describe('loreli/workflow', function loreliWorkflow() {
         const wf = new TestWorkflow(orch, {});
         const evts = wf.events();
         assert.equal(typeof evts.removed, 'function');
+      });
+    });
+
+    describe('#saveTask', function saveTaskSuite() {
+      let storageDir;
+      let storage;
+
+      beforeEach(async function setupStorage() {
+        storageDir = await mkdtemp(join(tmpdir(), 'workflow-task-'));
+        storage = new Storage({ home: storageDir });
+        await storage.init('wf-task-test');
+        await storage.save('wf-task-test', 'optimus-0', {
+          identity: { name: 'optimus-0', provider: 'openai' },
+          role: 'action',
+          repo: 'owner/repo',
+          task: null
+        });
+      });
+
+      afterEach(async function teardownStorage() {
+        await rm(storageDir, { recursive: true, force: true });
+      });
+
+      it('writes task context to the agent session in storage', async function writesTask() {
+        const orch = createOrchestrator(storage, 'wf-task-test');
+        const wf = new TestWorkflow(orch, {});
+
+        await wf.saveTask('optimus-0', { type: 'review_pr', pr: 42 });
+
+        const loaded = await storage.load('wf-task-test', 'optimus-0');
+        assert.deepEqual(loaded.task, { type: 'review_pr', pr: 42 });
+      });
+
+      it('preserves other session fields when writing task', async function preservesFields() {
+        const orch = createOrchestrator(storage, 'wf-task-test');
+        const wf = new TestWorkflow(orch, {});
+
+        await wf.saveTask('optimus-0', { type: 'revise_discussion', discussion: 7 });
+
+        const loaded = await storage.load('wf-task-test', 'optimus-0');
+        assert.equal(loaded.identity.name, 'optimus-0');
+        assert.equal(loaded.role, 'action');
+        assert.equal(loaded.repo, 'owner/repo');
+        assert.deepEqual(loaded.task, { type: 'revise_discussion', discussion: 7 });
+      });
+
+      it('is a no-op when sessionId is missing', async function noSession() {
+        const orch = createOrchestrator(storage, null);
+        const wf = new TestWorkflow(orch, {});
+
+        // Should not throw
+        await wf.saveTask('optimus-0', { type: 'review_pr', pr: 1 });
+
+        // Data should be unchanged
+        const loaded = await storage.load('wf-task-test', 'optimus-0');
+        assert.equal(loaded.task, null);
       });
     });
   });
