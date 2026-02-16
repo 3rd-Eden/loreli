@@ -33,6 +33,24 @@ await prepare('/tmp/loreli-optimus-0');
 
 **Throws**: Filesystem errors other than `EEXIST` (which are expected and silently ignored).
 
+When a `context.denied` array is provided with one or more command names, `prepare()` also scaffolds deny enforcement files:
+
+- `.loreli/deny.sh` — Common shell script (mode `0o755`) that blocks denied commands via exit code 2. Always overwritten when the deny list changes.
+- `.claude/settings.local.json` — Claude Code `PreToolUse` hook referencing the deny script. **Merged** into existing file — user-defined hooks and non-hook settings are preserved.
+- `.cursor/hooks.json` — Cursor Agent `beforeShellExecution` hook with regex matcher. **Merged** into existing file — user-defined hooks are preserved.
+
+Loreli's hook entry is identified by its reference to `deny.sh` in the command string. On subsequent runs, the existing entry is updated in place rather than duplicated, so changing the deny list between sessions updates the matcher without disturbing user hooks.
+
+```js
+await prepare('/tmp/loreli-optimus-0', {
+  session: 's1', agent: 'optimus-0', repo: 'owner/repo',
+  denied: ['gh', 'curl']
+});
+// Creates .loreli/deny.sh, merges into .claude/settings.local.json and .cursor/hooks.json
+```
+
+See the [config README](../config/README.md#tool-blocking) for the full enforcement architecture.
+
 ### `pathFor(name)`
 
 Compute the deterministic workspace path for an agent by name. All agents get a predictable location under the workspace root directory.
@@ -115,6 +133,74 @@ import { MCP_JSON, CODEX_TOML, ENTRY, CONFIGS } from 'loreli/workspace';
 // ENTRY: { command: 'npx', args: ['loreli', 'mcp'] }
 // CONFIGS: [{ path: '.mcp.json', format: 'json', marker: 'loreli' }, ...]
 ```
+
+### Deny Enforcement Generators
+
+Helper functions for generating tool-blocking enforcement files. These are exported for testing and for consumers that need to generate enforcement files outside of `prepare()`.
+
+#### `denyScript(denied)` -> `string`
+
+Generate the common deny shell script content. The script reads JSON from stdin, extracts the command (supporting both Claude Code and Cursor Agent input formats), and exits with code 2 if the first token matches a denied command.
+
+```js
+import { denyScript } from 'loreli/workspace';
+
+const script = denyScript(['gh', 'curl']);
+// Returns: #!/bin/bash script with case statement matching gh|curl
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `denied` | `string[]` | Command names to block |
+
+**Returns**: `string` — Shell script content.
+
+#### `claudeHooks()` -> `string`
+
+Generate Claude Code project hook config for `.claude/settings.local.json`. References `.loreli/deny.sh` via `$CLAUDE_PROJECT_DIR` for `PreToolUse` events on Bash tools.
+
+```js
+import { claudeHooks } from 'loreli/workspace';
+
+const json = claudeHooks();
+// Returns: JSON with hooks.PreToolUse config
+```
+
+**Returns**: `string` — JSON string.
+
+#### `cursorHooks(denied)` -> `string`
+
+Generate Cursor Agent hook config for `.cursor/hooks.json`. Includes a regex matcher that pre-filters commands at the hook level.
+
+```js
+import { cursorHooks } from 'loreli/workspace';
+
+const json = cursorHooks(['gh', 'curl']);
+// Returns: JSON with hooks.beforeShellExecution config
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `denied` | `string[]` | Command names to block |
+
+**Returns**: `string` — JSON string.
+
+#### `cursorMatcher(denied)` -> `string`
+
+Build the regex matcher string used by Cursor's `beforeShellExecution` hook. Matches commands whose first token is any denied binary, handling both `"cmd args..."` and bare `"cmd"` patterns.
+
+```js
+import { cursorMatcher } from 'loreli/workspace';
+
+cursorMatcher(['gh', 'curl']);
+// Returns: '^gh |^gh$|^curl |^curl$'
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `denied` | `string[]` | Command names to match |
+
+**Returns**: `string` — Regex pattern string.
 
 ## Errors
 

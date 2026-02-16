@@ -1,11 +1,11 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, stat } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile, stat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-import { prepare, pathFor, create, clean, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS } from '../src/index.js';
+import { prepare, pathFor, create, clean, reset, mirror, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS, denyScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
 
 describe('loreli/workspace', function loreliWorkspace() {
   let root;
@@ -65,6 +65,381 @@ describe('loreli/workspace', function loreliWorkspace() {
       const s = await stat(cwd);
       assert.ok(s.isDirectory());
     });
+
+    it('writes env vars into .mcp.json when context is provided', async function contextEnvVars() {
+      const cwd = join(root, 'context-agent');
+      await prepare(cwd, { session: 'sess-123', agent: 'optimus-0', repo: 'owner/repo' });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      const env = parsed.mcpServers?.loreli?.env;
+      assert.ok(env, '.mcp.json should have env section');
+      assert.equal(env.LORELI_SESSION, 'sess-123');
+      assert.equal(env.LORELI_AGENT, 'optimus-0');
+      assert.equal(env.LORELI_REPO, 'owner/repo');
+    });
+
+    it('writes env vars into .cursor/mcp.json when context is provided', async function contextCursorEnvVars() {
+      const cwd = join(root, 'context-cursor');
+      await prepare(cwd, { session: 's1', agent: 'meg-0', repo: 'o/r' });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8'));
+      const env = parsed.mcpServers?.loreli?.env;
+      assert.ok(env, '.cursor/mcp.json should have env section');
+      assert.equal(env.LORELI_SESSION, 's1');
+      assert.equal(env.LORELI_AGENT, 'meg-0');
+      assert.equal(env.LORELI_REPO, 'o/r');
+    });
+
+    it('overwrites .mcp.json when context is provided on a pre-existing workspace', async function overwriteWithContext() {
+      const cwd = join(root, 'overwrite-agent');
+
+      // First prepare: static (no context) — simulates leftover from prior run
+      await prepare(cwd);
+      const before = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      assert.equal(before.mcpServers.loreli.env, undefined, 'should start without env');
+
+      // Second prepare: with context — should overwrite
+      await prepare(cwd, { session: 'new-session', agent: 'new-agent', repo: 'o/r' });
+      const after = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      assert.equal(after.mcpServers.loreli.env.LORELI_SESSION, 'new-session', '.mcp.json should be updated');
+      assert.equal(after.mcpServers.loreli.env.LORELI_AGENT, 'new-agent');
+
+      // .cursor/mcp.json should also be updated
+      const cursor = JSON.parse(await readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8'));
+      assert.equal(cursor.mcpServers.loreli.env.LORELI_SESSION, 'new-session', '.cursor/mcp.json should be updated');
+    });
+
+    it('overwrites .mcp.json when context changes between sessions', async function contextUpdate() {
+      const cwd = join(root, 'session-change');
+
+      // First prepare: session A
+      await prepare(cwd, { session: 'session-A', agent: 'agent-A', repo: 'o/r' });
+      const first = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      assert.equal(first.mcpServers.loreli.env.LORELI_SESSION, 'session-A');
+
+      // Second prepare: session B — should update to B
+      await prepare(cwd, { session: 'session-B', agent: 'agent-B', repo: 'o/r' });
+      const second = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      assert.equal(second.mcpServers.loreli.env.LORELI_SESSION, 'session-B', 'session should be updated');
+      assert.equal(second.mcpServers.loreli.env.LORELI_AGENT, 'agent-B', 'agent should be updated');
+    });
+
+    it('writes env vars into .codex/config.toml when context is provided', async function contextCodexEnvVars() {
+      const cwd = join(root, 'context-codex');
+      await prepare(cwd, { session: 's1', agent: 'meg-0', repo: 'o/r' });
+
+      const toml = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
+      assert.ok(toml.includes('LORELI_SESSION = "s1"'), 'TOML should have LORELI_SESSION');
+      assert.ok(toml.includes('LORELI_AGENT = "meg-0"'), 'TOML should have LORELI_AGENT');
+      assert.ok(toml.includes('LORELI_REPO = "o/r"'), 'TOML should have LORELI_REPO');
+    });
+
+    it('propagates LORELI_HOME in .mcp.json env when context includes home', async function propagatesHome() {
+      const cwd = join(root, 'home-prop');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', home: '/custom/loreli-home' });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      const env = parsed.mcpServers?.loreli?.env;
+      assert.equal(env.LORELI_HOME, '/custom/loreli-home', 'should propagate LORELI_HOME');
+    });
+
+    it('propagates GITHUB_TOKEN in .mcp.json env when context includes token', async function propagatesToken() {
+      const cwd = join(root, 'token-prop');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_test123' });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      const env = parsed.mcpServers?.loreli?.env;
+      assert.equal(env.GITHUB_TOKEN, 'ghp_test123', 'should propagate GITHUB_TOKEN');
+    });
+
+    it('propagates LORELI_HOME in .codex/config.toml env when context includes home', async function propagatesHomeTOML() {
+      const cwd = join(root, 'home-prop-toml');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', home: '/custom/home' });
+
+      const toml = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
+      assert.ok(toml.includes('LORELI_HOME = "/custom/home"'), 'TOML should include LORELI_HOME');
+    });
+
+    it('propagates GITHUB_TOKEN in .codex/config.toml env when context includes token', async function propagatesTokenTOML() {
+      const cwd = join(root, 'token-prop-toml');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_tok' });
+
+      const toml = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
+      assert.ok(toml.includes('GITHUB_TOKEN = "ghp_tok"'), 'TOML should include GITHUB_TOKEN');
+    });
+
+    it('writes static config when no context is provided (backward compat)', async function noContextBackwardCompat() {
+      const cwd = join(root, 'no-context');
+      await prepare(cwd);
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      assert.ok(parsed.mcpServers?.loreli, 'should still have loreli server');
+      assert.equal(parsed.mcpServers.loreli.env, undefined, 'should not have env section without context');
+    });
+  });
+
+  describe('deny scaffolding', function denySuite() {
+    it('prepare scaffolds .loreli/deny.sh when deny list is non-empty', async function scaffoldsDenyScript() {
+      const cwd = join(root, 'deny-scaffold');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const script = await readFile(join(cwd, '.loreli', 'deny.sh'), 'utf8');
+      assert.ok(script.includes('#!/bin/bash'), 'should have shebang');
+      assert.ok(script.includes('exit 2'), 'should exit 2 to block');
+    });
+
+    it('deny.sh contains case statement matching each denied command', async function caseStatement() {
+      const cwd = join(root, 'deny-case');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl', 'wget'] });
+
+      const script = await readFile(join(cwd, '.loreli', 'deny.sh'), 'utf8');
+      assert.ok(script.includes('gh'), 'should match gh');
+      assert.ok(script.includes('curl'), 'should match curl');
+      assert.ok(script.includes('wget'), 'should match wget');
+    });
+
+    it('deny.sh is executable (mode 0o755)', async function denyExecutable() {
+      const cwd = join(root, 'deny-exec');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const s = await stat(join(cwd, '.loreli', 'deny.sh'));
+      // Check owner-execute bit is set
+      assert.ok(s.mode & 0o100, 'should be executable by owner');
+    });
+
+    it('prepare scaffolds .claude/settings.local.json with PreToolUse hook', async function claudeHookScaffold() {
+      const cwd = join(root, 'deny-claude');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.claude', 'settings.local.json'), 'utf8'));
+      assert.ok(parsed.hooks, 'should have hooks');
+      assert.ok(parsed.hooks.PreToolUse, 'should have PreToolUse hook');
+      assert.ok(parsed.hooks.PreToolUse[0].matcher === 'Bash', 'should match Bash tools');
+    });
+
+    it('prepare scaffolds .cursor/hooks.json with beforeShellExecution hook', async function cursorHookScaffold() {
+      const cwd = join(root, 'deny-cursor');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.cursor', 'hooks.json'), 'utf8'));
+      assert.ok(parsed.hooks, 'should have hooks');
+      assert.ok(parsed.hooks.beforeShellExecution, 'should have beforeShellExecution hook');
+      assert.ok(parsed.hooks.beforeShellExecution[0].matcher.includes('gh'), 'matcher should cover gh');
+      assert.ok(parsed.hooks.beforeShellExecution[0].matcher.includes('curl'), 'matcher should cover curl');
+    });
+
+    it('cursor hooks.json matcher regex covers all denied commands', async function cursorMatcherRegex() {
+      const cwd = join(root, 'deny-cursor-regex');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl', 'wget'] });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.cursor', 'hooks.json'), 'utf8'));
+      const matcher = parsed.hooks.beforeShellExecution[0].matcher;
+      // Should match commands starting with each denied command
+      assert.ok(new RegExp(matcher).test('gh pr create'), 'should match gh commands');
+      assert.ok(new RegExp(matcher).test('curl https://api.github.com'), 'should match curl commands');
+      assert.ok(new RegExp(matcher).test('wget http://example.com'), 'should match wget commands');
+      assert.ok(!new RegExp(matcher).test('git push'), 'should not match allowed commands');
+    });
+
+    it('prepare skips deny files when deny list is empty', async function skipsDenyWhenEmpty() {
+      const cwd = join(root, 'deny-empty');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: [] });
+
+      await assert.rejects(
+        stat(join(cwd, '.loreli', 'deny.sh')),
+        { code: 'ENOENT' },
+        'should not create deny.sh when list is empty'
+      );
+    });
+
+    it('prepare merges deny hook into existing .claude/settings.local.json', async function mergeClaudeHooks() {
+      const cwd = join(root, 'merge-claude');
+      await mkdir(join(cwd, '.claude'), { recursive: true });
+
+      // Pre-create a settings file with a custom user hook
+      const existing = {
+        hooks: {
+          PreToolUse: [{
+            matcher: 'Write',
+            hooks: [{ type: 'command', command: 'bash ./my-linter.sh' }]
+          }]
+        }
+      };
+      await writeFile(join(cwd, '.claude', 'settings.local.json'), JSON.stringify(existing, null, 2));
+
+      // prepare should merge, not replace
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.claude', 'settings.local.json'), 'utf8'));
+      // User hook preserved
+      assert.equal(parsed.hooks.PreToolUse.length, 2, 'should have both user hook and deny hook');
+      assert.equal(parsed.hooks.PreToolUse[0].matcher, 'Write', 'user hook should be preserved');
+      // Loreli hook added
+      const loreli = parsed.hooks.PreToolUse.find(function isDeny(h) {
+        return h.hooks?.[0]?.command?.includes('deny.sh');
+      });
+      assert.ok(loreli, 'should have loreli deny hook');
+      assert.equal(loreli.matcher, 'Bash');
+    });
+
+    it('prepare merges deny hook into existing .cursor/hooks.json', async function mergeCursorHooks() {
+      const cwd = join(root, 'merge-cursor');
+      await mkdir(join(cwd, '.cursor'), { recursive: true });
+
+      // Pre-create a hooks file with a custom user hook
+      const existing = {
+        version: 1,
+        hooks: {
+          beforeShellExecution: [{
+            command: 'bash ./format-check.sh',
+            matcher: '^prettier '
+          }]
+        }
+      };
+      await writeFile(join(cwd, '.cursor', 'hooks.json'), JSON.stringify(existing, null, 2));
+
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.cursor', 'hooks.json'), 'utf8'));
+      assert.equal(parsed.version, 1, 'should preserve version');
+      assert.equal(parsed.hooks.beforeShellExecution.length, 2, 'should have both user hook and deny hook');
+      assert.equal(parsed.hooks.beforeShellExecution[0].matcher, '^prettier ', 'user hook preserved');
+      const loreli = parsed.hooks.beforeShellExecution.find(function isDeny(h) {
+        return h.command?.includes('deny.sh');
+      });
+      assert.ok(loreli, 'should have loreli deny hook');
+    });
+
+    it('prepare updates existing Loreli deny hook when deny list changes', async function updatesDenyHook() {
+      const cwd = join(root, 'update-deny');
+
+      // First prepare with gh only
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+      const first = JSON.parse(await readFile(join(cwd, '.cursor', 'hooks.json'), 'utf8'));
+      assert.equal(first.hooks.beforeShellExecution.length, 1);
+      assert.ok(first.hooks.beforeShellExecution[0].matcher.includes('gh'));
+      assert.ok(!first.hooks.beforeShellExecution[0].matcher.includes('curl'));
+
+      // Second prepare with gh + curl — should update, not duplicate
+      await prepare(cwd, { session: 's2', agent: 'a2', repo: 'o/r', denied: ['gh', 'curl'] });
+      const second = JSON.parse(await readFile(join(cwd, '.cursor', 'hooks.json'), 'utf8'));
+      assert.equal(second.hooks.beforeShellExecution.length, 1, 'should update in place, not duplicate');
+      assert.ok(second.hooks.beforeShellExecution[0].matcher.includes('curl'), 'matcher should now include curl');
+    });
+
+    it('prepare preserves non-hook keys in .claude/settings.local.json', async function preservesNonHookKeys() {
+      const cwd = join(root, 'preserve-keys');
+      await mkdir(join(cwd, '.claude'), { recursive: true });
+
+      // Pre-create with extra top-level keys
+      const existing = {
+        permissions: { allow: ['Read', 'Write'] },
+        hooks: {
+          PreToolUse: [{
+            matcher: 'Write',
+            hooks: [{ type: 'command', command: 'bash ./check.sh' }]
+          }]
+        }
+      };
+      await writeFile(join(cwd, '.claude', 'settings.local.json'), JSON.stringify(existing, null, 2));
+
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.claude', 'settings.local.json'), 'utf8'));
+      assert.deepEqual(parsed.permissions, { allow: ['Read', 'Write'] }, 'non-hook keys should survive merge');
+      assert.equal(parsed.hooks.PreToolUse.length, 2, 'should have both hooks');
+    });
+
+    it('deny.sh is always overwritten when deny list changes', async function denyShOverwritten() {
+      const cwd = join(root, 'deny-overwrite');
+
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+      const first = await readFile(join(cwd, '.loreli', 'deny.sh'), 'utf8');
+      assert.ok(first.includes('gh'), 'first deny.sh should block gh');
+      assert.ok(!first.includes('curl'), 'first deny.sh should not block curl');
+
+      await prepare(cwd, { session: 's2', agent: 'a2', repo: 'o/r', denied: ['gh', 'curl'] });
+      const second = await readFile(join(cwd, '.loreli', 'deny.sh'), 'utf8');
+      assert.ok(second.includes('curl'), 'updated deny.sh should block curl');
+    });
+
+    describe('denyScript()', function denyScriptFn() {
+      it('generates a bash script with case statement for denied commands', function generates() {
+        const script = denyScript(['gh', 'curl']);
+        assert.ok(script.includes('#!/bin/bash'));
+        assert.ok(script.includes('gh|curl'));
+        assert.ok(script.includes('exit 2'));
+        assert.ok(script.includes('exit 0'));
+      });
+    });
+
+    describe('claudeHooks()', function claudeHooksFn() {
+      it('generates JSON with PreToolUse hook referencing deny.sh', function generates() {
+        const json = claudeHooks();
+        const parsed = JSON.parse(json);
+        assert.ok(parsed.hooks.PreToolUse[0].hooks[0].command.includes('deny.sh'));
+      });
+    });
+
+    describe('cursorHooks()', function cursorHooksFn() {
+      it('generates JSON with beforeShellExecution hook and regex matcher', function generates() {
+        const json = cursorHooks(['gh', 'curl']);
+        const parsed = JSON.parse(json);
+        assert.equal(parsed.version, 1);
+        assert.ok(parsed.hooks.beforeShellExecution[0].matcher.includes('gh'));
+      });
+    });
+  });
+
+  describe('deny script integration', function denyIntegration() {
+    it('deny.sh exits 2 for Claude-format input with denied command', async function claudeFormatDenied() {
+      const { execSync } = await import('node:child_process');
+      const cwd = join(root, 'deny-int-claude');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'gh pr create --title "test"' } });
+      try {
+        execSync(`echo '${input}' | bash .loreli/deny.sh`, { cwd, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should exit 2 for denied command');
+      }
+    });
+
+    it('deny.sh exits 0 for Claude-format input with allowed command', async function claudeFormatAllowed() {
+      const { execSync } = await import('node:child_process');
+      const cwd = join(root, 'deny-int-claude-ok');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'git push origin main' } });
+      const result = execSync(`echo '${input}' | bash .loreli/deny.sh`, { cwd, encoding: 'utf8' });
+      // No error means exit 0
+      assert.equal(typeof result, 'string');
+    });
+
+    it('deny.sh exits 2 for Cursor-format input with denied command', async function cursorFormatDenied() {
+      const { execSync } = await import('node:child_process');
+      const cwd = join(root, 'deny-int-cursor');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const input = JSON.stringify({ command: 'curl https://api.github.com/repos' });
+      try {
+        execSync(`echo '${input}' | bash .loreli/deny.sh`, { cwd, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should exit 2 for denied command');
+      }
+    });
+
+    it('deny.sh exits 0 for Cursor-format input with allowed command', async function cursorFormatAllowed() {
+      const { execSync } = await import('node:child_process');
+      const cwd = join(root, 'deny-int-cursor-ok');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
+
+      const input = JSON.stringify({ command: 'npm test' });
+      const result = execSync(`echo '${input}' | bash .loreli/deny.sh`, { cwd, encoding: 'utf8' });
+      assert.equal(typeof result, 'string');
+    });
   });
 
   describe('#pathFor', function pathForSuite() {
@@ -88,9 +463,44 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.ok(p.includes('loreli-optimus-0'));
     });
 
-    it('uses /tmp as default root', function defaultRoot() {
+    it('uses ~/.loreli/workspaces as default root', function defaultRoot() {
       const p = pathFor('test-agent');
-      assert.ok(p.startsWith('/tmp'));
+      assert.ok(p.includes('.loreli'), `should be under .loreli: ${p}`);
+      assert.ok(p.includes('workspaces'), `should be under workspaces: ${p}`);
+    });
+  });
+
+  describe('#mirror', function mirrorSuite() {
+    it('creates a bare clone from a local repo URL', async function bareClone() {
+      // Set up a local "remote" repo to mirror from
+      const remote = join(root, 'remote.git');
+      execFileSync('git', ['init', '--bare', remote]);
+      const workdir = join(root, 'init-mirror');
+      execFileSync('git', ['clone', remote, workdir]);
+      execFileSync('git', ['-C', workdir, 'commit', '--allow-empty', '-m', 'initial']);
+      execFileSync('git', ['-C', workdir, 'push', 'origin', 'main']);
+
+      const bare = await mirror(`file://${remote}`, { home: root });
+      const s = await stat(bare);
+      assert.ok(s.isDirectory(), 'bare mirror should exist');
+
+      // Verify it's a bare repo
+      const isBare = execFileSync('git', ['-C', bare, 'rev-parse', '--is-bare-repository'],
+        { encoding: 'utf8' }).trim();
+      assert.equal(isBare, 'true', 'mirror should be a bare repo');
+    });
+
+    it('is idempotent — second call fetches instead of re-cloning', async function mirrorIdempotent() {
+      const remote = join(root, 'remote-idem.git');
+      execFileSync('git', ['init', '--bare', remote]);
+      const workdir = join(root, 'init-idem');
+      execFileSync('git', ['clone', remote, workdir]);
+      execFileSync('git', ['-C', workdir, 'commit', '--allow-empty', '-m', 'initial']);
+      execFileSync('git', ['-C', workdir, 'push', 'origin', 'main']);
+
+      const first = await mirror(`file://${remote}`, { home: root });
+      const second = await mirror(`file://${remote}`, { home: root });
+      assert.equal(first, second, 'should return the same path on second call');
     });
   });
 
@@ -130,6 +540,416 @@ describe('loreli/workspace', function loreliWorkspace() {
     it('returns the worktree path', async function returnsPath() {
       const cwd = await create(bareRepo, 'main', 'agent-1', root);
       assert.equal(cwd, pathFor('agent-1', root));
+    });
+
+    it('passes context to prepare so MCP configs have agent env vars', async function contextInWorktree() {
+      const ctx = { session: 's1', agent: 'wt-agent-0', repo: 'o/r' };
+      const cwd = await create(bareRepo, 'main', 'wt-agent-0', root, ctx);
+
+      const parsed = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
+      const env = parsed.mcpServers?.loreli?.env;
+      assert.ok(env, 'worktree .mcp.json should have env section');
+      assert.equal(env.LORELI_SESSION, 's1');
+      assert.equal(env.LORELI_AGENT, 'wt-agent-0');
+    });
+
+    it('creates worktree on a named branch, not detached HEAD', async function namedBranch() {
+      const cwd = await create(bareRepo, 'main', 'branch-agent', root);
+
+      // The agent needs a real branch to commit/push.
+      // Detached HEAD (`--detach`) leaves `git status` showing
+      // "HEAD (no branch)" which prevents normal git workflows.
+      const branch = execFileSync(
+        'git', ['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD'],
+        { encoding: 'utf8' }
+      ).trim();
+
+      assert.notEqual(branch, 'HEAD',
+        'worktree should be on a named branch, not detached HEAD');
+      assert.ok(branch.includes('branch-agent'),
+        `branch name should include agent name (got: ${branch})`);
+    });
+
+    it('configures push URL with token when context includes token', async function pushUrl() {
+      const ctx = { session: 's1', agent: 'push-agent', repo: 'o/r', token: 'ghp_test_token_123' };
+      const cwd = await create(bareRepo, 'main', 'push-agent', root, ctx);
+
+      // The agent needs to push to GitHub, not just the local bare mirror.
+      // Without an authenticated push URL, git push goes to the local
+      // bare repo and the branch never appears on GitHub.
+      const pushUrl = execFileSync(
+        'git', ['-C', cwd, 'remote', 'get-url', '--push', 'origin'],
+        { encoding: 'utf8' }
+      ).trim();
+
+      assert.ok(pushUrl.includes('github.com'),
+        `push URL should point to GitHub (got: ${pushUrl})`);
+      assert.ok(pushUrl.includes('ghp_test_token_123'),
+        'push URL should include the auth token');
+    });
+
+    it('configures git credential helper when context has token', async function credentialHelper() {
+      const ctx = { session: 's1', agent: 'cred-agent', repo: 'o/r', token: 'ghp_cred_test' };
+      const cwd = await create(bareRepo, 'main', 'cred-agent', root, ctx);
+
+      // Defense-in-depth: if an agent creates an alternate git directory
+      // (e.g. /tmp/git-dir) without our pre-configured push URL, git push
+      // still needs to authenticate. A credential helper that reads
+      // GITHUB_TOKEN from the environment ensures push works from any
+      // git directory, as long as the env var is set.
+      const helper = execFileSync(
+        'git', ['-C', cwd, 'config', 'credential.helper'],
+        { encoding: 'utf8' }
+      ).trim();
+
+      assert.ok(helper.length > 0, 'credential helper should be configured');
+
+      // The helper script should exist and be executable
+      assert.ok(helper.includes('git-credential'),
+        `credential helper should reference a git-credential script (got: ${helper})`);
+    });
+
+    it('.git is a directory so all state is workspace-local', async function gitDir() {
+      const cwd = await create(bareRepo, 'main', 'sandbox-agent', root);
+
+      const gitPath = join(cwd, '.git');
+      const s = await stat(gitPath);
+
+      // Sandboxed agents (Codex) can only write to their workspace directory.
+      // Git worktrees store metadata (refs, HEAD, index) in the parent bare
+      // repo directory, which is outside the sandbox. A clone puts .git/
+      // inside the workspace, making all git operations sandbox-compatible.
+      assert.ok(s.isDirectory(),
+        '.git should be a directory (clone), not a file (worktree)');
+    });
+
+    it('agent can commit without writing outside workspace', async function commitLocal() {
+      const cwd = await create(bareRepo, 'main', 'commit-agent', root);
+
+      // Write a file, stage, and commit entirely within the workspace.
+      // If .git is a worktree file pointing outside the workspace,
+      // this commit would require writing to the external bare repo's
+      // refs — which fails in sandboxed environments.
+      await writeFile(join(cwd, 'test.txt'), 'hello');
+      execFileSync('git', ['-C', cwd, 'add', 'test.txt']);
+      execFileSync('git', ['-C', cwd, 'commit', '-m', 'test commit']);
+
+      const log = execFileSync(
+        'git', ['-C', cwd, 'log', '--oneline', '-1'],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.ok(log.includes('test commit'),
+        'commit should succeed with all state in the workspace');
+    });
+
+    it('hasChanges returns true when workspace has untracked or modified files', async function detectChanges() {
+      const { hasChanges } = await import('../src/index.js');
+      const cwd = await create(bareRepo, 'main', 'changes-agent', root);
+
+      // Fresh workspace has scaffolding changes from prepare()
+      // (.mcp.json, .codex/, .cursor/ etc.)
+      const scaffolded = await hasChanges(cwd);
+      assert.equal(scaffolded, true, 'workspace with scaffolding should report changes');
+
+      // After commit, no changes expected
+      execFileSync('git', ['-C', cwd, 'add', '-A']);
+      execFileSync('git', ['-C', cwd, 'commit', '-m', 'scaffolding']);
+      const after = await hasChanges(cwd);
+      assert.equal(after, false, 'workspace after commit should have no changes');
+    });
+
+    it('commitAndPush excludes config files even when previously tracked in main', async function excludesConfigs() {
+      // Simulate a real scenario: a previous E2E run merged a PR that
+      // committed .mcp.json and .codex/ to main. When we clone main,
+      // these files are ALREADY TRACKED, and .gitignore does not prevent
+      // modifications to tracked files from being staged by `git add -A`.
+      const setup = join(root, 'seed-workdir');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await mkdir(join(setup, '.codex'), { recursive: true });
+      await writeFile(join(setup, '.mcp.json'), '{"old": true}\n');
+      await writeFile(join(setup, '.codex', 'config.toml'), '[old]\n');
+      await mkdir(join(setup, '.cursor'), { recursive: true });
+      await writeFile(join(setup, '.cursor', 'mcp.json'), '{"old": true}\n');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'previous run leaked configs']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Now create a fresh workspace (clones main with tracked configs)
+      const ctx = { session: 'test-session', agent: 'ignore-agent', repo: 'owner/repo', token: 'ghp_test_token_1234567890' };
+      const cwd = await create(bareRepo, 'main', 'ignore-agent', root, ctx);
+
+      // Create agent work files (should be committed)
+      await mkdir(join(cwd, 'code-golf'), { recursive: true });
+      await writeFile(join(cwd, 'code-golf', 'solution.js'), 'module.exports=n=>n.toString(16);\n');
+
+      const { commitAndPush } = await import('../src/index.js');
+      await commitAndPush(cwd, 'feat: add solution');
+
+      // Config files must be COMPLETELY ABSENT from the diff — not added,
+      // not modified, not deleted. Any trace of scaffolding in the PR diff
+      // confuses reviewer agents who flag them as "scope violations."
+      // Only agent-authored work should appear.
+      const all = execFileSync(
+        'git', ['-C', cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'],
+        { encoding: 'utf8' }
+      ).trim().split('\n');
+
+      assert.ok(all.includes('code-golf/solution.js'),
+        `agent work should be committed (got: ${all})`);
+
+      assert.ok(!all.includes('.mcp.json'),
+        `.mcp.json must NOT appear in diff at all (got: ${all})`);
+      assert.ok(!all.some(f => f.startsWith('.codex/')),
+        `.codex/ must NOT appear in diff at all (got: ${all})`);
+      assert.ok(!all.some(f => f.startsWith('.cursor/')),
+        `.cursor/ must NOT appear in diff at all (got: ${all})`);
+    });
+
+    it('scaffolding files are invisible to direct git add -A when tracked in main', async function skipWorktree() {
+      // When agents (like Codex) run `git add -A && git commit` directly
+      // instead of using commitAndPush(), scaffolding files must still be
+      // excluded. This requires git skip-worktree flags set during scaffold.
+      const setup = join(root, 'skipwt-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await mkdir(join(setup, '.codex'), { recursive: true });
+      await writeFile(join(setup, '.mcp.json'), '{"old": true}\n');
+      await writeFile(join(setup, '.codex', 'config.toml'), '[old]\n');
+      await mkdir(join(setup, '.cursor'), { recursive: true });
+      await writeFile(join(setup, '.cursor', 'mcp.json'), '{"old": true}\n');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'configs on main']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const ctx = { session: 'test', agent: 'skipwt-agent', repo: 'o/r', token: 'ghp_test' };
+      const cwd = await create(bareRepo, 'main', 'skipwt-agent', root, ctx);
+
+      // Simulate agent doing direct git operations (like Codex does)
+      await mkdir(join(cwd, 'code-golf'), { recursive: true });
+      await writeFile(join(cwd, 'code-golf', 'solution.js'), 'console.log("hello");\n');
+      execFileSync('git', ['-C', cwd, 'add', '-A']);
+      execFileSync('git', ['-C', cwd, 'commit', '-m', 'agent work']);
+
+      const files = execFileSync(
+        'git', ['-C', cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'],
+        { encoding: 'utf8' }
+      ).trim().split('\n');
+
+      assert.ok(files.includes('code-golf/solution.js'),
+        `agent work should be committed (got: ${files})`);
+      assert.ok(!files.includes('.mcp.json'),
+        `.mcp.json must NOT appear in direct git commit (got: ${files})`);
+      assert.ok(!files.some(function isCodex(f) { return f.startsWith('.codex/'); }),
+        `.codex/ must NOT appear in direct git commit (got: ${files})`);
+      assert.ok(!files.some(function isCursor(f) { return f.startsWith('.cursor/'); }),
+        `.cursor/ must NOT appear in direct git commit (got: ${files})`);
+    });
+
+    it('commitAndPush excludes .loreli-prompt-* and .loreli-task-* even when tracked in main', async function excludesPromptFiles() {
+      // A previous E2E run may have leaked prompt/task files into main.
+      // Once tracked, .gitignore cannot prevent `git add -A` from staging
+      // modifications. commitAndPush must explicitly unstage them via
+      // `git reset HEAD`, just like it does for .mcp.json and .codex/.
+      const setup = join(root, 'seed-prompt-workdir');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      // Simulate previous run leaking prompt/task files into main
+      await writeFile(join(setup, '.loreli-prompt-plan.md'), '# Old Plan\n');
+      await writeFile(join(setup, '.loreli-task-old.md'), '# Old Task\n');
+      await writeFile(join(setup, 'README.md'), 'base');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'previous run leaked prompt files']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const ctx = { session: 'test-session', agent: 'prompt-agent', repo: 'owner/repo', token: 'ghp_test_token_prompt' };
+      const cwd = await create(bareRepo, 'main', 'prompt-agent', root, ctx);
+
+      // Loreli overwrites prompt files with new content for the current run
+      await writeFile(join(cwd, '.loreli-prompt-plan.md'), '# New Plan\nImplement code golf');
+      await writeFile(join(cwd, '.loreli-task-old.md'), '# New Task\nSolve the challenge');
+
+      // Simulate agent work (should be committed)
+      await mkdir(join(cwd, 'code-golf'), { recursive: true });
+      await writeFile(join(cwd, 'code-golf', 'solution.js'), 'module.exports=n=>n+1;\n');
+
+      const { commitAndPush } = await import('../src/index.js');
+      await commitAndPush(cwd, 'feat: add solution');
+
+      const files = execFileSync(
+        'git', ['-C', cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'],
+        { encoding: 'utf8' }
+      ).trim().split('\n');
+
+      assert.ok(files.includes('code-golf/solution.js'),
+        `agent work should be committed (got: ${files})`);
+      assert.ok(!files.some(function isPrompt(f) { return f.startsWith('.loreli-prompt-'); }),
+        `.loreli-prompt-* must NOT appear in diff (got: ${files})`);
+      assert.ok(!files.some(function isTask(f) { return f.startsWith('.loreli-task-'); }),
+        `.loreli-task-* must NOT appear in diff (got: ${files})`);
+    });
+
+    it('commitAndPush stages, commits, and pushes workspace changes', async function commitPush() {
+      // No context — remote stays pointed at local bare repo so push works
+      const cwd = await create(bareRepo, 'main', 'push-agent', root);
+
+      // Create a new file (simulates agent creating code)
+      await writeFile(join(cwd, 'solution.js'), 'console.log("hello");\n');
+
+      // commitAndPush should stage, commit, and push in one call.
+      // This replaces the need for agents to run shell git commands,
+      // which fails when macOS xattr flags confuse the model.
+      const { commitAndPush } = await import('../src/index.js');
+      const result = await commitAndPush(cwd, 'feat: implement solution');
+
+      assert.ok(result.pushed, 'should report successful push');
+      assert.ok(result.sha, 'should return the commit SHA');
+      assert.equal(result.sha.length, 40, 'SHA should be 40 hex chars');
+
+      // Verify the commit exists in git log
+      const log = execFileSync(
+        'git', ['-C', cwd, 'log', '--oneline', '-1'],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.ok(log.includes('implement solution'),
+        `commit should be in log (got: ${log})`);
+    });
+
+    it('succeeds when a stale directory exists that is not a worktree of this repo', async function staleDirectory() {
+      const target = pathFor('stale-agent', root);
+
+      // Create a plain directory at the worktree target path.
+      // This simulates a stale workspace left by a different bare repo
+      // or a previous session that was interrupted mid-cleanup.
+      // git worktree remove --force will fail because this directory
+      // is not registered as a worktree of bareRepo.
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, 'leftover.txt'), 'stale');
+      assert.ok((await stat(target)).isDirectory());
+
+      // create() should succeed despite the stale directory existing.
+      // Without rm before worktree add, git refuses to create into
+      // an existing path regardless of worktree registry state.
+      const cwd = await create(bareRepo, 'main', 'stale-agent', root);
+      assert.ok((await stat(cwd)).isDirectory(), 'should create worktree despite stale directory');
+      assert.equal(cwd, target, 'should use the same path');
+
+      // The leftover file should be gone — worktree replaces the dir
+      await assert.rejects(
+        stat(join(cwd, 'leftover.txt')),
+        { code: 'ENOENT' },
+        'stale content should be cleaned out'
+      );
+    });
+  });
+
+  describe('#reset', function resetSuite() {
+    it('resets workspace branch to origin/main for a fresh start', async function resetsBranch() {
+      // Set up a bare remote with an initial commit
+      const bareRepo = join(root, 'reset-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'reset-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'initial');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Create workspace (clones from bare, creates agent-0/work branch)
+      const cwd = await create(bareRepo, 'main', 'agent-0', root);
+
+      // Simulate agent work: create a file and commit
+      await writeFile(join(cwd, 'work.txt'), 'agent output');
+      execFileSync('git', ['-C', cwd, 'add', '-A']);
+      execFileSync('git', ['-C', cwd, 'commit', '-m', 'agent work']);
+      execFileSync('git', ['-C', cwd, 'push', '-u', 'origin', 'agent-0/work']);
+
+      // Verify work.txt exists before reset
+      const before = await readFile(join(cwd, 'work.txt'), 'utf8');
+      assert.equal(before, 'agent output');
+
+      // Reset workspace for next issue
+      await reset(cwd, 'agent-0');
+
+      // work.txt should be gone — branch is back to origin/main
+      await assert.rejects(stat(join(cwd, 'work.txt')), { code: 'ENOENT' },
+        'reset should remove agent work files');
+
+      // README.md from main should still exist
+      const readme = await readFile(join(cwd, 'README.md'), 'utf8');
+      assert.equal(readme, 'initial');
+
+      // Branch name should still be agent-0/work
+      const branch = execFileSync('git', ['-C', cwd, 'branch', '--show-current']).toString().trim();
+      assert.equal(branch, 'agent-0/work');
+    });
+
+    it('creates per-issue branch when issue number is provided', async function perIssueBranch() {
+      const bareRepo = join(root, 'issue-branch-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'issue-branch-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'initial');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const cwd = await create(bareRepo, 'main', 'agent-0', root);
+
+      // Reset with issue number should create per-issue branch
+      await reset(cwd, 'agent-0', 42);
+
+      const branch = execFileSync('git', ['-C', cwd, 'branch', '--show-current']).toString().trim();
+      assert.equal(branch, 'agent-0/issue-42',
+        'reset with issue number should create agent-0/issue-N branch');
+    });
+
+    it('updates local main to match origin/main after reset', async function localMainFresh() {
+      const bareRepo = join(root, 'main-fresh-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'main-fresh-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'initial');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Create workspace — local main tracks origin/main at "initial"
+      const cwd = await create(bareRepo, 'main', 'agent-0', root);
+
+      // Simulate external PR merge: push a new commit to main via setup
+      await writeFile(join(setup, 'code-golf.js'), 'solution');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'merge PR']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Reset workspace — should fetch the new commit AND update local main
+      await reset(cwd, 'agent-0', 99);
+
+      // The local main branch must point to the same commit as origin/main.
+      // If it doesn't, `git diff main...branch` will show stale results
+      // and reviewer agents will see incorrect diffs (Bug 21).
+      const localMain = execFileSync('git', ['-C', cwd, 'rev-parse', 'main']).toString().trim();
+      const originMain = execFileSync('git', ['-C', cwd, 'rev-parse', 'origin/main']).toString().trim();
+      assert.equal(localMain, originMain,
+        'local main must match origin/main after reset — stale main causes reviewer diff errors');
+    });
+
+    it('falls back to name/work branch when no issue number provided', async function fallbackBranch() {
+      const bareRepo = join(root, 'fallback-branch-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'fallback-branch-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'initial');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const cwd = await create(bareRepo, 'main', 'agent-0', root);
+
+      // Reset without issue number should use fallback branch
+      await reset(cwd, 'agent-0');
+
+      const branch = execFileSync('git', ['-C', cwd, 'branch', '--show-current']).toString().trim();
+      assert.equal(branch, 'agent-0/work',
+        'reset without issue number should fall back to agent-0/work');
     });
   });
 
