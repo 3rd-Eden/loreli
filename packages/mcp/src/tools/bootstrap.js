@@ -52,6 +52,26 @@ export default {
       check.repo(args.repo);
       if (args.theme) check.theme(args.theme);
       const { repo } = args;
+
+      // Agent MCP servers (spawned from .mcp.json by Claude Code, Codex, etc.)
+      // are hydrated from env vars during _hydrate(). If a session ID is
+      // already set, this is an agent server — not a parent orchestrator.
+      // Re-bootstrapping would overwrite the session context and break
+      // the agent's ability to resolve its identity and task.
+      if (ctx.sessionId && ctx.agentName) {
+        log.info(`bootstrap skipped: agent server for ${ctx.agentName} (session: ${ctx.sessionId})`);
+        return {
+          content: [{
+            type: 'text',
+            text: [
+              `This is an agent server for ${ctx.agentName} — bootstrap is not needed.`,
+              'Your session, identity, and repository context are already configured.',
+              'Use the plan, pr, and comment tools to interact with the repository.'
+            ].join('\n')
+          }]
+        };
+      }
+
       log.info(`bootstrapping: ${repo}`);
 
       // 0. Create hub if not yet attached (token comes from env or config)
@@ -152,10 +172,14 @@ export default {
       // 6. Ensure agent labels exist in the repo
       let ensuredLabels = [];
       if (config.get('labels.track') !== false) {
-        const labelNames = ['loreli', 'role:planner', 'role:action', 'role:reviewer'];
+        const labelNames = [
+          'loreli',
+          'loreli:planner', 'loreli:action', 'loreli:reviewer',
+          'loreli:approved', 'loreli:changes-requested'
+        ];
         for (const backend of backends) {
           if (backend.provider && backend.provider !== 'unknown') {
-            labelNames.push(`provider:${backend.provider}`);
+            labelNames.push(`loreli:${backend.provider}`);
           }
         }
         // Include user-configured extra labels
@@ -211,6 +235,14 @@ export default {
       // Register planner workflow reactor handlers
       if (ctx.planner && ctx.orchestrator) {
         const handlers = ctx.planner.reactor();
+        for (const [name, handler] of Object.entries(handlers)) {
+          ctx.orchestrator.register(name, handler);
+        }
+      }
+
+      // Register action workflow reactor handlers (dispatch dormant agents)
+      if (ctx.action && ctx.orchestrator) {
+        const handlers = ctx.action.reactor();
         for (const [name, handler] of Object.entries(handlers)) {
           ctx.orchestrator.register(name, handler);
         }

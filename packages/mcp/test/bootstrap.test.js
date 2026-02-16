@@ -52,9 +52,11 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
     const labels = await loreli.ctx.hub.labels(TEST_REPO);
     const names = labels.map(function n(l) { return l.name; });
     assert.ok(names.includes('loreli'), 'Should have loreli label');
-    assert.ok(names.includes('role:planner'), 'Should have role:planner label');
-    assert.ok(names.includes('role:action'), 'Should have role:action label');
-    assert.ok(names.includes('role:reviewer'), 'Should have role:reviewer label');
+    assert.ok(names.includes('loreli:planner'), 'Should have loreli:planner label');
+    assert.ok(names.includes('loreli:action'), 'Should have loreli:action label');
+    assert.ok(names.includes('loreli:reviewer'), 'Should have loreli:reviewer label');
+    assert.ok(names.includes('loreli:approved'), 'Should have loreli:approved label');
+    assert.ok(names.includes('loreli:changes-requested'), 'Should have loreli:changes-requested label');
   });
 
   it('is idempotent on re-run', async function idempotent() {
@@ -64,6 +66,30 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
     });
     assert.ok(!result.isError, `Re-bootstrap failed: ${result.content?.[0]?.text}`);
     assert.ok(result.content[0].text.includes('Bootstrapped'));
+  });
+
+  it('is a no-op when server is already hydrated as an agent server', async function agentNoOp() {
+    // Simulate agent server hydration: set sessionId on ctx as _hydrate() would
+    const originalSessionId = loreli.ctx.sessionId;
+    loreli.ctx.sessionId = 'agent-hydrated-session-12345';
+    loreli.ctx.agentName = 'megatron-0';
+
+    const result = await client.callTool({
+      name: 'bootstrap',
+      arguments: { repo: TEST_REPO }
+    });
+
+    assert.ok(!result.isError, `Bootstrap should not error: ${result.content?.[0]?.text}`);
+    const text = result.content[0].text;
+    assert.ok(text.includes('agent server'), 'Should indicate this is an agent server');
+
+    // Session ID should NOT have been overwritten
+    assert.equal(loreli.ctx.sessionId, 'agent-hydrated-session-12345',
+      'Bootstrap should not overwrite the hydrated session ID');
+
+    // Restore original state for subsequent tests
+    loreli.ctx.sessionId = originalSessionId;
+    loreli.ctx.agentName = null;
   });
 
   it('gate returns auto-merge when no reviewers configured', async function gateAutoMerge() {

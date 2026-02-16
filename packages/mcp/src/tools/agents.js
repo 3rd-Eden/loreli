@@ -1,5 +1,5 @@
 import { Session, models } from 'loreli/agent';
-import { prepare } from 'loreli/workspace';
+import { prepare, pathFor, mirror, create as createWorktree } from 'loreli/workspace';
 import { definitions } from 'loreli/hub';
 import { logger } from 'loreli/log';
 import { check } from 'loreli/config';
@@ -103,8 +103,30 @@ export default {
 
         log.debug(`resolved backend: ${backendName} for identity ${identity.name}`);
 
-        const cwd = repo ? `/tmp/loreli-${identity.name}` : process.cwd();
-        await prepare(cwd);
+        const denied = ctx.config?.get?.('agents.disallowedTools') ?? [];
+        const wsContext = ctx.sessionId ? {
+          session: ctx.sessionId,
+          agent: identity.name,
+          repo,
+          home: ctx.storage?.home,
+          token: process.env.GITHUB_TOKEN,
+          denied
+        } : undefined;
+
+        // When we have full orchestration context, create a git worktree
+        // from a shared bare mirror. The agent starts with the repo
+        // already checked out — no cloning needed. Falls back to plain
+        // config scaffolding for sampling backends or when repo is unknown.
+        let cwd;
+        if (wsContext?.repo && wsContext?.home && backendName !== 'sampling') {
+          const url = `https://github.com/${repo}.git`;
+          const bare = await mirror(url, { home: wsContext.home, token: wsContext.token });
+          cwd = await createWorktree(bare, 'HEAD', identity.name, undefined, wsContext);
+          log.info(`worktree ready at ${cwd} from mirror of ${repo}`);
+        } else {
+          cwd = repo ? pathFor(identity.name) : process.cwd();
+          await prepare(cwd, wsContext);
+        }
 
         // Build prompt from the workflow's template for this role
         const workflow = { planner: ctx.planner, action: ctx.action, reviewer: ctx.review }[role];
@@ -121,7 +143,23 @@ export default {
         // SamplingBackend needs the MCP SDK Server for createMessage().
         const opts = { identity, role, cwd, model: modelAlias, prompt, config: ctx.config };
         if (backendName === 'sampling') opts.server = ctx.server?.server;
+        if (wsContext) opts.context = wsContext;
         const agent = ctx.backendRegistry.create(backendName, opts);
+
+        // Persist session data BEFORE spawn so the agent's MCP server
+        // subprocess can hydrate from storage on startup. The agent
+        // process starts during spawn() and immediately reads session
+        // data via _hydrate() — a race condition if we save afterward.
+        if (ctx.sessionId) {
+          const session = new Session({
+            identity: identity.toJSON(),
+            role,
+            backend: backendName,
+            paneId: null, // not yet known — updated after spawn
+            repo: ctx.repo
+          });
+          await ctx.storage.save(ctx.sessionId, identity.name, session.toJSON());
+        }
 
         // Spawn via orchestrator (has its own internal rollback)
         await ctx.orchestrator.spawn(agent);
@@ -162,59 +200,73 @@ export default {
     }
   },
 
-  list_agents: {
-    title: 'List Agents',
-    description: 'Show all agents with their state, identity, role, and current work.',
-    schema: { type: 'object', properties: {} },
-
-    /**
-     * @param {object} _args - Tool arguments (none).
-     * @param {object} ctx - Execution context.
-     * @returns {Promise<object>} Agent list.
-     */
-    async exec(_args, ctx) {
-      const agents = [...ctx.orchestrator.agents.entries()];
-
-      if (!agents.length) {
-        return { content: [{ type: 'text', text: 'No agents registered.' }] };
-      }
-
-      const lines = agents.map(function format([name, agent]) {
-        return [
-          name,
-          agent.identity?.faction ?? 'unknown',
-          agent.identity?.provider ?? 'unknown',
-          agent.role ?? 'unknown',
-          agent.state ?? 'unknown'
-        ].join(' | ');
-      });
-
-      return {
-        content: [{
-          type: 'text',
-          text: `Name | Faction | Provider | Role | State\n${lines.join('\n')}`
-        }]
-      };
-    }
-  },
-
-  health_check: {
-    title: 'Health Check',
-    description: 'Query whether a specific agent (or all agents) is alive and responsive. Returns state, last activity, and pane status.',
+  agents: {
+    title: 'Agents',
+    description: [
+      'Query the state of your agent team. Use this to list all registered agents',
+      'or check whether a specific agent is alive and responsive.',
+      '',
+      'Actions:',
+      '- "list": Show all agents with their name, faction, provider, role, and state.',
+      '- "check": Query liveness of a specific agent (provide name) or all agents.',
+      '  Returns health status including alive flag, state, and pane ID.'
+    ].join('\n'),
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Agent identity name. Omit to check all agents.' }
-      }
+        action: {
+          type: 'string',
+          description: 'Operation: "list" or "check".',
+          enum: ['list', 'check']
+        },
+        name: { type: 'string', description: 'Agent identity name (required for single-agent check, omit for all).' }
+      },
+      required: ['action']
     },
 
     /**
      * @param {object} args - Tool arguments.
      * @param {object} ctx - Execution context.
-     * @returns {Promise<object>} Health report.
+     * @returns {Promise<object>} Agent list or health report.
      */
     async exec(args, ctx) {
+      const { action } = args;
+
+      if (action !== 'list' && action !== 'check') {
+        return {
+          content: [{ type: 'text', text: `Unknown action: "${action}". Valid: list, check` }],
+          isError: true
+        };
+      }
+
       if (args.name) check.name(args.name);
+
+      if (action === 'list') {
+        const agents = [...ctx.orchestrator.agents.entries()];
+
+        if (!agents.length) {
+          return { content: [{ type: 'text', text: 'No agents registered.' }] };
+        }
+
+        const lines = agents.map(function format([name, agent]) {
+          return [
+            name,
+            agent.identity?.faction ?? 'unknown',
+            agent.identity?.provider ?? 'unknown',
+            agent.role ?? 'unknown',
+            agent.state ?? 'unknown'
+          ].join(' | ');
+        });
+
+        return {
+          content: [{
+            type: 'text',
+            text: `Name | Faction | Provider | Role | State\n${lines.join('\n')}`
+          }]
+        };
+      }
+
+      // action === 'check'
       const orch = ctx.orchestrator;
 
       if (args.name) {
@@ -256,28 +308,53 @@ export default {
     }
   },
 
-  shutdown_agent: {
-    title: 'Shutdown Agent',
-    description: 'Initiate graceful shutdown: sends request, agent finishes current work, responds, then cleanup. Escalates to force_kill after timeout.',
+  stop: {
+    title: 'Stop Agent',
+    description: [
+      'Stop an agent by name. Use "shutdown" for graceful termination (agent finishes',
+      'current work, then cleans up) or "kill" for immediate forced termination of a',
+      'stuck or misbehaving agent. Graceful shutdown escalates to kill after timeout.',
+      '',
+      'Actions:',
+      '- "shutdown": Graceful stop. Agent completes current task, responds, then exits.',
+      '- "kill": Immediate forced termination. Kills tmux pane, cleans up session. Last resort.'
+    ].join('\n'),
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Agent identity name to shut down.' }
+        action: {
+          type: 'string',
+          description: 'Operation: "shutdown" or "kill".',
+          enum: ['shutdown', 'kill']
+        },
+        name: { type: 'string', description: 'Agent identity name to stop.' }
       },
-      required: ['name']
+      required: ['action', 'name']
     },
 
     /**
      * @param {object} args - Tool arguments.
      * @param {object} ctx - Execution context.
-     * @returns {Promise<object>} Shutdown result.
+     * @returns {Promise<object>} Stop result.
      */
     async exec(args, ctx) {
-      check.name(args.name);
-      const { name } = args;
+      const { action, name } = args;
+
+      if (action !== 'shutdown' && action !== 'kill') {
+        return {
+          content: [{ type: 'text', text: `Unknown action: "${action}". Valid: shutdown, kill` }],
+          isError: true
+        };
+      }
+
+      check.name(name);
 
       try {
-        await ctx.orchestrator.shutdown(name);
+        if (action === 'shutdown') {
+          await ctx.orchestrator.shutdown(name);
+        } else {
+          await ctx.orchestrator.kill(name);
+        }
       } catch (err) {
         return { content: [{ type: 'text', text: err.message }], isError: true };
       }
@@ -294,52 +371,9 @@ export default {
         } catch { /* storage update is best-effort */ }
       }
 
+      const verb = action === 'shutdown' ? 'shut down' : 'force killed';
       return {
-        content: [{ type: 'text', text: `Agent "${name}" shut down successfully.` }]
-      };
-    }
-  },
-
-  force_kill: {
-    title: 'Force Kill',
-    description: 'Immediately terminate a stuck or misbehaving agent. Kills tmux pane, cleans up session. Last resort.',
-    schema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: 'Agent identity name to force kill.' }
-      },
-      required: ['name']
-    },
-
-    /**
-     * @param {object} args - Tool arguments.
-     * @param {object} ctx - Execution context.
-     * @returns {Promise<object>} Kill result.
-     */
-    async exec(args, ctx) {
-      check.name(args.name);
-      const { name } = args;
-
-      try {
-        await ctx.orchestrator.kill(name);
-      } catch (err) {
-        return { content: [{ type: 'text', text: err.message }], isError: true };
-      }
-
-      // Update storage to reflect killed state
-      if (ctx.sessionId) {
-        try {
-          const data = await ctx.storage.load(ctx.sessionId, name);
-          if (data) {
-            data.state = 'dormant';
-            data.lastActivity = new Date().toISOString();
-            await ctx.storage.save(ctx.sessionId, name, data);
-          }
-        } catch { /* storage update is best-effort */ }
-      }
-
-      return {
-        content: [{ type: 'text', text: `Agent "${name}" force killed.` }]
+        content: [{ type: 'text', text: `Agent "${name}" ${verb} successfully.` }]
       };
     }
   }

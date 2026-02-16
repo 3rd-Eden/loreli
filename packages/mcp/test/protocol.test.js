@@ -72,9 +72,10 @@ describe('MCP protocol integration', function mcpProtocol() {
       const names = tools.map(function name(t) { return t.name; });
 
       for (const expected of [
-        'bootstrap', 'environment', 'add_agent', 'list_agents',
-        'start_planning', 'start_work', 'escalate', 'team_status',
-        'gate', 'watch', 'health_check', 'shutdown_agent', 'force_kill'
+        'bootstrap', 'environment', 'add_agent', 'agents',
+        'start_planning', 'start_work', 'team_status',
+        'gate', 'watch', 'stop',
+        'plan', 'pr', 'comment'
       ]) {
         assert.ok(names.includes(expected), `should include ${expected}`);
       }
@@ -87,6 +88,27 @@ describe('MCP protocol integration', function mcpProtocol() {
         assert.equal(typeof tool.description, 'string');
         assert.ok(tool.inputSchema);
       }
+    });
+  });
+
+  describe('#listPrompts', function listPrompts() {
+    it('returns an empty list without -32601 error', async function emptyPromptsList() {
+      // MCP clients (especially Claude Code) call listPrompts as part of
+      // server discovery. If the server declares prompts capability but
+      // has no handler registered, the client gets a -32601 "Method not
+      // found" error which it treats as a server failure.
+      const { prompts } = await client.listPrompts();
+      assert.ok(Array.isArray(prompts), 'should return prompts array');
+      assert.equal(prompts.length, 0, 'should be empty when none registered');
+    });
+  });
+
+  describe('#listResources', function listResources() {
+    it('returns an empty list without -32601 error', async function emptyResourcesList() {
+      // Same as prompts — declared in capabilities, must have a handler.
+      const { resources } = await client.listResources();
+      assert.ok(Array.isArray(resources), 'should return resources array');
+      assert.equal(resources.length, 0, 'should be empty when none registered');
     });
   });
 
@@ -122,13 +144,13 @@ describe('MCP protocol integration', function mcpProtocol() {
       assert.ok(result.content[0].text.includes('bootstrap'));
     });
 
-    it('escalate returns error when hub not initialized', async function escalateNoHub() {
+    it('plan tool returns hub-not-initialized error without bootstrap', async function planNoHub() {
       const result = await client.callTool({
-        name: 'escalate',
-        arguments: { title: 'Bug', body: 'Details', repo: 'owner/repo' }
+        name: 'plan',
+        arguments: { action: 'create', title: 'Bug', body: 'Details' }
       });
       assert.ok(result.isError);
-      assert.ok(result.content[0].text.includes('bootstrap'));
+      assert.ok(result.content[0].text.includes('Hub not initialized'));
     });
   });
 
@@ -143,31 +165,110 @@ describe('MCP protocol integration', function mcpProtocol() {
       assert.ok(result.isError, `Expected error but got: ${result.content[0].text}`);
     });
 
-    it('health_check returns not-found for unknown agent', async function healthUnknown() {
+    it('agents/check returns not-found for unknown agent', async function healthUnknown() {
       const result = await client.callTool({
-        name: 'health_check',
-        arguments: { name: 'nonexistent-0' }
+        name: 'agents',
+        arguments: { action: 'check', name: 'nonexistent-0' }
       });
       assert.ok(result.isError);
       assert.ok(result.content[0].text.includes('not found'));
     });
 
-    it('shutdown_agent returns error for unknown agent', async function shutdownUnknown() {
+    it('stop/shutdown returns error for unknown agent', async function shutdownUnknown() {
       const result = await client.callTool({
-        name: 'shutdown_agent',
-        arguments: { name: 'nonexistent-0' }
+        name: 'stop',
+        arguments: { action: 'shutdown', name: 'nonexistent-0' }
       });
       assert.ok(result.isError);
       assert.ok(result.content[0].text.includes('not found'));
     });
 
-    it('force_kill returns error for unknown agent', async function forceKillUnknown() {
+    it('stop/kill returns error for unknown agent', async function forceKillUnknown() {
       const result = await client.callTool({
-        name: 'force_kill',
-        arguments: { name: 'nonexistent-0' }
+        name: 'stop',
+        arguments: { action: 'kill', name: 'nonexistent-0' }
       });
       assert.ok(result.isError);
       assert.ok(result.content[0].text.includes('not found'));
+    });
+  });
+
+  describe('hydration gate', function hydrationGate() {
+    it('client can list tools before hydration finishes', async function toolsBeforeHydration() {
+      // Force hydration code path by setting session env vars.
+      // _hydrate() will do actual I/O (storage.load), creating a real
+      // async gap where the server must already have tools registered.
+      const origSession = process.env.LORELI_SESSION;
+      const origAgent = process.env.LORELI_AGENT;
+      process.env.LORELI_SESSION = 'gate-test-session';
+      process.env.LORELI_AGENT = 'gate-test-agent';
+
+      try {
+        const gateTmpDir = await createTmpDir('loreli-gate-');
+        const l = new Loreli({ home: gateTmpDir });
+
+        // Connect transport BEFORE awaiting prepared — simulating a
+        // client connecting while hydration is still in progress.
+        const [ct, st] = InMemoryTransport.createLinkedPair();
+        await l.server.connect(st);
+
+        const c = new Client({ name: 'eager', version: '0.0.0' });
+        await c.connect(ct);
+
+        // Tools should be listable even before hydration resolves.
+        // Currently fails: tools are registered after hydration,
+        // so the server has no ListToolsRequestSchema handler yet.
+        const { tools } = await c.listTools();
+        assert.ok(tools.length > 0, 'tools should be available before hydration');
+
+        // Wait for hydration so cleanup is safe
+        await l.prepared;
+
+        await c.close();
+        await rm(gateTmpDir, { recursive: true, force: true });
+      } finally {
+        if (origSession !== undefined) process.env.LORELI_SESSION = origSession;
+        else delete process.env.LORELI_SESSION;
+        if (origAgent !== undefined) process.env.LORELI_AGENT = origAgent;
+        else delete process.env.LORELI_AGENT;
+      }
+    });
+
+    it('tool exec still works after hydration gate clears', async function execAfterGate() {
+      // Even when tools are registered eagerly (before hydration),
+      // execution should work correctly once hydration is done.
+      // The exec wrapper gates on this.prepared before running tool.exec().
+      const origSession = process.env.LORELI_SESSION;
+      const origAgent = process.env.LORELI_AGENT;
+      process.env.LORELI_SESSION = 'gate-exec-session';
+      process.env.LORELI_AGENT = 'gate-exec-agent';
+
+      try {
+        const gateTmpDir = await createTmpDir('loreli-gate-exec-');
+        const l = new Loreli({ home: gateTmpDir });
+
+        const [ct, st] = InMemoryTransport.createLinkedPair();
+        await l.server.connect(st);
+
+        const c = new Client({ name: 'gate-exec', version: '0.0.0' });
+        await c.connect(ct);
+
+        // Call a tool — should succeed after hydration gate clears
+        const result = await c.callTool({ name: 'environment', arguments: {} });
+        assert.ok(!result.isError, 'tool should execute after hydration completes');
+
+        const data = JSON.parse(result.content[0].text);
+        assert.ok(Array.isArray(data.backends));
+
+        await l.prepared;
+        await c.close();
+        await rm(gateTmpDir, { recursive: true, force: true });
+      } finally {
+        if (origSession !== undefined) process.env.LORELI_SESSION = origSession;
+        else delete process.env.LORELI_SESSION;
+        if (origAgent !== undefined) process.env.LORELI_AGENT = origAgent;
+        else delete process.env.LORELI_AGENT;
+      }
     });
   });
 

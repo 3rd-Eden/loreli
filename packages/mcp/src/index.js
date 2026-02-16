@@ -124,6 +124,7 @@ export class Loreli {
     this._tools = { ...this._tools, ...tools };
     const registered = this._tools;
     const ctx = this.ctx;
+    const prepared = this.prepared;
 
     this.server.setRequestHandler(
       ListToolsRequestSchema,
@@ -152,6 +153,12 @@ export class Loreli {
             isError: true
           };
         }
+
+        // Gate execution on hydration — tools are registered eagerly so
+        // clients can list them, but execution requires hydrated ctx
+        // (hub, config, identity). If hydration is still in progress,
+        // the call blocks here until it completes.
+        await prepared;
 
         try {
           // Pass ctx directly so tools can mutate shared state (e.g.
@@ -264,14 +271,130 @@ export class Loreli {
       clientVersion: null,
       config: null,
       repo: null,
-      boardId: null,
+      categoryId: null,
       sessionId: null,
       server: this
     };
 
+    // Register tools, prompts, and resources BEFORE hydration so MCP
+    // clients can list capabilities immediately after connecting.
+    // Tool execution is gated on this.prepared (see tools() wrapper),
+    // so calling a tool before hydration finishes will block until ready
+    // rather than returning a -32601 "Method not found" error.
     const tools = allTools();
     this.tools(tools);
+
+    // Register empty prompts and resources handlers so MCP clients
+    // don't get -32601 errors when listing them. The server declares
+    // these capabilities in its constructor; without handlers the SDK
+    // returns "Method not found" which clients treat as a server failure.
+    this.prompts({});
+    this.resources({});
+
     this._hookInitialized();
+
+    // Hydrate agent context from session storage when env vars are present.
+    // These are injected by workspace.prepare() into each agent's .mcp.json
+    // so the agent's MCP server knows its identity without parameters.
+    // Runs AFTER tool registration so clients aren't blocked.
+    await this._hydrate(storage);
+  }
+
+  /**
+   * Hydrate ctx from persisted session storage when agent env vars are set.
+   *
+   * Reads LORELI_SESSION and LORELI_AGENT from process.env, loads the
+   * agent's stored state, and populates ctx fields. This enables agent
+   * tools to resolve repo, identity, role, and task context server-side
+   * without requiring the agent to pass identifiers as parameters.
+   *
+   * @param {Storage} storage - Session storage instance.
+   * @returns {Promise<void>}
+   */
+  async _hydrate(storage) {
+    const sessionId = process.env.LORELI_SESSION;
+    const agentName = process.env.LORELI_AGENT;
+    if (!sessionId || !agentName) return;
+
+    this.ctx.sessionId = sessionId;
+    this.ctx.agentName = agentName;
+
+    const data = await storage.load(sessionId, agentName);
+    if (data) {
+      this.ctx.repo = data.repo ?? process.env.LORELI_REPO ?? null;
+      if (data.identity) {
+        // Identity.toJSON() stores `name` as full name and `character`
+        // as the raw character. The constructor expects `name` = character.
+        const raw = data.identity;
+        this.ctx.clientIdentity = new Identity({
+          name: raw.character ?? raw.name,
+          instance: raw.instance ?? 0,
+          faction: raw.faction,
+          provider: raw.provider,
+          model: raw.model,
+          theme: raw.theme
+        });
+      }
+      log.info(`agent context hydrated: ${agentName} (session: ${sessionId}, repo: ${this.ctx.repo})`);
+    } else {
+      // Fallback to env var when storage has no data yet (first startup)
+      this.ctx.repo = process.env.LORELI_REPO ?? null;
+      log.warn(`agent session data not found for ${agentName} in ${sessionId}, using env fallback`);
+    }
+
+    // Agent MCP servers need a working hub for plan/pr/comment tools.
+    // The host process sets up the hub via bootstrap, but agent
+    // subprocesses never call bootstrap — they hydrate from env vars
+    // instead. Create the hub here so agent tools work immediately.
+    await this._hydrateHub();
+  }
+
+  /**
+   * Create a GitHubHub for agent MCP servers.
+   *
+   * Uses GITHUB_TOKEN from the environment (inherited from the parent
+   * process that spawned this agent). If no token is available, the
+   * hub stays null and tools that need it will return clear errors.
+   *
+   * Also loads the loreli.yml config from the target repo when possible
+   * so agent tools have access to labels, merge settings, etc.
+   *
+   * @returns {Promise<void>}
+   */
+  async _hydrateHub() {
+    const token = process.env.GITHUB_TOKEN;
+    if (!token) {
+      log.debug('no GITHUB_TOKEN — agent hub not created');
+      return;
+    }
+
+    try {
+      const { GitHubHub } = await import('loreli/hub');
+      this.ctx.hub = new GitHubHub({ token });
+
+      // Wire hub to workflows so agent tools that delegate work
+      if (this.ctx.planner) this.ctx.planner.hub = this.ctx.hub;
+      if (this.ctx.action) this.ctx.action.hub = this.ctx.hub;
+      if (this.ctx.review) this.ctx.review.hub = this.ctx.hub;
+
+      log.info('agent hub created from GITHUB_TOKEN');
+    } catch (err) {
+      log.warn(`agent hub creation failed: ${err.message}`);
+    }
+
+    // Load config from loreli.yml when repo is known
+    if (this.ctx.repo && this.ctx.hub) {
+      try {
+        const { Config } = await import('loreli/config');
+        const config = new Config();
+        await config.load(this.ctx.hub, this.ctx.repo);
+        this.ctx.config = config;
+        this.ctx.orchestrator.cfg = config;
+        log.info(`agent config loaded from ${this.ctx.repo}/loreli.yml`);
+      } catch (err) {
+        log.debug(`agent config load skipped: ${err.message}`);
+      }
+    }
   }
 
   /**
@@ -327,7 +450,11 @@ export class Loreli {
    * @returns {Promise<Server>} The connected server.
    */
   async start(transport) {
-    await this.prepared;
+    // Do NOT await this.prepared here — tool schemas are registered
+    // eagerly so clients can list them immediately. Tool execution
+    // gates on this.prepared internally (see hydration gate in tools()).
+    // Blocking here would delay the transport connection until hydration
+    // finishes, which defeats the purpose of eager registration.
 
     if (!transport) {
       const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');

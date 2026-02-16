@@ -42,7 +42,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
   // ── Agent lifecycle tools ──────────────────────────────
 
-  describe('#list_agents', function listAgentsTool() {
+  describe('#agents (action=list)', function listAgentsTool() {
     let tmpDir;
     let storage;
 
@@ -67,7 +67,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       await orch.spawn(agent);
 
       const ctx = { orchestrator: orch };
-      const result = await tools.list_agents.exec({}, ctx);
+      const result = await tools.agents.exec({ action: 'list' }, ctx);
       assert.ok(result.content[0].text.includes(agent.identity.name));
       assert.ok(result.content[0].text.includes('action'));
       assert.ok(result.content[0].text.includes('spawned'));
@@ -76,7 +76,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
   });
 
-  describe('#health_check', function healthCheckTool() {
+  describe('#agents (action=check)', function healthCheckTool() {
     let tmpDir;
     let storage;
 
@@ -101,7 +101,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       await orch.spawn(agent);
 
       const ctx = { orchestrator: orch };
-      const result = await tools.health_check.exec({ name: agent.identity.name }, ctx);
+      const result = await tools.agents.exec({ action: 'check', name: agent.identity.name }, ctx);
       const parsed = JSON.parse(result.content[0].text);
       assert.equal(parsed.name, agent.identity.name);
       assert.equal(parsed.alive, true);
@@ -124,7 +124,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       await orch.spawn(a2);
 
       const ctx = { orchestrator: orch };
-      const result = await tools.health_check.exec({}, ctx);
+      const result = await tools.agents.exec({ action: 'check' }, ctx);
       const parsed = JSON.parse(result.content[0].text);
       assert.ok(Array.isArray(parsed));
       assert.equal(parsed.length, 2);
@@ -134,7 +134,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
   });
 
-  describe('#shutdown_agent', function shutdownTool() {
+  describe('#stop (action=shutdown)', function shutdownTool() {
     let tmpDir;
     let storage;
 
@@ -165,7 +165,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       await storage.save(sid, agent.identity.name, { identity: { name: agent.identity.name }, state: 'spawned' });
 
       const ctx = { orchestrator: orch, storage, sessionId: sid };
-      const result = await tools.shutdown_agent.exec({ name: agent.identity.name }, ctx);
+      const result = await tools.stop.exec({ action: 'shutdown', name: agent.identity.name }, ctx);
       assert.ok(result.content[0].text.includes('shut down'));
 
       const loaded = await storage.load(sid, agent.identity.name);
@@ -173,7 +173,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
   });
 
-  describe('#force_kill', function forceKillTool() {
+  describe('#stop (action=kill)', function forceKillTool() {
     let tmpDir;
     let storage;
 
@@ -202,7 +202,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       await storage.save(sid, agent.identity.name, { identity: { name: agent.identity.name }, state: 'spawned' });
 
       const ctx = { orchestrator: orch, storage, sessionId: sid };
-      const result = await tools.force_kill.exec({ name: agent.identity.name }, ctx);
+      const result = await tools.stop.exec({ action: 'kill', name: agent.identity.name }, ctx);
       assert.ok(result.content[0].text.includes('force killed'));
 
       const loaded = await storage.load(sid, agent.identity.name);
@@ -438,7 +438,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
         hub, identityRegistry: registry,
         backendRegistry: backends, storage
       });
-      const ctx = { hub, orchestrator: orch, planner: new PlannerWorkflow(orch, hub), boardId: null };
+      const ctx = { hub, orchestrator: orch, planner: new PlannerWorkflow(orch, hub), categoryId: null };
       await assert.rejects(
         () => tools.start_planning.exec({ repo: TEST_REPO, objective: 'test' }, ctx),
         { message: /No planner/ }
@@ -458,7 +458,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const agent = await createAgent(backends, registry, 'planner', 'anthropic');
       await orch.spawn(agent);
 
-      const ctx = { hub, orchestrator: orch, planner: new PlannerWorkflow(orch, hub), boardId: null };
+      const ctx = { hub, orchestrator: orch, planner: new PlannerWorkflow(orch, hub), categoryId: null };
       const result = await tools.start_planning.exec({ repo: TEST_REPO, objective: 'Add auth' }, ctx);
       assert.ok(result.content[0].text.includes('Planning initiated'));
       assert.ok(result.content[0].text.includes('Add auth'));
@@ -508,60 +508,9 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
   });
 
-  // ── Escalate tool ──────────────────────────────────────
-
-  describe('#escalate', function escalateTool() {
-    it('returns error when hub not initialized', async function noHub() {
-      const ctx = { hub: null, boardId: null };
-      const result = await tools.escalate.exec(
-        { title: 'T', body: 'B', repo: 'owner/repo' }, ctx
-      );
-      assert.ok(result.isError);
-      assert.ok(result.content[0].text.includes('bootstrap'));
-    });
-
-    it('returns error when planner not initialized', async function noPlanner() {
-      const ctx = { hub: createHub(), planner: null };
-      const result = await tools.escalate.exec(
-        { title: 'T', body: 'B', repo: 'owner/repo' }, ctx
-      );
-      assert.ok(result.isError);
-      assert.ok(result.content[0].text.includes('Planner'));
-    });
-
-    it('creates a draft on the project board (real GitHub)', async function escalateCreates(t) {
-      if (skipWithoutToken(t)) return;
-      const hub = createHub();
-      const orch = new Orchestrator({
-        hub, identityRegistry: new Registry(),
-        backendRegistry: new BackendRegistry(), storage: new Storage()
-      });
-      const planner = new PlannerWorkflow(orch, hub);
-      const ctx = { hub, planner, clientIdentity: testIdentity() };
-      const result = await tools.escalate.exec(
-        { title: `escalation-test-${Date.now()}`, body: 'Test escalation', repo: TEST_REPO },
-        ctx
-      );
-      assert.ok(result.content[0].text.includes('Escalated'));
-    });
-
-    it('returns error when no identity available', async function escalateNoIdentity(t) {
-      if (skipWithoutToken(t)) return;
-      const hub = createHub();
-      const orch = new Orchestrator({
-        hub, identityRegistry: new Registry(),
-        backendRegistry: new BackendRegistry(), storage: new Storage()
-      });
-      const planner = new PlannerWorkflow(orch, hub);
-      const ctx = { hub, planner, clientIdentity: null };
-      const result = await tools.escalate.exec(
-        { title: 'Test', body: 'Test', repo: TEST_REPO },
-        ctx
-      );
-      assert.ok(result.isError);
-      assert.ok(result.content[0].text.includes('identity'));
-    });
-  });
+  // ── Escalate and Propose tests removed ──────────────────
+  // These tools have been consolidated into the `plan` agent tool.
+  // See #plan (agent tool) test suite above for coverage.
 
   // ── Watch tool ─────────────────────────────────────────
 
@@ -711,6 +660,51 @@ describe('tool handlers (direct exec)', function directToolExec() {
       }
     });
 
+    it('saves session data before spawn so agent MCP server can hydrate', async function savesBeforeSpawn(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const sid = `add-pre-save-${Date.now()}`;
+      await storage.init(sid);
+
+      // Intercept spawn to check storage state at spawn time
+      const originalSpawn = orch.spawn.bind(orch);
+      let dataAtSpawnTime = null;
+      orch.spawn = async function interceptedSpawn(agent) {
+        // Check if session data exists BEFORE spawn completes
+        dataAtSpawnTime = await storage.load(sid, agent.identity.name);
+        return originalSpawn(agent);
+      };
+
+      const ctx = {
+        identityRegistry: registry,
+        backendRegistry: backends,
+        orchestrator: orch,
+        repo: 'owner/repo',
+        config: null,
+        sessionId: sid,
+        storage,
+        planner: new PlannerWorkflow(orch, null),
+        action: new ActionWorkflow(orch, null),
+        review: new ReviewWorkflow(orch, null)
+      };
+
+      await tools.add_agent.exec({ provider: 'anthropic', role: 'planner' }, ctx);
+
+      assert.ok(dataAtSpawnTime, 'session data should exist before spawn() is called');
+      assert.equal(dataAtSpawnTime.role, 'planner', 'saved role should match');
+      assert.equal(dataAtSpawnTime.repo, 'owner/repo', 'saved repo should match');
+      assert.ok(dataAtSpawnTime.identity, 'saved identity should exist');
+
+      for (const name of [...orch.agents.keys()]) {
+        await orch.kill(name);
+      }
+    });
+
     it('ensures model-specific labels when adding (real GitHub)', async function ensuresLabels(t) {
       if (skipWithoutToken(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
@@ -746,11 +740,469 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const labels = await hub.labels(TEST_REPO);
       const names = labels.map(function n(l) { return l.name; });
       assert.ok(names.includes('loreli'), 'Should have loreli label');
-      assert.ok(names.some(function provider(l) { return l.startsWith('provider:'); }));
+      assert.ok(names.some(function provider(l) { return l.startsWith('loreli:'); }));
 
       // Clean up all agents
       for (const name of [...orch.agents.keys()]) {
         await orch.kill(name);
+      }
+    });
+  });
+
+  // ── Agent tools (plan, pr, comment) ─────────────────────
+
+  describe('#plan (agent tool)', function planTool() {
+    let tmpDir;
+    let storage;
+
+    beforeEach(async function setup() {
+      tmpDir = await mkdtemp(join(tmpdir(), 'loreli-plan-'));
+      storage = new Storage({ home: tmpDir });
+    });
+
+    afterEach(async function teardown() {
+      await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('errors when agent context is missing', async function contextGuard() {
+      const ctx = { hub: createHub(), storage, sessionId: null, agentName: null };
+      const result = await tools.plan.exec({ action: 'create', title: 'T', body: 'B' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Agent context not available'));
+    });
+
+    it('errors on unknown action', async function unknownAction() {
+      const sid = `plan-unknown-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'planner', repo: 'owner/repo', task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'invalid' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Unknown action'));
+    });
+
+    it('errors when hub not initialized', async function noHub() {
+      const result = await tools.plan.exec({ action: 'create' }, { hub: null, sessionId: 'x', agentName: 'y', storage });
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Hub not initialized'));
+    });
+
+    it('create requires title and body', async function createValidation() {
+      const sid = `plan-create-val-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'planner', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'create', title: 'T' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('requires title and body'));
+    });
+
+    it('verdict rejects invalid decision', async function invalidDecision() {
+      const sid = `plan-verdict-val-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'reviewer', repo: TEST_REPO,
+        task: { type: 'review_discussion', discussionId: 'D_abc' }
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'verdict', decision: 'maybe', comment: 'hmm' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Invalid decision'));
+    });
+
+    it('create rejects non-planner role', async function createRoleGuard() {
+      const sid = `plan-role-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'create', title: 'T', body: 'B' }, ctx);
+      assert.ok(result.isError, 'action agent should not be able to create plans');
+      assert.ok(result.content[0].text.includes('planner'), 'error should mention planner role');
+    });
+
+    it('revise rejects non-planner role', async function reviseRoleGuard() {
+      const sid = `plan-revise-role-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'reviewer', repo: TEST_REPO,
+        task: { type: 'revise_discussion', discussionId: 'D_abc' }
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'revise', body: 'Updated', comment: 'Fixed' }, ctx);
+      assert.ok(result.isError, 'reviewer should not be able to revise plans');
+      assert.ok(result.content[0].text.includes('planner'), 'error should mention planner role');
+    });
+
+    it('verdict rejects non-reviewer role', async function verdictRoleGuard() {
+      const sid = `plan-verdict-role-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'planner', repo: TEST_REPO,
+        task: { type: 'review_discussion', discussionId: 'D_abc' }
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'verdict', decision: 'approved', comment: 'good' }, ctx);
+      assert.ok(result.isError, 'planner should not be able to verdict their own plans');
+      assert.ok(result.content[0].text.includes('reviewer'), 'error should mention reviewer role');
+    });
+
+    it('revise errors when task context missing', async function reviseMissingTask() {
+      const sid = `plan-revise-miss-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'planner', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'revise', body: 'Updated', comment: 'Fixed' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('discussionId'));
+    });
+
+    it('create creates a discussion (real GitHub)', async function createDiscussion(t) {
+      if (skipWithoutToken(t)) return;
+      const hub = createHub();
+      await ensureTestLabels(hub, TEST_REPO);
+      const identity = testIdentity();
+      const cleanup = new Cleanup(hub, TEST_REPO);
+
+      const sid = `plan-create-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, identity.name, {
+        identity: identity.toJSON(),
+        role: 'planner', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+      const result = await tools.plan.exec({
+        action: 'create',
+        title: `plan-tool-test-${Date.now()}`,
+        body: 'Integration test plan'
+      }, ctx);
+
+      assert.ok(!result.isError, `plan/create failed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes('Created plan discussion'));
+
+      // Extract discussion number for cleanup
+      const numMatch = result.content[0].text.match(/#(\d+)/);
+      if (numMatch) cleanup.discussions.push(parseInt(numMatch[1], 10));
+
+      await cleanup.flush();
+    });
+  });
+
+  describe('#pr (agent tool)', function prTool() {
+    let tmpDir;
+    let storage;
+
+    beforeEach(async function setup() {
+      tmpDir = await mkdtemp(join(tmpdir(), 'loreli-pr-'));
+      storage = new Storage({ home: tmpDir });
+    });
+
+    afterEach(async function teardown() {
+      await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('errors when agent context is missing', async function contextGuard() {
+      const ctx = { hub: createHub(), storage, sessionId: null, agentName: null };
+      const result = await tools.pr.exec({ action: 'create', title: 'T', body: 'B', head: 'main' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Agent context not available'));
+    });
+
+    it('errors on unknown action', async function unknownAction() {
+      const sid = `pr-unknown-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: 'owner/repo', task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.pr.exec({ action: 'yolo' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Unknown action'));
+    });
+
+    it('create rejects non-action role', async function createRoleGuard() {
+      const sid = `pr-create-role-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'reviewer', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.pr.exec({ action: 'create', title: 'T', body: 'B', head: 'main' }, ctx);
+      assert.ok(result.isError, 'reviewer should not be able to create PRs');
+      assert.ok(result.content[0].text.includes('action'), 'error should mention action role');
+    });
+
+    it('review rejects non-reviewer role', async function reviewRoleGuard() {
+      const sid = `pr-review-role-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO,
+        task: { type: 'review_pr', pr: 42 }
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.pr.exec({ action: 'review', event: 'APPROVE', body: 'LGTM' }, ctx);
+      assert.ok(result.isError, 'action agent should not be able to review PRs');
+      assert.ok(result.content[0].text.includes('reviewer'), 'error should mention reviewer role');
+    });
+
+    it('review rejects invalid event', async function invalidEvent() {
+      const sid = `pr-review-val-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'reviewer', repo: TEST_REPO,
+        task: { type: 'review_pr', pr: 1 }
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.pr.exec({ action: 'review', event: 'YOLO', body: 'test' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Invalid event'));
+    });
+
+    it('review errors when task context missing', async function reviewMissingTask() {
+      const sid = `pr-review-miss-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'reviewer', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.pr.exec({ action: 'review', event: 'APPROVE', body: 'LGTM' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Task context missing'));
+    });
+  });
+
+  describe('#comment (agent tool)', function commentTool() {
+    let tmpDir;
+    let storage;
+
+    beforeEach(async function setup() {
+      tmpDir = await mkdtemp(join(tmpdir(), 'loreli-cmt-'));
+      storage = new Storage({ home: tmpDir });
+    });
+
+    afterEach(async function teardown() {
+      await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('errors when agent context is missing', async function contextGuard() {
+      const ctx = { hub: createHub(), storage, sessionId: null, agentName: null };
+      const result = await tools.comment.exec({ body: 'Test' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Agent context not available'));
+    });
+
+    it('errors when no work item assigned', async function noWorkItem() {
+      const sid = `cmt-nowork-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO, task: null, claimedIssue: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.comment.exec({ body: 'Test' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('No work item'));
+    });
+
+    it('body is required', async function bodyRequired() {
+      const ctx = { hub: createHub(), storage };
+      const result = await tools.comment.exec({}, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('body is required'));
+    });
+
+    it('posts stamped comment on claimed issue (real GitHub)', async function commentOnIssue(t) {
+      if (skipWithoutToken(t)) return;
+      const hub = createHub();
+      await ensureTestLabels(hub, TEST_REPO);
+      const identity = testIdentity();
+      const cleanup = new Cleanup(hub, TEST_REPO);
+
+      const sh = hub.as(identity, 'action');
+      const issue = await sh.open(TEST_REPO, {
+        title: `comment-tool-test-${Date.now()}`,
+        body: 'Comment tool integration test'
+      });
+      cleanup.issues.push(issue.number);
+
+      const sid = `cmt-issue-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, identity.name, {
+        identity: identity.toJSON(),
+        role: 'action', repo: TEST_REPO,
+        task: { type: 'work_issue', issue: issue.number },
+        claimedIssue: issue.number
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+      const result = await tools.comment.exec({ body: 'Ready for review' }, ctx);
+
+      assert.ok(!result.isError, `comment failed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes(`#${issue.number}`));
+
+      // Verify the comment was stamped
+      const comments = await hub.comments(TEST_REPO, issue.number);
+      const last = comments.at(-1);
+      assert.ok(last.body.includes('Ready for review'));
+      assert.ok(last.body.includes('Field | Value'), 'Comment should have agent stamp');
+
+      await cleanup.flush();
+    });
+  });
+
+  // ── Read tool ────────────────────────────────────────
+
+  describe('#read (agent tool)', function readTool() {
+    let tmpDir;
+    let storage;
+
+    beforeEach(async function setup() {
+      tmpDir = await mkdtemp(join(tmpdir(), 'loreli-read-'));
+      storage = new Storage({ home: tmpDir });
+    });
+
+    afterEach(async function teardown() {
+      await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('errors when agent context is missing', async function contextGuard() {
+      const ctx = { hub: createHub(), storage, sessionId: null, agentName: null };
+      const result = await tools.read.exec({ number: 1 }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Agent context not available'));
+    });
+
+    it('errors when hub is not initialized', async function noHub() {
+      const sid = `read-nohub-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: 'owner/repo', task: null
+      });
+
+      const ctx = { hub: null, storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.read.exec({ number: 1 }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('Hub not initialized'));
+    });
+
+    it('errors when number is missing', async function missingNumber() {
+      const sid = `read-nonum-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: 'owner/repo', task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.read.exec({}, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('number is required'));
+    });
+
+    it('fetches issue by number (real GitHub)', async function readsIssue(t) {
+      if (skipWithoutToken(t)) return;
+
+      const hub = createHub();
+      const cleanup = new Cleanup(hub, TEST_REPO);
+
+      // Create a test issue with known acceptance criteria
+      const sh = hub.as(testIdentity(), 'action');
+      const issue = await sh.open(TEST_REPO, {
+        title: `read-tool-test-${Date.now()}`,
+        body: 'Acceptance criteria:\n- Must remove the folder\n- Must update README'
+      });
+      cleanup.issues.push(issue.number);
+
+      const sid = `read-issue-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'reviewer', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.read.exec({ number: issue.number }, ctx);
+
+      assert.ok(!result.isError, `read failed: ${result.content?.[0]?.text}`);
+      const text = result.content[0].text;
+      assert.ok(text.includes('Acceptance criteria'), 'should contain the issue body');
+      assert.ok(text.includes('Must remove the folder'), 'should contain acceptance criteria detail');
+      assert.ok(text.includes(issue.title), 'should contain the title');
+
+      await cleanup.flush();
+    });
+
+    it('fetches pull request by number (real GitHub)', async function readsPR(t) {
+      if (skipWithoutToken(t)) return;
+
+      const hub = createHub();
+      const sid = `read-pr-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'reviewer', repo: TEST_REPO, task: null
+      });
+
+      // Use PR #1 which is the gating test PR (always present)
+      const ctx = { hub, storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.read.exec({ number: 1 }, ctx);
+      assert.ok(!result.isError, `read failed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes('#1'), 'should contain the PR number');
+    });
+
+    it('any role can use the read tool', async function roleAgnostic() {
+      const roles = ['action', 'reviewer', 'planner'];
+
+      for (const role of roles) {
+        const sid = `read-role-${role}-${Date.now()}`;
+        await storage.init(sid);
+        await storage.save(sid, 'opt-0', {
+          identity: { name: 'opt-0', provider: 'openai' },
+          role, repo: 'owner/repo', task: null
+        });
+
+        const hub = {
+          issue: async () => ({ number: 1, title: 'Test', body: 'Body', state: 'open', author: 'user', labels: [], comments: [] }),
+          comments: async () => []
+        };
+
+        const ctx = { hub, storage, sessionId: sid, agentName: 'opt-0' };
+        const result = await tools.read.exec({ number: 1 }, ctx);
+        assert.ok(!result.isError, `${role} should be able to use read tool`);
       }
     });
   });
@@ -822,38 +1274,38 @@ describe('tool handlers (direct exec)', function directToolExec() {
       );
     });
 
-    it('shutdown_agent rejects invalid name', async function shutdownBadName() {
+    it('stop/shutdown rejects invalid name', async function shutdownBadName() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
         backendRegistry: backends, storage
       });
       const ctx = { orchestrator: orch, storage };
       await assert.rejects(
-        () => tools.shutdown_agent.exec({ name: 'bad name with spaces!' }, ctx),
+        () => tools.stop.exec({ action: 'shutdown', name: 'bad name with spaces!' }, ctx),
         { message: /Invalid agent name/ }
       );
     });
 
-    it('force_kill rejects invalid name', async function killBadName() {
+    it('stop/kill rejects invalid name', async function killBadName() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
         backendRegistry: backends, storage
       });
       const ctx = { orchestrator: orch, storage };
       await assert.rejects(
-        () => tools.force_kill.exec({ name: '' }, ctx),
+        () => tools.stop.exec({ action: 'kill', name: '' }, ctx),
         { message: /Agent name is required/ }
       );
     });
 
-    it('health_check rejects invalid name when provided', async function healthBadName() {
+    it('agents/check rejects invalid name when provided', async function healthBadName() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
         backendRegistry: backends, storage
       });
       const ctx = { orchestrator: orch };
       await assert.rejects(
-        () => tools.health_check.exec({ name: '../../../etc/passwd' }, ctx),
+        () => tools.agents.exec({ action: 'check', name: '../../../etc/passwd' }, ctx),
         { message: /Invalid agent name/ }
       );
     });
@@ -870,12 +1322,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       );
     });
 
-    it('escalate rejects invalid repo format', async function escalateBadRepo() {
-      await assert.rejects(
-        () => tools.escalate.exec({ repo: '', title: 'x', body: 'y' }, {}),
-        { message: /Repository is required/ }
-      );
-    });
+    // escalate validation test removed — tool consolidated into `plan` agent tool
 
     it('bootstrap rejects invalid repo format', async function bootstrapBadRepo() {
       await assert.rejects(

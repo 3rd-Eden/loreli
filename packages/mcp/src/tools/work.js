@@ -39,22 +39,16 @@ export default {
 
       log.info(`start_planning: ${repo} — ${objective}`);
 
-      // Delegate to planner workflow which handles board creation, prompt building, and dispatch
+      // Delegate to planner workflow which handles category discovery, prompt building, and dispatch
       const result = await ctx.planner.plan(repo, objective);
 
-      // Persist boardId in context for downstream tools (escalate, etc.)
-      ctx.boardId = result.boardId;
+      // Persist categoryId in context for downstream tools (escalate, etc.)
+      ctx.categoryId = result.categoryId;
 
-      // If a reviewer agent exists, dispatch adversarial plan review.
-      // Review is optional but errors should be surfaced, not swallowed.
-      let review = null;
-      let reviewWarning = null;
-      try {
-        review = await ctx.planner.review(repo, result.boardId);
-      } catch (err) {
-        log.warn(`plan review failed: ${err.message}`);
-        reviewWarning = `Plan review skipped: ${err.message}`;
-      }
+      // Start the reactor loop so planner handlers (review, revise, promote)
+      // run automatically. Without this, discussions sit unreviewed forever.
+      ctx.orchestrator.watch(repo);
+      ctx.orchestrator.monitor();
 
       return {
         content: [{
@@ -62,10 +56,9 @@ export default {
           text: [
             `Planning initiated for ${repo}`,
             `Objective: ${objective}`,
-            `Board: ${result.boardId}`,
+            `Category: Loreli (${result.categoryId})`,
             `Planners dispatched: ${result.planners.join(', ')}`,
-            review?.reviewer ? `Plan reviewer: ${review.reviewer} (${review.drafts} drafts)` : '',
-            reviewWarning ? `⚠ ${reviewWarning}` : ''
+            'Plan review and promotion will run automatically via the reactor tick pipeline.'
           ].filter(Boolean).join('\n')
         }]
       };
@@ -121,51 +114,6 @@ export default {
     }
   },
 
-  escalate: {
-    title: 'Escalate',
-    description: 'Signal a concern or feature idea to the planner queue for future planning. Creates a draft on the project board.',
-    schema: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'Brief title for the escalation.' },
-        body: { type: 'string', description: 'Detailed description of the concern.' },
-        repo: { type: 'string', description: 'Target repository (owner/name).' }
-      },
-      required: ['title', 'body', 'repo']
-    },
-
-    /**
-     * @param {object} args - Tool arguments.
-     * @param {object} ctx - Execution context.
-     * @returns {Promise<object>} Escalation result.
-     */
-    async exec(args, ctx) {
-      check.repo(args.repo);
-      const { title, body, repo } = args;
-
-      if (!ctx.hub) {
-        return { content: [{ type: 'text', text: 'Run bootstrap first to initialize the hub.' }], isError: true };
-      }
-
-      if (!ctx.planner) {
-        return { content: [{ type: 'text', text: 'Planner workflow not initialized. Run bootstrap first.' }], isError: true };
-      }
-
-      try {
-        const result = await ctx.planner.escalate(repo, title, body, ctx.clientIdentity);
-
-        return {
-          content: [{
-            type: 'text',
-            text: `Escalated: "${title}" added to the Loreli project board.\nDraft ID: ${result.draftId}`
-          }]
-        };
-      } catch (err) {
-        return {
-          content: [{ type: 'text', text: `Cannot escalate: ${err.message}` }],
-          isError: true
-        };
-      }
-    }
-  }
+  // propose and escalate have been consolidated into the `plan` agent tool
+  // in packages/mcp/src/tools/github.js — see plan action=create and action=escalate
 };

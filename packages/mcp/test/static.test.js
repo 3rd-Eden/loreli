@@ -1,11 +1,13 @@
 /**
- * Static file and tool aggregation tests — no GitHub, no mocks.
+ * Static file, tool aggregation, and startup hydration tests — no GitHub, no mocks.
  */
-import { describe, it } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Storage } from 'loreli/session';
+import { createTmpDir } from './helpers.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -14,6 +16,16 @@ describe('instructions.md', function instructionsFile() {
     const content = await readFile(join(__dirname, '..', 'instructions.md'), 'utf8');
     assert.ok(content.includes('Loreli'));
     assert.ok(content.includes('GitHub'));
+  });
+
+  it('contains agent tool contract section', async function hasToolContract() {
+    const content = await readFile(join(__dirname, '..', 'instructions.md'), 'utf8');
+    assert.ok(content.includes('Agent Tool Contract'), 'must have Agent Tool Contract section');
+    assert.ok(content.includes('plan'), 'must reference plan tool');
+    assert.ok(content.includes('pr'), 'must reference pr tool');
+    assert.ok(content.includes('comment'), 'must reference comment tool');
+    assert.ok(content.includes('Never bypass the tools'), 'must include bypass rule');
+    assert.ok(content.includes('Never manage labels manually'), 'must include labels rule');
   });
 });
 
@@ -51,5 +63,109 @@ describe('tool aggregation', function toolAggregation() {
     assert.ok(Object.hasOwn(tools, 'team_status'));
     assert.ok(Object.hasOwn(tools, 'gate'));
     assert.ok(Object.hasOwn(tools, 'watch'));
+    // Agent tools (consolidated)
+    assert.ok(Object.hasOwn(tools, 'plan'));
+    assert.ok(Object.hasOwn(tools, 'pr'));
+    assert.ok(Object.hasOwn(tools, 'comment'));
+    assert.ok(Object.hasOwn(tools, 'agents'));
+    assert.ok(Object.hasOwn(tools, 'stop'));
+    // Removed tools (consolidated)
+    assert.ok(!Object.hasOwn(tools, 'propose'), 'propose → plan');
+    assert.ok(!Object.hasOwn(tools, 'escalate'), 'escalate → plan');
+    assert.ok(!Object.hasOwn(tools, 'list_agents'), 'list_agents → agents');
+    assert.ok(!Object.hasOwn(tools, 'health_check'), 'health_check → agents');
+    assert.ok(!Object.hasOwn(tools, 'shutdown_agent'), 'shutdown_agent → stop');
+    assert.ok(!Object.hasOwn(tools, 'force_kill'), 'force_kill → stop');
+  });
+});
+
+describe('startup hydration', function startupHydration() {
+  let tmpDir;
+  let savedSession;
+  let savedAgent;
+  let savedRepo;
+
+  before(async function setup() {
+    tmpDir = await createTmpDir('loreli-hydrate-');
+
+    // Save existing env vars
+    savedSession = process.env.LORELI_SESSION;
+    savedAgent = process.env.LORELI_AGENT;
+    savedRepo = process.env.LORELI_REPO;
+  });
+
+  after(async function teardown() {
+    // Restore env vars
+    if (savedSession === undefined) delete process.env.LORELI_SESSION;
+    else process.env.LORELI_SESSION = savedSession;
+    if (savedAgent === undefined) delete process.env.LORELI_AGENT;
+    else process.env.LORELI_AGENT = savedAgent;
+    if (savedRepo === undefined) delete process.env.LORELI_REPO;
+    else process.env.LORELI_REPO = savedRepo;
+
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('hydrates ctx from storage when LORELI_SESSION and LORELI_AGENT are set', async function hydratesCtx() {
+    // Prepare storage with agent session data
+    const storage = new Storage({ home: tmpDir });
+    await storage.init('hydrate-test');
+    await storage.save('hydrate-test', 'optimus-0', {
+      identity: { name: 'optimus-0', provider: 'openai', faction: 'autobots', model: 'gpt-5', theme: 'transformers', instance: 0 },
+      role: 'action',
+      repo: 'owner/repo',
+      task: { type: 'review_pr', pr: 42 },
+      claimedIssue: 7
+    });
+
+    // Set env vars to simulate agent MCP server startup
+    process.env.LORELI_SESSION = 'hydrate-test';
+    process.env.LORELI_AGENT = 'optimus-0';
+    process.env.LORELI_REPO = 'owner/repo';
+
+    const { Loreli } = await import('../src/index.js');
+    const loreli = new Loreli({ home: tmpDir });
+    await loreli.prepared;
+
+    assert.equal(loreli.ctx.repo, 'owner/repo', 'ctx.repo should be hydrated');
+    assert.equal(loreli.ctx.agentName, 'optimus-0', 'ctx.agentName should be hydrated');
+    assert.equal(loreli.ctx.sessionId, 'hydrate-test', 'ctx.sessionId should be hydrated');
+  });
+
+  it('hydration creates hub when GITHUB_TOKEN is available', async function hydratesHub() {
+    // Skip when no token — this test verifies real hub creation
+    if (!process.env.GITHUB_TOKEN) {
+      return;
+    }
+
+    const storage = new Storage({ home: tmpDir });
+    await storage.init('hydrate-hub-test');
+    await storage.save('hydrate-hub-test', 'megatron-0', {
+      identity: { name: 'megatron-0', provider: 'anthropic', faction: 'decepticons', model: 'claude-sonnet', theme: 'transformers', instance: 0 },
+      role: 'planner',
+      repo: 'owner/repo'
+    });
+
+    process.env.LORELI_SESSION = 'hydrate-hub-test';
+    process.env.LORELI_AGENT = 'megatron-0';
+    process.env.LORELI_REPO = 'owner/repo';
+
+    const { Loreli } = await import('../src/index.js');
+    const loreli = new Loreli({ home: tmpDir });
+    await loreli.prepared;
+
+    assert.ok(loreli.ctx.hub, 'ctx.hub should be created during agent hydration when GITHUB_TOKEN is set');
+  });
+
+  it('does not hydrate when env vars are missing', async function noHydration() {
+    delete process.env.LORELI_SESSION;
+    delete process.env.LORELI_AGENT;
+    delete process.env.LORELI_REPO;
+
+    const { Loreli } = await import('../src/index.js');
+    const loreli = new Loreli({ home: tmpDir });
+    await loreli.prepared;
+
+    assert.equal(loreli.ctx.agentName, undefined, 'ctx.agentName should not be set');
   });
 });

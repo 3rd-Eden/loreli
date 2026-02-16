@@ -1,0 +1,549 @@
+import { Identity } from 'loreli/identity';
+import { commitAndPush, pathFor } from 'loreli/workspace';
+import { logger } from 'loreli/log';
+
+const log = logger('github-tools');
+
+/**
+ * Valid actions for the plan tool.
+ *
+ * @type {Set<string>}
+ */
+const PLAN_ACTIONS = new Set(['create', 'revise', 'verdict', 'escalate']);
+
+/**
+ * Valid decisions for the verdict action.
+ *
+ * @type {Set<string>}
+ */
+const DECISIONS = new Set(['approved', 'changes-requested']);
+
+/**
+ * Valid actions for the pr tool.
+ *
+ * @type {Set<string>}
+ */
+const PR_ACTIONS = new Set(['create', 'review']);
+
+/**
+ * Valid review events for the pr tool.
+ *
+ * @type {Set<string>}
+ */
+const EVENTS = new Set(['APPROVE', 'REQUEST_CHANGES']);
+
+/**
+ * Resolve agent context from session storage.
+ *
+ * Reads the agent's persisted session data using the sessionId and
+ * agentName from ctx (hydrated at MCP server startup from env vars).
+ * Reconstructs a live Identity instance so hub stamping and label
+ * methods work correctly. Throws when context is not available — this
+ * means the tool was called from a non-agent MCP client.
+ *
+ * @param {object} ctx - Execution context with sessionId, agentName, storage.
+ * @returns {Promise<{repo: string, identity: Identity, role: string, task: object|null, issue: number|null}>}
+ * @throws {Error} When agent context is not available.
+ */
+async function context(ctx) {
+  if (!ctx.sessionId || !ctx.agentName) {
+    throw new Error('Agent context not available. This tool can only be called by spawned agents.');
+  }
+
+  const data = await ctx.storage.load(ctx.sessionId, ctx.agentName);
+  if (!data) {
+    throw new Error(`Session data not found for agent "${ctx.agentName}" in session "${ctx.sessionId}".`);
+  }
+
+  // Reconstruct a live Identity from stored JSON — constructor expects
+  // `name` as the character name (without instance suffix), while toJSON
+  // stores `name` as the full name and `character` as the raw character.
+  const raw = data.identity;
+  const identity = new Identity({
+    name: raw.character ?? raw.name,
+    instance: raw.instance ?? 0,
+    faction: raw.faction,
+    provider: raw.provider,
+    model: raw.model,
+    theme: raw.theme
+  });
+
+  return {
+    repo: data.repo,
+    identity,
+    role: data.role,
+    task: data.task ?? null,
+    issue: data.claimedIssue ?? data.task?.issue ?? null
+  };
+}
+
+/**
+ * Agent-facing GitHub interaction tools.
+ *
+ * These tools are called by agents running in tmux panes via their
+ * `.mcp.json` connection to Loreli. Every tool reads repo, identity,
+ * role, and task context from the agent's session — zero identifier
+ * parameters. This eliminates hallucination vectors where an agent
+ * could affect the wrong repo or resource.
+ */
+export default {
+  plan: {
+    title: 'Plan',
+    description: [
+      'Manage plan discussions in the Loreli category. Use this tool for all discussion',
+      'operations — creating plans, revising after feedback, rendering review verdicts,',
+      'or escalating concerns. Your identity, repository, and target discussion are',
+      'resolved automatically from your session.',
+      '',
+      'Actions:',
+      '- "create": Create a new plan discussion. Provide title and body. Your agent stamp and labels are applied automatically. (Planner only)',
+      '- "revise": Submit a revised plan after reviewer feedback. Provide the updated body and a comment explaining your changes. The changes-requested label is removed automatically. (Planner only)',
+      '- "verdict": Render your review decision on a plan discussion. Provide decision ("approved" or "changes-requested") and a comment with your reasoning. The label is applied automatically. (Reviewer only)',
+      '- "escalate": Flag a concern or discovery for the planner. Provide title and body. Any agent role can escalate.'
+    ].join('\n'),
+    schema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          description: 'Operation to perform: "create", "revise", "verdict", or "escalate".',
+          enum: ['create', 'revise', 'verdict', 'escalate']
+        },
+        title: { type: 'string', description: 'Discussion title (required for create, escalate).' },
+        body: { type: 'string', description: 'Discussion body or updated body (required for create, revise, escalate).' },
+        comment: { type: 'string', description: 'Comment explaining changes or verdict reasoning (required for revise, verdict).' },
+        decision: { type: 'string', description: 'Review decision: "approved" or "changes-requested" (required for verdict).' }
+      },
+      required: ['action']
+    },
+
+    /**
+     * @param {object} args - Tool arguments.
+     * @param {object} ctx - Execution context.
+     * @returns {Promise<object>} MCP tool result.
+     */
+    async exec(args, ctx) {
+      const { action } = args;
+
+      if (!PLAN_ACTIONS.has(action)) {
+        return {
+          content: [{ type: 'text', text: `Unknown action: "${action}". Valid: ${[...PLAN_ACTIONS].join(', ')}` }],
+          isError: true
+        };
+      }
+
+      if (!ctx.hub) {
+        return { content: [{ type: 'text', text: 'Hub not initialized. Run bootstrap first.' }], isError: true };
+      }
+
+      let agent;
+      try {
+        agent = await context(ctx);
+      } catch (err) {
+        return { content: [{ type: 'text', text: err.message }], isError: true };
+      }
+
+      if (action === 'create') {
+        if (agent.role !== 'planner') {
+          return { content: [{ type: 'text', text: 'create is restricted to planner agents.' }], isError: true };
+        }
+        if (!args.title || !args.body) {
+          return { content: [{ type: 'text', text: 'create requires title and body.' }], isError: true };
+        }
+
+        const cat = await ctx.hub.category(agent.repo, 'Loreli');
+        const scoped = ctx.hub.as(agent.identity, agent.role);
+        const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
+
+        const disc = await scoped.discuss(agent.repo, {
+          title: args.title,
+          body: args.body,
+          categoryId: cat.id,
+          repositoryId: cat.repositoryId,
+          labels
+        });
+
+        log.info(`plan/create: "${args.title}" → discussion #${disc.number}`);
+        return {
+          content: [{ type: 'text', text: `Created plan discussion #${disc.number}: ${args.title}\nURL: ${disc.url}` }]
+        };
+      }
+
+      if (action === 'revise') {
+        if (agent.role !== 'planner') {
+          return { content: [{ type: 'text', text: 'revise is restricted to planner agents.' }], isError: true };
+        }
+        if (!args.body || !args.comment) {
+          return { content: [{ type: 'text', text: 'revise requires body and comment.' }], isError: true };
+        }
+
+        const discussionId = agent.task?.discussionId;
+        if (!discussionId) {
+          return { content: [{ type: 'text', text: 'No discussion assigned. Task context missing discussionId.' }], isError: true };
+        }
+
+        const scoped = ctx.hub.as(agent.identity, agent.role);
+        await scoped.updateDiscussion(discussionId, { body: args.body });
+        await ctx.hub.removeDiscussionLabels(agent.repo, discussionId, ['loreli:changes-requested']);
+        await scoped.discussionComment(discussionId, args.comment);
+
+        log.info(`plan/revise: discussion ${discussionId} updated`);
+        return {
+          content: [{ type: 'text', text: `Revised plan discussion. Changes-requested label removed. Comment posted.` }]
+        };
+      }
+
+      if (action === 'verdict') {
+        if (agent.role !== 'reviewer') {
+          return { content: [{ type: 'text', text: 'verdict is restricted to reviewer agents.' }], isError: true };
+        }
+        if (!args.decision || !args.comment) {
+          return { content: [{ type: 'text', text: 'verdict requires decision and comment.' }], isError: true };
+        }
+
+        if (!DECISIONS.has(args.decision)) {
+          return {
+            content: [{ type: 'text', text: `Invalid decision: "${args.decision}". Valid: ${[...DECISIONS].join(', ')}` }],
+            isError: true
+          };
+        }
+
+        const discussionId = agent.task?.discussionId;
+        if (!discussionId) {
+          return { content: [{ type: 'text', text: 'No discussion assigned. Task context missing discussionId.' }], isError: true };
+        }
+
+        const scoped = ctx.hub.as(agent.identity, agent.role);
+        await scoped.discussionComment(discussionId, args.comment);
+        await ctx.hub.applyDiscussionLabels(agent.repo, discussionId, [`loreli:${args.decision}`]);
+
+        log.info(`plan/verdict: discussion ${discussionId} — ${args.decision}`);
+        return {
+          content: [{ type: 'text', text: `Verdict: ${args.decision}. Label applied and comment posted.` }]
+        };
+      }
+
+      if (action === 'escalate') {
+        if (!args.title || !args.body) {
+          return { content: [{ type: 'text', text: 'escalate requires title and body.' }], isError: true };
+        }
+
+        const cat = await ctx.hub.category(agent.repo, 'Loreli');
+        const scoped = ctx.hub.as(agent.identity, agent.role);
+
+        const disc = await scoped.discuss(agent.repo, {
+          title: args.title,
+          body: args.body,
+          categoryId: cat.id,
+          repositoryId: cat.repositoryId
+        });
+
+        log.info(`plan/escalate: "${args.title}" → discussion #${disc.number}`);
+        return {
+          content: [{ type: 'text', text: `Escalated: "${args.title}" created as discussion #${disc.number}.` }]
+        };
+      }
+    }
+  },
+
+  pr: {
+    title: 'Pull Request',
+    description: [
+      'Manage pull requests. Use this tool to create PRs after implementing work or to',
+      'submit reviews on PRs assigned to you. Your identity, repository, and target PR',
+      'are resolved automatically from your session.',
+      '',
+      'Actions:',
+      '- "create": Open a pull request for your work. Provide title, body, head branch, and optionally base branch (defaults to main). Your claimed issue is auto-referenced with "Closes #N". Your agent stamp and identity labels are applied automatically. (Action only)',
+      '- "review": Submit your review on the assigned PR. Provide event ("APPROVE" or "REQUEST_CHANGES") and body with your assessment. Your agent stamp is applied automatically. (Reviewer only)'
+    ].join('\n'),
+    schema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          description: 'Operation to perform: "create" or "review".',
+          enum: ['create', 'review']
+        },
+        title: { type: 'string', description: 'PR title (required for create).' },
+        body: { type: 'string', description: 'PR body or review body (required for both).' },
+        head: { type: 'string', description: 'Head branch name (required for create).' },
+        base: { type: 'string', description: 'Base branch name (optional for create, defaults to "main").' },
+        event: { type: 'string', description: 'Review event: "APPROVE" or "REQUEST_CHANGES" (required for review).' }
+      },
+      required: ['action']
+    },
+
+    /**
+     * @param {object} args - Tool arguments.
+     * @param {object} ctx - Execution context.
+     * @returns {Promise<object>} MCP tool result.
+     */
+    async exec(args, ctx) {
+      const { action } = args;
+
+      if (!PR_ACTIONS.has(action)) {
+        return {
+          content: [{ type: 'text', text: `Unknown action: "${action}". Valid: ${[...PR_ACTIONS].join(', ')}` }],
+          isError: true
+        };
+      }
+
+      if (!ctx.hub) {
+        return { content: [{ type: 'text', text: 'Hub not initialized. Run bootstrap first.' }], isError: true };
+      }
+
+      let agent;
+      try {
+        agent = await context(ctx);
+      } catch (err) {
+        return { content: [{ type: 'text', text: err.message }], isError: true };
+      }
+
+      if (action === 'create') {
+        if (agent.role !== 'action') {
+          return { content: [{ type: 'text', text: 'create is restricted to action agents.' }], isError: true };
+        }
+        if (!args.title || !args.body || !args.head) {
+          return { content: [{ type: 'text', text: 'create requires title, body, and head.' }], isError: true };
+        }
+
+        // Auto-commit and push workspace changes before creating the PR.
+        // Codex agents on macOS see `@` xattr flags in `ls -la` output
+        // and hallucinate a permission error — they never run `git add`,
+        // wasting their token budget investigating .git/ internals.
+        // By handling git operations server-side, the agent only needs
+        // to create files and call this tool.
+        const home = ctx.home ?? process.env.LORELI_HOME;
+        const wsRoot = home ? `${home}/workspaces` : undefined;
+        const cwd = pathFor(ctx.agentName, wsRoot);
+        try {
+          const result = await commitAndPush(cwd, args.title);
+          log.info(`pr/create: auto-committed ${result.sha?.slice(0, 7)} and pushed=${result.pushed}`);
+        } catch (err) {
+          log.warn(`pr/create: auto-commit failed (agent may have committed manually): ${err.message}`);
+        }
+
+        let body = args.body;
+        if (agent.issue) {
+          body = `Closes #${agent.issue}\n\n${body}`;
+        }
+
+        const scoped = ctx.hub.as(agent.identity, agent.role);
+        const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
+
+        const pr = await scoped.propose(agent.repo, {
+          title: args.title,
+          body,
+          head: args.head,
+          base: args.base ?? 'main',
+          labels
+        });
+
+        log.info(`pr/create: "${args.title}" → PR #${pr.number}`);
+        return {
+          content: [{ type: 'text', text: `Created PR #${pr.number}: ${args.title}\nURL: ${pr.url}` }]
+        };
+      }
+
+      if (action === 'review') {
+        if (agent.role !== 'reviewer') {
+          return { content: [{ type: 'text', text: 'review is restricted to reviewer agents.' }], isError: true };
+        }
+        if (!args.event || !args.body) {
+          return { content: [{ type: 'text', text: 'review requires event and body.' }], isError: true };
+        }
+
+        if (!EVENTS.has(args.event)) {
+          return {
+            content: [{ type: 'text', text: `Invalid event: "${args.event}". Valid: ${[...EVENTS].join(', ')}` }],
+            isError: true
+          };
+        }
+
+        const prNum = agent.task?.pr;
+        if (!prNum) {
+          return { content: [{ type: 'text', text: 'No PR assigned. Task context missing pr number.' }], isError: true };
+        }
+
+        const scoped = ctx.hub.as(agent.identity, agent.role);
+        await scoped.review(agent.repo, prNum, { event: args.event, body: args.body });
+
+        log.info(`pr/review: PR #${prNum} — ${args.event}`);
+        return {
+          content: [{ type: 'text', text: `Review submitted on PR #${prNum}: ${args.event}` }]
+        };
+      }
+    }
+  },
+
+  comment: {
+    title: 'Comment',
+    description: [
+      'Post a comment on your current work item (claimed issue or assigned PR). Use this',
+      'to communicate progress, notify reviewers that changes are addressed, or add context.',
+      'Provide only the comment body — the target is resolved from your session and your',
+      'agent stamp is applied automatically.'
+    ].join('\n'),
+    schema: {
+      type: 'object',
+      properties: {
+        body: { type: 'string', description: 'Comment body text.' }
+      },
+      required: ['body']
+    },
+
+    /**
+     * @param {object} args - Tool arguments.
+     * @param {object} ctx - Execution context.
+     * @returns {Promise<object>} MCP tool result.
+     */
+    async exec(args, ctx) {
+      if (!args.body) {
+        return { content: [{ type: 'text', text: 'body is required.' }], isError: true };
+      }
+
+      if (!ctx.hub) {
+        return { content: [{ type: 'text', text: 'Hub not initialized. Run bootstrap first.' }], isError: true };
+      }
+
+      let agent;
+      try {
+        agent = await context(ctx);
+      } catch (err) {
+        return { content: [{ type: 'text', text: err.message }], isError: true };
+      }
+
+      // Determine the target: claimed issue or assigned PR
+      const number = agent.issue ?? agent.task?.pr;
+      if (!number) {
+        return {
+          content: [{ type: 'text', text: 'No work item assigned. Neither claimed issue nor PR found in session.' }],
+          isError: true
+        };
+      }
+
+      const scoped = ctx.hub.as(agent.identity, agent.role);
+      await scoped.comment(agent.repo, number, args.body);
+
+      log.info(`comment: #${number} on ${agent.repo}`);
+      return {
+        content: [{ type: 'text', text: `Comment posted on #${number}.` }]
+      };
+    }
+  },
+
+  read: {
+    title: 'Read',
+    description: [
+      'Read any issue, pull request, or discussion by number. Use this to look up',
+      'acceptance criteria, review linked issues, understand PR context, or read',
+      'discussion plans. Returns the title, body, state, labels, and optionally',
+      'all comments for full context. Your repository is resolved from your session.',
+      '',
+      'Works with any GitHub item number — the tool automatically detects whether',
+      'it is an issue, pull request, or discussion.'
+    ].join('\n'),
+    schema: {
+      type: 'object',
+      properties: {
+        number: {
+          type: 'number',
+          description: 'The issue, PR, or discussion number to read.'
+        },
+        comments: {
+          type: 'boolean',
+          description: 'Include comments for full context. Defaults to true.'
+        }
+      },
+      required: ['number']
+    },
+
+    /**
+     * @param {object} args - Tool arguments.
+     * @param {number} args.number - Item number to read.
+     * @param {boolean} [args.comments=true] - Include comments.
+     * @param {object} ctx - Execution context.
+     * @returns {Promise<object>} MCP tool result.
+     */
+    async exec(args, ctx) {
+      if (!args.number) {
+        return { content: [{ type: 'text', text: 'number is required.' }], isError: true };
+      }
+
+      if (!ctx.hub) {
+        return { content: [{ type: 'text', text: 'Hub not initialized. Run bootstrap first.' }], isError: true };
+      }
+
+      let agent;
+      try {
+        agent = await context(ctx);
+      } catch (err) {
+        return { content: [{ type: 'text', text: err.message }], isError: true };
+      }
+
+      const num = args.number;
+      const includeComments = args.comments !== false;
+
+      // GitHub uses unified numbering for issues and PRs — the issues
+      // API returns both. Discussions use a separate sequence and require
+      // the GraphQL endpoint, so we fall back to that on 404.
+      try {
+        const item = await ctx.hub.issue(agent.repo, num);
+        const lines = [
+          `# #${item.number}: ${item.title}`,
+          `**State**: ${item.state} | **Author**: ${item.author}`,
+          item.labels.length ? `**Labels**: ${item.labels.join(', ')}` : '',
+          '',
+          item.body || '*(no body)*'
+        ];
+
+        if (includeComments) {
+          const comments = await ctx.hub.comments(agent.repo, num);
+          if (comments.length) {
+            lines.push('', '---', '## Comments', '');
+            for (const c of comments) {
+              lines.push(`**@${c.author}** (${c.created}):`);
+              lines.push(c.body);
+              lines.push('');
+            }
+          }
+        }
+
+        log.info(`read: issue/PR #${num} on ${agent.repo}`);
+        return { content: [{ type: 'text', text: lines.filter(Boolean).join('\n') }] };
+      } catch {
+        // Not an issue/PR — try discussion
+      }
+
+      try {
+        const disc = await ctx.hub.discussion(agent.repo, num);
+        const lines = [
+          `# Discussion #${disc.number}: ${disc.title}`,
+          `**Author**: ${disc.author} | **Closed**: ${disc.closed}`,
+          disc.labels.length ? `**Labels**: ${disc.labels.join(', ')}` : '',
+          '',
+          disc.body || '*(no body)*'
+        ];
+
+        // Discussions already include comments from the GraphQL query
+        if (includeComments && disc.comments?.length) {
+          lines.push('', '---', '## Comments', '');
+          for (const c of disc.comments) {
+            lines.push(`**@${c.author}** (${c.created}):`);
+            lines.push(c.body);
+            lines.push('');
+          }
+        }
+
+        log.info(`read: discussion #${num} on ${agent.repo}`);
+        return { content: [{ type: 'text', text: lines.filter(Boolean).join('\n') }] };
+      } catch {
+        return {
+          content: [{ type: 'text', text: `Item #${num} not found in ${agent.repo}. It may not exist or may be inaccessible.` }],
+          isError: true
+        };
+      }
+    }
+  }
+};
