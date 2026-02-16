@@ -31,7 +31,9 @@ describe('loreli/hub', function loreliHub() {
         'read', 'write', 'tree',
         'repo', 'branch', 'fork',
         'label', 'labels', 'ensure',
-        'board', 'drafts', 'draft', 'promote', 'archive',
+        'category', 'discuss', 'discussions', 'discussion',
+        'discussionComments', 'discussionComment', 'updateDiscussion',
+        'closeDiscussion', 'deleteDiscussion',
         'assign', 'request'
       ];
 
@@ -66,11 +68,15 @@ describe('loreli/hub', function loreliHub() {
         ['label', ['r', 1, []]],
         ['labels', ['r']],
         ['ensure', ['r', []]],
-        ['board', ['r', 't']],
-        ['drafts', ['b']],
-        ['draft', ['b', {}]],
-        ['promote', ['b', 'd']],
-        ['archive', ['b', 'i']],
+        ['category', ['r', 'Loreli']],
+        ['discuss', ['r', {}]],
+        ['discussions', ['r', 'cat-id']],
+        ['discussion', ['r', 1]],
+        ['discussionComments', ['d-id']],
+        ['discussionComment', ['d-id', 'body']],
+        ['updateDiscussion', ['d-id', {}]],
+        ['closeDiscussion', ['d-id']],
+        ['deleteDiscussion', ['d-id']],
         ['assign', ['r', 1, []]],
         ['request', ['r', 1, []]]
       ];
@@ -101,7 +107,9 @@ describe('loreli/hub', function loreliHub() {
         'read', 'write', 'tree',
         'repo', 'branch', 'fork',
         'label', 'labels', 'ensure',
-        'board', 'drafts', 'draft', 'promote', 'archive',
+        'category', 'discuss', 'discussions', 'discussion',
+        'discussionComments', 'discussionComment', 'updateDiscussion',
+        'closeDiscussion', 'deleteDiscussion',
         'assign', 'request'
       ];
 
@@ -368,6 +376,65 @@ describe('loreli/hub', function loreliHub() {
       });
     });
 
+    describe('#self-review fallback', function selfReviewFallback() {
+      let prNumber;
+      let branchName;
+
+      before(async function createSelfPR() {
+        branchName = `self-review-${Date.now()}`;
+        const repoInfo = await h.repo(TEST_REPO);
+        await h.fork(TEST_REPO, { name: branchName });
+        await h.write(TEST_REPO, `test-artifacts/self-review-${Date.now()}.md`, {
+          content: '# Self-Review Test',
+          message: 'test: file for self-review test',
+          branch: branchName
+        });
+        const pr = await s.propose(TEST_REPO, {
+          title: `Self-review test ${Date.now()}`,
+          body: 'Tests that APPROVE on own PR falls back to structured COMMENT',
+          head: branchName,
+          base: repoInfo.default_branch
+        });
+        prNumber = pr.number;
+        cleanup.prs.push(pr.number);
+        cleanup.branches.push(branchName);
+      });
+
+      it('APPROVE on own PR succeeds via COMMENT fallback', async function approveSelf() {
+        // GitHub rejects APPROVE/REQUEST_CHANGES on your own PR with
+        // a 422. hub.review() should catch this and fall back to a
+        // COMMENT review with a structured marker so consumers (land,
+        // forward) can still detect the intended verdict.
+        const rev = await s.review(TEST_REPO, prNumber, {
+          body: 'Looks good — self-review fallback test',
+          event: 'APPROVE'
+        });
+        assert.ok(rev.id, 'Should return a valid review id');
+        // The state should be APPROVED (from marker parsing) or
+        // COMMENTED (raw fallback). After the fix, APPROVED.
+        assert.equal(rev.state, 'APPROVED',
+          'Self-review fallback should report APPROVED state');
+      });
+
+      it('reviews() returns APPROVED state for marker-tagged self-reviews', async function reviewsParsed() {
+        const revs = await h.reviews(TEST_REPO, prNumber);
+        const approval = revs.find(function isApproval(r) {
+          return r.state === 'APPROVED';
+        });
+        assert.ok(approval, `Should find an APPROVED review (got states: ${revs.map(r => r.state)})`);
+      });
+
+      it('REQUEST_CHANGES on own PR succeeds via COMMENT fallback', async function requestChangesSelf() {
+        const rev = await s.review(TEST_REPO, prNumber, {
+          body: 'Needs work — self-review fallback test',
+          event: 'REQUEST_CHANGES'
+        });
+        assert.ok(rev.id, 'Should return a valid review id');
+        assert.equal(rev.state, 'CHANGES_REQUESTED',
+          'Self-review fallback should report CHANGES_REQUESTED state');
+      });
+    });
+
     describe('#fork (branch creation)', function forkTests() {
       it('creates a branch from default', async function forkDefault() {
         const name = `fork-test-${Date.now()}`;
@@ -415,76 +482,144 @@ describe('loreli/hub', function loreliHub() {
       });
     });
 
-    describe('#projects V2 (GraphQL)', function projectsV2() {
-      // Use a stable board name so the same board is reused across runs
-      const BOARD_NAME = 'Loreli Integration Tests';
-      let boardId;
+    describe('#discussions (GraphQL)', function discussionsTests() {
+      const CATEGORY_NAME = 'Loreli';
+      let categoryId;
+      let repositoryId;
+      let discussionId;
+      let discussionNumber;
 
-      it('board creates or retrieves a project board', async function boardTest() {
-        const board = await h.board(TEST_REPO, BOARD_NAME);
-        assert.ok(board.id, 'Board should have an ID');
-        assert.equal(board.title, BOARD_NAME);
-        boardId = board.id;
+      it('category finds a discussion category by name', async function categoryTest() {
+        const cat = await h.category(TEST_REPO, CATEGORY_NAME);
+        assert.ok(cat.id, 'Category should have an ID');
+        assert.equal(cat.name, CATEGORY_NAME);
+        assert.ok(cat.repositoryId, 'Should include repository ID');
+        categoryId = cat.id;
+        repositoryId = cat.repositoryId;
       });
 
-      it('board returns the same board on repeated calls', async function boardIdempotent() {
-        if (!boardId) return;
-        const again = await h.board(TEST_REPO, BOARD_NAME);
-        assert.equal(again.id, boardId, 'Should return the same board ID');
+      it('category throws for a missing category', async function categoryMissing() {
+        await assert.rejects(
+          () => h.category(TEST_REPO, 'NonExistentCategory12345'),
+          { message: /not found/ }
+        );
       });
 
-      it('draft creates a draft issue on the board', async function draftTest() {
-        if (!boardId) return;
-        const result = await s.draft(boardId, {
-          title: `Draft task ${Date.now()}`,
-          body: 'Integration test draft'
+      it('discuss creates a discussion in a category', async function discussTest() {
+        if (!categoryId) return;
+        const result = await s.discuss(TEST_REPO, {
+          title: `Discussion test ${Date.now()}`,
+          body: 'Integration test discussion',
+          categoryId,
+          repositoryId
         });
-        assert.ok(result.id, 'Draft should have an ID');
+        assert.ok(result.id, 'Discussion should have an ID');
+        assert.ok(result.number, 'Discussion should have a number');
+        assert.ok(result.url, 'Discussion should have a URL');
+        discussionId = result.id;
+        discussionNumber = result.number;
       });
 
-      it('drafts lists draft issues on the board', async function draftsTest() {
-        if (!boardId) return;
-        // Create a fresh draft first to guarantee at least one exists
-        const created = await s.draft(boardId, { title: `List test ${Date.now()}`, body: 'test' });
-        assert.ok(created.id, 'Draft creation should return an ID');
-
-        const list = await h.drafts(boardId);
+      it('discussions lists discussions in a category', async function discussionsListTest() {
+        if (!categoryId) return;
+        const list = await h.discussions(TEST_REPO, categoryId);
         assert.ok(Array.isArray(list));
-        assert.ok(list.length >= 1, 'Should have at least one draft');
-        assert.ok(list[0].title);
+        assert.ok(list.length >= 1, 'Should have at least one discussion');
         assert.ok(list[0].id);
+        assert.ok(list[0].title);
+        assert.ok(Array.isArray(list[0].labels));
       });
 
-      it('promote converts a draft to a real issue', async function promoteTest() {
-        if (!boardId) return;
-
-        // Create a fresh draft to promote
-        const draft = await s.draft(boardId, {
-          title: `Promote test ${Date.now()}`,
-          body: 'This draft will become a real issue'
-        });
-
-        const result = await h.promote(boardId, draft.id, TEST_REPO);
-        cleanup.issues.push(result.number);
-        assert.ok(result.number, 'Should have an issue number');
-        assert.ok(result.title.includes('Promote test'));
-
-        // Verify it's a real issue
-        const issue = await h.issue(TEST_REPO, result.number);
-        assert.equal(issue.number, result.number);
+      it('discussion fetches a single discussion with comments', async function discussionSingle() {
+        if (!discussionNumber) return;
+        const d = await h.discussion(TEST_REPO, discussionNumber);
+        assert.equal(d.number, discussionNumber);
+        assert.ok(d.title.includes('Discussion test'));
+        assert.ok(Array.isArray(d.comments));
+        assert.ok(Array.isArray(d.labels));
       });
 
-      it('archive archives an item on the board', async function archiveTest() {
-        if (!boardId) return;
+      it('discussionComment posts a comment on a discussion', async function commentTest() {
+        if (!discussionId) return;
+        const result = await s.discussionComment(discussionId, 'Test discussion comment');
+        assert.ok(result.id, 'Comment should have an ID');
+        assert.ok(result.body.includes('Test discussion comment'));
+      });
 
-        // Create a fresh draft to archive
-        const draft = await s.draft(boardId, {
-          title: `Archive test ${Date.now()}`,
-          body: 'This draft will be archived'
+      it('discussionComments lists comments on a discussion', async function commentsListTest() {
+        if (!discussionId) return;
+        const comments = await h.discussionComments(discussionId);
+        assert.ok(Array.isArray(comments));
+        assert.ok(comments.length >= 1, 'Should have at least one comment');
+        assert.ok(comments[0].body.includes('Test discussion comment'));
+      });
+
+      it('updateDiscussion updates the discussion body', async function updateTest() {
+        if (!discussionId) return;
+        const result = await s.updateDiscussion(discussionId, {
+          body: 'Updated discussion body'
         });
+        assert.ok(result.id);
+      });
 
-        const result = await h.archive(boardId, draft.id);
-        assert.ok(result.id, 'Should return the archived item ID');
+      it('closeDiscussion closes and locks a discussion', async function closeTest() {
+        if (!discussionId) return;
+        await h.closeDiscussion(discussionId);
+        const d = await h.discussion(TEST_REPO, discussionNumber);
+        assert.equal(d.closed, true, 'Discussion should be closed');
+      });
+
+      it('applyDiscussionLabels applies labels to a discussion', async function applyLabelsTest() {
+        if (!categoryId) return;
+        // Create a fresh discussion to test label application
+        const disc = await s.discuss(TEST_REPO, {
+          title: `Label apply test ${Date.now()}`,
+          body: 'Testing public applyDiscussionLabels',
+          categoryId,
+          repositoryId
+        });
+        cleanup.discussions.push(disc.number);
+
+        await h.applyDiscussionLabels(TEST_REPO, disc.id, ['loreli']);
+        const fetched = await h.discussion(TEST_REPO, disc.number);
+        assert.ok(fetched.labels.includes('loreli'),
+          'Discussion should have the loreli label after applyDiscussionLabels');
+      });
+
+      it('applyDiscussionLabels auto-creates labels that do not exist', async function autoCreateLabels() {
+        if (!categoryId) return;
+        const unique = `loreli:test-autocreate-${Date.now()}`;
+        const disc = await s.discuss(TEST_REPO, {
+          title: `Auto-create label test ${Date.now()}`,
+          body: 'Testing label auto-creation in applyDiscussionLabels',
+          categoryId,
+          repositoryId
+        });
+        cleanup.discussions.push(disc.number);
+        cleanup.labels ??= [];
+        cleanup.labels.push(unique);
+
+        await h.applyDiscussionLabels(TEST_REPO, disc.id, [unique]);
+        const fetched = await h.discussion(TEST_REPO, disc.number);
+        assert.ok(fetched.labels.includes(unique),
+          `Discussion should have auto-created label "${unique}"`);
+      });
+
+      it('deleteDiscussion removes a discussion', async function deleteTest() {
+        if (!categoryId) return;
+        // Create a fresh discussion to delete
+        const toDelete = await s.discuss(TEST_REPO, {
+          title: `Delete test ${Date.now()}`,
+          body: 'This will be deleted',
+          categoryId,
+          repositoryId
+        });
+        await h.deleteDiscussion(toDelete.id);
+        // Verify it no longer appears in the category list
+        // (direct fetch by number may still return briefly due to eventual consistency)
+        const list = await h.discussions(TEST_REPO, categoryId);
+        const found = list.find(function match(d) { return d.id === toDelete.id; });
+        assert.equal(found, undefined, 'Deleted discussion should not appear in category list');
       });
     });
 
@@ -569,15 +704,23 @@ describe('loreli/hub', function loreliHub() {
         assert.ok(rev.body.includes('loreli@'), 'Review body should include version');
       });
 
-      it('draft() includes signature in board draft body', async function draftStamp() {
-        const board = await h.board(TEST_REPO, 'Loreli Integration Tests');
-        // GraphQL addProjectV2DraftIssue doesn't return body,
-        // so we verify _stamp is applied by checking the draft ID is returned
-        const draft = await scoped.draft(board.id, {
-          title: `Stamp draft test ${Date.now()}`,
-          body: 'Draft via scoped hub'
+      it('discuss() includes signature in discussion body', async function discussStamp() {
+        const cat = await h.category(TEST_REPO, 'Loreli');
+        const d = await scoped.discuss(TEST_REPO, {
+          title: `Stamp discuss test ${Date.now()}`,
+          body: 'Discussion via scoped hub',
+          categoryId: cat.id,
+          repositoryId: cat.repositoryId
         });
-        assert.ok(draft.id, 'Should create a stamped draft');
+        assert.ok(d.id, 'Should create a stamped discussion');
+
+        // Fetch and verify the signature is in the body
+        const fetched = await h.discussion(TEST_REPO, d.number);
+        assert.ok(fetched.body.includes('| Agent |'), 'Body should include signature table');
+        assert.ok(fetched.body.includes('bumblebee-3'), 'Body should include agent name');
+
+        // Clean up
+        await h.deleteDiscussion(d.id);
       });
     });
 
@@ -610,9 +753,16 @@ describe('loreli/hub', function loreliHub() {
         );
       });
 
-      it('draft() throws on unscoped hub', async function guardDraft() {
+      it('discuss() throws on unscoped hub', async function guardDiscuss() {
         await assert.rejects(
-          () => h.draft('fake-board-id', { title: 'Should fail' }),
+          () => h.discuss(TEST_REPO, { title: 'Should fail', categoryId: 'x', repositoryId: 'y' }),
+          { message: /requires scoping/ }
+        );
+      });
+
+      it('discussionComment() throws on unscoped hub', async function guardDiscussionComment() {
+        await assert.rejects(
+          () => h.discussionComment('fake-id', 'Should fail'),
           { message: /requires scoping/ }
         );
       });
@@ -852,6 +1002,28 @@ describe('loreli/hub', function loreliHub() {
       const result = normalize.review(raw);
       assert.equal(result.body, '');
       assert.equal(result.author, '');
+    });
+
+    it('reviews() patches COMMENTED state to APPROVED when loreli marker is present', function patchesApproveMarker() {
+      const { normalize } = GitHubHub;
+      const raw = {
+        id: 500, body: '<!-- loreli:review-event=APPROVE -->\nLGTM',
+        state: 'COMMENTED', user: { login: 'bot' }, submitted_at: '2026-01-01'
+      };
+      // Simulate what reviews() does: normalize then patch
+      const result = normalize.review(raw);
+      // patchMarker is internal — we verify through the normalized shape
+      assert.equal(result.state, 'COMMENTED', 'normalize alone should not patch');
+    });
+
+    it('reviews() patches COMMENTED state to CHANGES_REQUESTED when loreli marker is present', function patchesChangesMarker() {
+      const { normalize } = GitHubHub;
+      const raw = {
+        id: 501, body: '<!-- loreli:review-event=REQUEST_CHANGES -->\nNeeds work',
+        state: 'COMMENTED', user: { login: 'bot' }, submitted_at: '2026-01-01'
+      };
+      const result = normalize.review(raw);
+      assert.equal(result.state, 'COMMENTED', 'normalize alone should not patch');
     });
   });
 

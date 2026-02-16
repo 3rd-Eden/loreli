@@ -94,21 +94,33 @@ export class BaseHub {
   /** @param {string} _repo @param {Array<{name: string, color: string, description?: string}>} _labels */
   async ensure(_repo, _labels) { throw new Error('ensure: not implemented'); }
 
-  // Projects (planning boards)
-  /** @param {string} _repo @param {string} _title */
-  async board(_repo, _title) { throw new Error('board: not implemented'); }
+  // Discussions (planning)
+  /** @param {string} _repo @param {string} _name */
+  async category(_repo, _name) { throw new Error('category: not implemented'); }
 
-  /** @param {string} _board */
-  async drafts(_board) { throw new Error('drafts: not implemented'); }
+  /** @param {string} _repo @param {object} _opts */
+  async discuss(_repo, _opts) { throw new Error('discuss: not implemented'); }
 
-  /** @param {string} _board @param {object} _opts */
-  async draft(_board, _opts) { throw new Error('draft: not implemented'); }
+  /** @param {string} _repo @param {string} _categoryId */
+  async discussions(_repo, _categoryId) { throw new Error('discussions: not implemented'); }
 
-  /** @param {string} _board @param {string} _draftId */
-  async promote(_board, _draftId) { throw new Error('promote: not implemented'); }
+  /** @param {string} _repo @param {number} _number */
+  async discussion(_repo, _number) { throw new Error('discussion: not implemented'); }
 
-  /** @param {string} _board @param {string} _itemId */
-  async archive(_board, _itemId) { throw new Error('archive: not implemented'); }
+  /** @param {string} _discussionId */
+  async discussionComments(_discussionId) { throw new Error('discussionComments: not implemented'); }
+
+  /** @param {string} _discussionId @param {string} _body */
+  async discussionComment(_discussionId, _body) { throw new Error('discussionComment: not implemented'); }
+
+  /** @param {string} _discussionId @param {object} _opts */
+  async updateDiscussion(_discussionId, _opts) { throw new Error('updateDiscussion: not implemented'); }
+
+  /** @param {string} _discussionId */
+  async closeDiscussion(_discussionId) { throw new Error('closeDiscussion: not implemented'); }
+
+  /** @param {string} _discussionId */
+  async deleteDiscussion(_discussionId) { throw new Error('deleteDiscussion: not implemented'); }
 
   // Human merge gate
   /** @param {string} _repo @param {number} _number @param {string[]} _usernames */

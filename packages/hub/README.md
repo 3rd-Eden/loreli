@@ -82,11 +82,11 @@ The following example shows how bootstrap uses `ensure` to create agent tracking
 import { definitions } from 'loreli/hub';
 
 // Build label definitions with deterministic text-hex colors
-const defs = definitions(['loreli', 'provider:anthropic', 'model:claude-sonnet-4']);
+const defs = definitions(['loreli', 'loreli:anthropic', 'loreli:planner']);
 await h.ensure('owner/repo', defs);
 
 // Apply labels to a PR
-await h.label('owner/repo', 42, ['loreli', 'provider:anthropic', 'model:claude-sonnet-4']);
+await h.label('owner/repo', 42, ['loreli', 'loreli:anthropic', 'loreli:planner']);
 ```
 
 #### Label Definitions Helper
@@ -96,51 +96,70 @@ The `definitions()` function from `loreli/hub/labels` generates label objects wi
 ```js
 import { definitions } from 'loreli/hub';
 
-definitions(['provider:anthropic', 'model:claude-sonnet-4']);
+definitions(['loreli:anthropic', 'loreli:planner', 'loreli:approved']);
 // [
-//   { name: 'provider:anthropic', color: '5d3ea8', description: 'AI provider: anthropic' },
-//   { name: 'model:claude-sonnet-4', color: '8f4c2a', description: 'AI model: claude-sonnet-4' }
+//   { name: 'loreli:anthropic', color: '5d3ea8', description: 'AI provider: anthropic' },
+//   { name: 'loreli:planner', color: '8f4c2a', description: 'Agent role: planner' },
+//   { name: 'loreli:approved', color: 'a3b84c', description: 'Plan discussion approved for promotion to issue' }
 // ]
 ```
 
-| Label Prefix | Description Pattern |
-|-------------|-------------------|
-| `loreli` | Managed by Loreli agent orchestration |
-| `provider:*` | AI provider: `<value>` |
-| `model:*` | AI model: `<value>` |
-| `role:*` | Agent role: `<value>` |
+All Loreli-managed labels are namespaced with a `loreli:` prefix to avoid collisions with existing repository labels:
 
-#### Projects (GitHub Projects V2 via GraphQL)
+| Label | Description |
+|-------|-------------|
+| `loreli` | Managed by Loreli agent orchestration |
+| `loreli:planner` | Agent role: planner |
+| `loreli:action` | Agent role: action |
+| `loreli:reviewer` | Agent role: reviewer |
+| `loreli:approved` | Plan discussion approved for promotion to issue |
+| `loreli:changes-requested` | Plan discussion needs revision |
+| `loreli:needs-attention` | Escalated — requires human attention |
+| `loreli:<provider>` | AI provider (e.g. `loreli:openai`, `loreli:anthropic`) |
+| `loreli:<model>` | AI model (e.g. `loreli:claude-sonnet-4`) |
+
+#### Discussions (GitHub Discussions via GraphQL)
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `board` | `(repo, title)` | Get or create a project board at the owner (user/org) level |
-| `drafts` | `(boardId)` | List draft items on a board |
-| `draft` | `(boardId, { title, body })` | Add a draft item |
-| `promote` | `(boardId, draftId)` | Convert draft to a real GitHub issue |
-| `archive` | `(boardId, itemId)` | Archive an item from the board |
+| `category` | `(repo, name)` | Find a discussion category by name |
+| `discuss` | `(repo, { title, body, categoryId, repositoryId })` | Create a discussion |
+| `discussions` | `(repo, categoryId)` | List discussions in a category |
+| `discussion` | `(repo, number)` | Get a single discussion with labels and comments |
+| `discussionComments` | `(discussionId)` | List comments on a discussion |
+| `discussionComment` | `(discussionId, body)` | Add a comment to a discussion |
+| `updateDiscussion` | `(discussionId, { title?, body? })` | Update discussion title/body |
+| `closeDiscussion` | `(discussionId)` | Close a discussion |
+| `deleteDiscussion` | `(discussionId)` | Delete a discussion |
+| `_applyDiscussionLabels` | `(repo, discussionId, labelNames)` | Apply labels to a discussion |
+| `removeDiscussionLabels` | `(repo, discussionId, labelNames)` | Remove labels from a discussion |
 
-Projects V2 boards are created at the **owner** level (user or organization), not at the repository level. The `board()` method queries the owner's projects first and creates one only if no match is found. This prevents duplicate boards and follows GitHub's Projects V2 API design.
+Discussions are used as the planning primitive. The "Loreli" category must be created manually via GitHub repository settings (the API does not support programmatic category creation). All content-producing methods (`discuss`, `discussionComment`, `updateDiscussion`) automatically stamp the body with the agent's identity signature.
 
-The following diagram shows the project board lifecycle during planning:
+The following diagram shows the discussion lifecycle during planning:
 
 ```mermaid
 sequenceDiagram
     participant P as Planner Agent
+    participant R as Reviewer Agent
     participant O as Orchestrator
     participant Hub as loreli/hub
-    participant GH as GitHub Projects V2
+    participant GH as GitHub Discussions
 
-    O->>Hub: board(repo, 'Loreli')
-    Hub->>GH: GraphQL: user/org.projectsV2
-    GH-->>Hub: board id
-    P->>Hub: draft(boardId, { title, body })
-    Hub->>GH: addProjectV2DraftIssue
-    GH-->>Hub: draft item
-    Note over P,GH: After plan approval
-    O->>Hub: promote(boardId, draftId)
-    Hub->>GH: Convert draft → real issue
-    GH-->>Hub: issue data
+    O->>Hub: category(repo, 'Loreli')
+    Hub->>GH: GraphQL: discussionCategories
+    GH-->>Hub: category id
+    P->>Hub: discuss(repo, { title, body, categoryId })
+    Hub->>GH: createDiscussion
+    GH-->>Hub: discussion
+    R->>Hub: _applyDiscussionLabels(repo, id, ['loreli:approved'])
+    Hub->>GH: addLabelsToLabelable
+    Note over P,GH: After approval
+    O->>Hub: open(repo, { title, body })
+    Hub->>GH: issues.create
+    GH-->>Hub: issue
+    O->>Hub: closeDiscussion(id)
+    Hub->>GH: closeDiscussion
 ```
 
 #### Human Merge Gate
@@ -252,7 +271,7 @@ sequenceDiagram
 
 GitHub's API exhibits eventual consistency — newly created resources may not appear in list endpoints immediately after creation. Without handling this, callers that create a resource and then query for it risk getting stale results.
 
-`GitHubHub` addresses this transparently via an internal `_settle` mechanism. Every mutation method (`open`, `comment`, `write`, `propose`, `draft`, `fork`) verifies the created resource is visible in the corresponding list or get endpoint before returning. This uses exponential backoff with a configurable retry count and delay cap:
+`GitHubHub` addresses this transparently via an internal `_settle` mechanism. Every mutation method (`open`, `comment`, `write`, `propose`, `discuss`, `fork`) verifies the created resource is visible in the corresponding list or get endpoint before returning. This uses exponential backoff with a configurable retry count and delay cap:
 
 ```js
 // Internal method — not part of the public API
@@ -269,7 +288,7 @@ async _settle(verify, label, { retries = 5, base = 300, cap = 5000 } = {})
 
 If all retries are exhausted without the resource becoming visible, a warning is logged but no error is thrown — the resource was created successfully, only the index is stale.
 
-The `promote()` method uses a direct GraphQL `node()` query by item ID instead of relying on the list endpoint, because Projects V2 list queries have especially severe eventual consistency delays.
+Discussion mutations use direct GraphQL node queries by ID instead of relying on list endpoints, as list queries can have especially severe eventual consistency delays.
 
 **Impact on callers**: No action needed. All hub methods return only after their resource is settled. Tests and orchestrator code do not need `setTimeout` delays after hub calls.
 
@@ -281,7 +300,7 @@ Without pagination, GitHub's default page size of 30 items silently truncates re
 
 ### Pretest Cleanup
 
-Integration tests create real GitHub resources (issues, PRs, branches, project board items). To ensure a clean starting state, the repository includes a `scripts/clean-test-repo.js` script wired as a `pretest` hook in `package.json`:
+Integration tests create real GitHub resources (issues, PRs, branches, discussions). To ensure a clean starting state, the repository includes a `scripts/clean-test-repo.js` script wired as a `pretest` hook in `package.json`:
 
 ```json
 {
@@ -295,7 +314,7 @@ Integration tests create real GitHub resources (issues, PRs, branches, project b
 The script uses `GitHubHub` with `paginate()` to:
 1. Close all open issues and PRs
 2. Delete all non-default branches
-3. Archive all items on associated Projects V2 boards
+3. Delete all discussions in the "Loreli" category
 
 This prevents leftover test data from causing false claims, stale label collisions, or flaky assertions in subsequent runs. Individual tests also track their resources via the `Cleanup` helper class in `packages/hub/test/helpers.js`.
 

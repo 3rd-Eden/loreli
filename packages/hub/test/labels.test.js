@@ -31,7 +31,7 @@ describe('loreli/hub/labels', function loreliHubLabels() {
     });
 
     it('produces different colors for different names', function differentColors() {
-      const [a, b] = definitions(['loreli', 'provider:openai']);
+      const [a, b] = definitions(['loreli', 'loreli:openai']);
       assert.notEqual(a.color, b.color);
     });
 
@@ -40,34 +40,44 @@ describe('loreli/hub/labels', function loreliHubLabels() {
       assert.equal(result[0].description, 'Managed by Loreli agent orchestration');
     });
 
-    it('sets description for provider labels', function providerDescription() {
-      const result = definitions(['provider:anthropic']);
+    it('sets description for loreli:anthropic', function providerDescription() {
+      const result = definitions(['loreli:anthropic']);
       assert.equal(result[0].description, 'AI provider: anthropic');
     });
 
-    it('sets description for model labels', function modelDescription() {
-      const result = definitions(['model:claude-sonnet-4']);
-      assert.equal(result[0].description, 'AI model: claude-sonnet-4');
+    it('sets description for loreli:planner', function roleDescription() {
+      const result = definitions(['loreli:planner']);
+      assert.equal(result[0].description, 'Agent role: planner');
     });
 
-    it('sets description for role labels', function roleDescription() {
-      const result = definitions(['role:action']);
-      assert.equal(result[0].description, 'Agent role: action');
+    it('sets description for loreli:approved', function approvedDescription() {
+      const result = definitions(['loreli:approved']);
+      assert.equal(result[0].description, 'Plan discussion approved for promotion to issue');
     });
 
-    it('sets empty description for unknown prefixes', function unknownDescription() {
+    it('sets description for loreli:changes-requested', function changesRequestedDescription() {
+      const result = definitions(['loreli:changes-requested']);
+      assert.equal(result[0].description, 'Plan discussion needs revision');
+    });
+
+    it('sets fallback description for unknown loreli: suffix', function unknownSuffix() {
+      const result = definitions(['loreli:custom-thing']);
+      assert.equal(result[0].description, 'Loreli: custom-thing');
+    });
+
+    it('sets empty description for non-loreli labels', function unknownDescription() {
       const result = definitions(['custom-label']);
       assert.equal(result[0].description, '');
     });
 
     it('handles a full label set from identity.labels()', function fullSet() {
-      const names = ['loreli', 'provider:anthropic', 'model:claude-sonnet-4', 'role:action'];
+      const names = ['loreli', 'loreli:anthropic', 'loreli:claude-sonnet-4', 'loreli:action'];
       const result = definitions(names);
       assert.equal(result.length, 4);
       assert.equal(result[0].name, 'loreli');
-      assert.equal(result[1].name, 'provider:anthropic');
-      assert.equal(result[2].name, 'model:claude-sonnet-4');
-      assert.equal(result[3].name, 'role:action');
+      assert.equal(result[1].name, 'loreli:anthropic');
+      assert.equal(result[2].name, 'loreli:claude-sonnet-4');
+      assert.equal(result[3].name, 'loreli:action');
     });
 
     it('handles empty input', function emptyInput() {
