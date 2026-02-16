@@ -17,6 +17,7 @@
     "./action": "./packages/action/src/index.js",
     "./review": "./packages/review/src/index.js",
     "./session": "./packages/session/src/index.js",
+    "./marker": "./packages/marker/src/index.js",
     "./test-utils": "./packages/test-utils/src/index.js",
     "./mcp": "./packages/mcp/src/index.js"
   },
