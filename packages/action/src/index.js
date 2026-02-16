@@ -2,6 +2,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
 import { output } from 'loreli/agent';
+import { commitAndPush, hasChanges, pathFor, reset } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -32,6 +33,23 @@ export class ActionWorkflow extends Workflow {
   static template = join(__dirname, '..', 'prompts', 'action.md');
 
   /**
+   * Guard flag to prevent overlapping dispatch runs.
+   * The dispatch handler is async and may span multiple ticks.
+   *
+   * @type {boolean}
+   */
+  _dispatching = false;
+
+  /**
+   * Agents currently in an active relay (fire-and-forget).
+   * Prevents work() from double-dispatching to an agent that
+   * is still processing a previous issue's relay.
+   *
+   * @type {Set<string>}
+   */
+  _relaying = new Set();
+
+  /**
    * Register event listeners on the orchestrator.
    * Listens for `removed` events to release claimed issues.
    *
@@ -50,6 +68,116 @@ export class ActionWorkflow extends Workflow {
         if (agent) await self.reassign(agent);
       }
     };
+  }
+
+  /**
+   * Register reactor handlers for the orchestrator's tick loop.
+   *
+   * The `dispatch` handler checks for dormant action agents and
+   * unclaimed issues on each tick. When a dormant agent is found,
+   * its workspace is reset to origin/main, it is respawned, and
+   * dispatched to the next unclaimed issue.
+   *
+   * @returns {Record<string, function>} Handler map.
+   */
+  reactor() {
+    const self = this;
+    return {
+      async dispatch(repo) { await self._dispatch(repo); }
+    };
+  }
+
+  /**
+   * Re-dispatch dormant action agents to unclaimed issues.
+   *
+   * Runs on each reactor tick. Finds dormant agents, checks for
+   * unclaimed issues, resets workspaces, and re-dispatches. Only
+   * one dispatch cycle runs at a time via the _dispatching guard.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<void>}
+   */
+  async _dispatch(repo) {
+    if (this._dispatching) return;
+    this._dispatching = true;
+
+    try {
+      const dormant = this.agents().filter(function isDormant(a) { return a.state === 'dormant'; });
+      if (!dormant.length) return;
+
+      const openIssues = await this.hub.issues(repo, { state: 'open' });
+      const unclaimed = [];
+      for (const issue of openIssues) {
+        const claimer = await this.claimant(repo, issue.number);
+        if (!claimer) unclaimed.push(issue);
+      }
+      if (!unclaimed.length) return;
+
+      const reviewers = [...this.orchestrator.agents.values()]
+        .filter(function isReviewer(a) { return a.role === 'reviewer'; });
+
+      for (let i = 0; i < Math.min(unclaimed.length, dormant.length); i++) {
+        const issue = unclaimed[i];
+        const agent = dormant[i];
+
+        // Reset workspace to origin/main for a clean slate
+        const home = this.orchestrator.storage?.home;
+        const wsRoot = home ? `${home}/workspaces` : undefined;
+        const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
+        try {
+          await reset(cwd, agent.identity.name, issue.number);
+        } catch (err) {
+          log.warn(`dispatch: workspace reset failed for ${agent.identity.name}: ${err.message}`);
+          continue;
+        }
+
+        // Respawn the dormant agent
+        await agent.spawn();
+
+        // Cross-provider pairing
+        let reviewer = this.pair(agent.identity, reviewers);
+        if (!reviewer) {
+          const opposing = this.orchestrator.identityRegistry.opposite(agent.identity);
+          reviewer = await this.enlist(opposing.provider, 'reviewer');
+          reviewers.push(reviewer);
+        }
+
+        const issueBranch = `${agent.identity.name}/issue-${issue.number}`;
+
+        const prompt = await this.render({
+          name: agent.identity.name,
+          repo,
+          branch: issueBranch,
+          faction: agent.identity.faction,
+          provider: agent.identity.provider,
+          model: agent.identity.model,
+          issue: `#${issue.number}: ${issue.title}\n\n${issue.body}`,
+          labels: agent.identity.labels?.('action')
+        });
+
+        await this.claim(repo, issue.number, agent.identity, agent.role);
+        log.info(`dispatch: ${agent.identity.name} re-claimed #${issue.number}: ${issue.title}`);
+
+        await this.saveTask(agent.identity.name, { type: 'work_issue', issue: issue.number });
+
+        if (agent.identity.labels) {
+          try {
+            await this.hub.label(repo, issue.number, agent.identity.labels(agent.role));
+          } catch (err) { log.warn(`dispatch: labeling failed for issue #${issue.number}: ${err.message}`); }
+        }
+
+        await agent.send(prompt);
+        this.orchestrator.activity(agent.identity.name);
+
+        if (agent.oneshot) {
+          this.relay(agent, repo, issue.number);
+        }
+      }
+    } catch (err) {
+      log.error(`dispatch failed: ${err.message}`);
+    } finally {
+      this._dispatching = false;
+    }
   }
 
   // ── Claim Protocol ────────────────────────────────────
@@ -157,7 +285,9 @@ export class ActionWorkflow extends Workflow {
    */
   async work(repo) {
     log.info(`work cycle: ${repo}`);
-    const actions = this.agents();
+    const self = this;
+    const actions = this.agents()
+      .filter(function available(a) { return !self._relaying.has(a.identity.name); });
 
     if (!actions.length) throw new Error('No action agents available');
 
@@ -186,9 +316,23 @@ export class ActionWorkflow extends Workflow {
         reviewers.push(reviewer);
       }
 
+      // Switch to per-issue branch before the agent starts working.
+      // This ensures each issue gets its own remote branch for its PR.
+      const home = this.orchestrator.storage?.home;
+      const wsRoot = home ? `${home}/workspaces` : undefined;
+      const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
+      try {
+        await reset(cwd, agent.identity.name, issue.number);
+      } catch (err) {
+        log.warn(`work: branch reset failed for ${agent.identity.name}: ${err.message}`);
+      }
+
+      const issueBranch = `${agent.identity.name}/issue-${issue.number}`;
+
       const prompt = await this.render({
         name: agent.identity.name,
         repo,
+        branch: issueBranch,
         faction: agent.identity.faction,
         provider: agent.identity.provider,
         model: agent.identity.model,
@@ -199,6 +343,9 @@ export class ActionWorkflow extends Workflow {
       // Claim the issue on GitHub so other agents know it's taken
       await this.claim(repo, issue.number, agent.identity, agent.role);
       log.info(`${agent.identity.name} claimed #${issue.number}: ${issue.title}`);
+
+      // Write claimed issue to session so the agent's MCP tools can auto-reference it
+      await this.saveTask(agent.identity.name, { type: 'work_issue', issue: issue.number });
 
       // Apply agent labels to the claimed issue
       if (agent.identity.labels) {
@@ -242,6 +389,7 @@ export class ActionWorkflow extends Workflow {
    */
   async relay(agent, repo, issueNumber) {
     log.info(`relay started for ${agent.identity.name} on #${issueNumber}`);
+    this._relaying.add(agent.identity.name);
     const startTime = Date.now();
     const pollMs = 500;
 
@@ -272,13 +420,60 @@ export class ActionWorkflow extends Workflow {
       } catch (err) { log.warn(`relay: GitHub comment failed for ${agent.identity?.name} on #${issueNumber}: ${err.message}`); }
     }
 
-    // Cleanup
+    // Phase 3: Auto-commit and create PR if the agent left uncommitted work.
+    // Codex models on macOS see `@` xattr flags, hallucinate permission errors,
+    // and exit without running git or calling MCP tools. This safety net commits
+    // and pushes the agent's work, then creates the PR on its behalf.
+    const home = this.orchestrator.storage?.home;
+    const wsRoot = home ? `${home}/workspaces` : undefined;
+    const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
+
+    // Per-issue branches prevent collisions when an agent handles
+    // multiple issues sequentially — each gets its own remote branch.
+    // The branch was already set up by work() or _dispatch() before
+    // the agent started; the relay just commits on the current branch.
+    const branch = `${agent.identity.name}/issue-${issueNumber}`;
+
+    try {
+      if (await hasChanges(cwd)) {
+        const issue = await this.hub.issue(repo, issueNumber);
+        const msg = `feat: ${issue.title} (#${issueNumber})`;
+        const result = await commitAndPush(cwd, msg);
+        log.info(`relay: auto-committed ${result.sha?.slice(0, 7)} pushed=${result.pushed} for ${agent.identity.name}`);
+
+        // Create PR if push succeeded and no PR already exists for this branch
+        if (result.pushed && this.hub) {
+          const openPRs = await this.hub.pulls(repo, { state: 'open' });
+          const existing = openPRs.filter(function matchHead(p) { return p.head === branch; });
+          if (!existing.length) {
+            const scoped = this.hub.as(agent.identity, agent.role ?? 'action');
+            const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
+            const pr = await scoped.propose(repo, {
+              title: issue.title,
+              body: `Closes #${issueNumber}\n\nAuto-created by relay after oneshot agent completed.`,
+              head: branch,
+              base: 'main',
+              labels
+            });
+            log.info(`relay: auto-created PR #${pr.number} for ${agent.identity.name}`);
+          }
+        }
+      }
+    } catch (err) {
+      log.warn(`relay: auto-commit/PR failed for ${agent.identity.name}: ${err.message}`);
+    }
+
+    // Release relay guard so the agent can be re-dispatched
+    this._relaying.delete(agent.identity.name);
+
+    // Transition to dormant — but keep the agent registered so the
+    // review workflow's scan() can still match PRs to this agent by
+    // branch name prefix. Stall detection will eventually clean it up.
     try {
       await agent.stop();
     } catch (err) { log.debug(`relay: stop failed for ${agent.identity?.name}: ${err.message}`); }
 
-    this.orchestrator.agents.delete(agent.identity.name);
-    this.orchestrator._lastActivity.delete(agent.identity.name);
+    this.orchestrator.activity(agent.identity.name);
   }
 
   // ── Rework ────────────────────────────────────────────

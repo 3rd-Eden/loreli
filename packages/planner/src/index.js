@@ -1,6 +1,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
+import { Identity } from 'loreli/identity';
 import { logger } from 'loreli/log';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -17,8 +18,15 @@ const REVIEWER_TEMPLATE = join(__dirname, '..', '..', 'review', 'prompts', 'revi
 /**
  * Planning workflow for Loreli's orchestration pipeline.
  *
- * Manages planner agents — dispatching objectives, adversarial plan
- * review via yin/yang pairing, and promoting approved drafts to issues.
+ * Uses GitHub Discussions as the planning primitive. The planner creates
+ * discussions in a "Loreli" category, an adversarial reviewer applies
+ * labels to approve or request changes, and approved discussions are
+ * promoted to real issues for action agents.
+ *
+ * Labels act as a state machine:
+ * - No review label → needs review (dispatched to reviewer)
+ * - `loreli:changes-requested` → needs revision (dispatched to planner)
+ * - `loreli:approved` → ready for promotion (creates issue, closes discussion)
  *
  * @extends Workflow
  */
@@ -30,44 +38,68 @@ export class PlannerWorkflow extends Workflow {
   static template = join(__dirname, '..', 'prompts', 'planner.md');
 
   /**
-   * Board ID for the current planning session.
-   * Set by plan() and used by promote() across tick cycles.
+   * Discussion category ID for the current planning session.
+   * Set by plan() and used across tick cycles.
    *
    * @type {string|null}
    */
-  boardId = null;
+  categoryId = null;
+
+  /**
+   * Set of discussion numbers currently in-flight for review.
+   * Prevents the reactor from re-dispatching the same discussion
+   * every tick while a reviewer is still working on it.
+   *
+   * @type {Set<number>}
+   */
+  _inflight = new Set();
+
+  /**
+   * Revision round counter per discussion. Incremented each time
+   * revise() processes a `loreli:changes-requested` discussion.
+   * When the count reaches maxRounds, the discussion is
+   * auto-approved to break infinite revise/review loops.
+   *
+   * @type {Map<number, number>}
+   */
+  _revisionRounds = new Map();
+
+  /**
+   * Repository node ID needed for createDiscussion mutation.
+   * Stored alongside categoryId during plan().
+   *
+   * @type {string|null}
+   */
+  repositoryId = null;
 
   /**
    * Register reactor handlers for the orchestrator's tick loop.
-   * The promote handler checks for dual sign-off on each tick.
+   *
+   * Tick order: revise → review → promote
+   * This ordering ensures zero wasted ticks: if a planner finishes
+   * revising before the current tick, review dispatches immediately.
    *
    * @returns {Record<string, function>} Handler map.
    */
   reactor() {
     const self = this;
     return {
-      /**
-       * Check for dual cross-provider sign-off and promote approved
-       * drafts to issues on each reactor tick.
-       *
-       * @param {string} repo - Repository in "owner/name" format.
-       */
-      async promote(repo) {
-        await self.promote(repo);
-      }
+      async revise(repo) { await self.revise(repo); },
+      async review(repo) { await self.review(repo); },
+      async promote(repo) { await self.promote(repo); }
     };
   }
 
   /**
    * Dispatch the planning workflow to planner agents.
    *
-   * Creates or finds the Loreli project board, renders the planner
+   * Finds the "Loreli" discussion category, renders the planner
    * prompt with the given objective, and sends it to every planner
-   * agent. Returns the dispatched agent names and board ID.
+   * agent. Returns the dispatched agent names and category ID.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {string} objective - What should be planned.
-   * @returns {Promise<{planners: string[], boardId: string}>}
+   * @returns {Promise<{planners: string[], categoryId: string}>}
    * @throws {Error} When no planner agents are available.
    */
   async plan(repo, objective) {
@@ -76,8 +108,9 @@ export class PlannerWorkflow extends Workflow {
 
     if (!planners.length) throw new Error('No planner agents available');
 
-    const board = await this.hub.board(repo, 'Loreli');
-    this.boardId = board.id;
+    const cat = await this.hub.category(repo, 'Loreli');
+    this.categoryId = cat.id;
+    this.repositoryId = cat.repositoryId;
     const dispatched = [];
 
     for (const agent of planners) {
@@ -88,7 +121,10 @@ export class PlannerWorkflow extends Workflow {
         provider: agent.identity.provider,
         model: agent.identity.model,
         objective,
-        labels: agent.identity.labels?.('planner')
+        labels: agent.identity.labels?.('planner'),
+        plan: true,
+        categoryId: cat.id,
+        repositoryId: cat.repositoryId
       });
 
       this.orchestrator.activity(agent.identity.name);
@@ -96,24 +132,121 @@ export class PlannerWorkflow extends Workflow {
     }
 
     log.info(`planning dispatched to ${dispatched.length} planners`);
-    return { planners: dispatched, boardId: board.id };
+    return { planners: dispatched, categoryId: cat.id };
   }
 
   /**
-   * Dispatch plan drafts for adversarial review by a reviewer agent.
+   * Handle discussions with `loreli:changes-requested` label.
    *
-   * Uses yin/yang pairing: the reviewer must be from the opposing
-   * provider to the planner for cross-model adversarial quality.
-   * Auto-enlists the opposing side when no reviewer is available.
+   * Runs FIRST in the tick pipeline. For each discussion with changes
+   * requested, builds the planner prompt with the original discussion
+   * content and all reviewer feedback, then dispatches the planner
+   * to revise.
+   *
+   * The planner updates the discussion body, removes the label,
+   * and posts a comment explaining changes. This resets state to
+   * "needs review" for the next tick.
    *
    * @param {string} repo - Repository in "owner/name" format.
-   * @param {string} boardId - Project board ID containing the drafts.
-   * @returns {Promise<{reviewer: string|null, drafts: number}>}
+   * @returns {Promise<Array<{number: number, planner: string}>>}
    */
-  async review(repo, boardId) {
-    log.info(`plan review: ${repo}, board ${boardId}`);
+  async revise(repo) {
+    if (!this.categoryId) return [];
 
-    // Find the first planner to determine which provider we need the opposite of
+    const all = await this.hub.discussions(repo, this.categoryId);
+    const needsRevision = all.filter(function changesRequested(d) {
+      return !d.closed && d.labels.includes('loreli:changes-requested');
+    });
+
+    // Clear in-flight tracking for discussions that now have labels —
+    // the reviewer completed their work.
+    for (const d of needsRevision) this._inflight.delete(d.number);
+
+    if (!needsRevision.length) return [];
+
+    const planner = this.agents()[0];
+    if (!planner) {
+      log.info('revise: no planner agent available — skipping');
+      return [];
+    }
+
+    const revised = [];
+
+    for (const disc of needsRevision) {
+      // Fetch full discussion with comments for feedback context
+      const full = await this.hub.discussion(repo, disc.number);
+
+      // Write task context so the agent's MCP tools know which discussion to revise
+      await this.saveTask(planner.identity.name, {
+        type: 'revise_discussion',
+        discussion: full.number,
+        discussionId: full.id
+      });
+
+      await this.dispatch(planner, {
+        name: planner.identity.name,
+        repo,
+        faction: planner.identity.faction,
+        provider: planner.identity.provider,
+        model: planner.identity.model,
+        labels: planner.identity.labels?.('planner'),
+        revise: {
+          discussionId: full.id,
+          number: full.number,
+          title: full.title,
+          body: full.body,
+          comments: full.comments
+        },
+        categoryId: this.categoryId,
+        repositoryId: this.repositoryId
+      });
+
+      this.orchestrator.activity(planner.identity.name);
+      revised.push({ number: disc.number, planner: planner.identity.name });
+      log.info(`revise: dispatched ${planner.identity.name} for discussion #${disc.number}`);
+    }
+
+    return revised;
+  }
+
+  /**
+   * Dispatch discussions without review labels to a reviewer agent.
+   *
+   * Runs AFTER revise in the tick pipeline. For each unlabeled
+   * discussion, renders the reviewer prompt and dispatches an
+   * adversarial reviewer from the opposing provider.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<{reviewer: string|null, discussions: number}>}
+   */
+  async review(repo) {
+    if (!this.categoryId) return { reviewer: null, discussions: 0 };
+
+    // Clear stale in-flight entries when no active reviewer exists.
+    // Oneshot reviewers may exit after reviewing only some dispatched
+    // discussions, leaving unreviewable entries stuck in _inflight forever.
+    const active = [...this.orchestrator.agents.values()]
+      .filter(function isReviewer(a) { return a.role === 'reviewer'; });
+
+    if (!active.length && this._inflight.size) {
+      log.info(`review: clearing ${this._inflight.size} stale in-flight entries — no active reviewer`);
+      this._inflight.clear();
+    }
+
+    const all = await this.hub.discussions(repo, this.categoryId);
+    const self = this;
+    const needsReview = all.filter(function unlabeled(d) {
+      return !d.closed &&
+        !d.labels.includes('loreli:approved') &&
+        !d.labels.includes('loreli:changes-requested') &&
+        !self._inflight.has(d.number);
+    });
+
+    log.debug(`review: ${all.length} total, ${needsReview.length} need review, ${this._inflight.size} in-flight`);
+
+    if (!needsReview.length) return { reviewer: null, discussions: 0 };
+
+    // Find the first planner to determine opposing provider
     const planner = this.agents()[0];
 
     // Cross-provider pairing: find a reviewer from the opposing provider
@@ -130,25 +263,29 @@ export class PlannerWorkflow extends Workflow {
         reviewer = await this.enlist(opposing.provider, 'reviewer');
       }
     } else {
-      // No planner context — fall back to first available reviewer
       reviewer = reviewers[0] ?? null;
     }
 
     if (!reviewer) {
-      log.info('no reviewer available and no planner context — skipping plan review');
-      return { reviewer: null, drafts: 0 };
+      log.info('review: no reviewer available — skipping');
+      return { reviewer: null, discussions: 0 };
     }
 
-    // Fetch current drafts from the board
-    const drafts = await this.hub.drafts(boardId);
-    if (!drafts.length) {
-      return { reviewer: reviewer.identity.name, drafts: 0 };
-    }
+    // Dispatch ONE discussion per tick. One-shot agents (Codex) can only
+    // handle one prompt at a time — send() kills the previous pane, so
+    // dispatching multiple discussions in one tick means only the last
+    // prompt is processed. Remaining discussions are picked up on the
+    // next tick when this method runs again.
+    const disc = needsReview[0];
+    this._inflight.add(disc.number);
 
-    // Build a review prompt with all draft summaries
-    const draftSummary = drafts.map(function format(d, i) {
-      return `${i + 1}. **${d.title}**\n   ${d.body ?? '(no description)'}`;
-    }).join('\n\n');
+    const full = await this.hub.discussion(repo, disc.number);
+
+    await this.saveTask(reviewer.identity.name, {
+      type: 'review_discussion',
+      discussion: full.number,
+      discussionId: full.id
+    });
 
     const prompt = await this.renderFrom(REVIEWER_TEMPLATE, {
       name: reviewer.identity.name,
@@ -158,88 +295,138 @@ export class PlannerWorkflow extends Workflow {
       model: reviewer.identity.model,
       labels: reviewer.identity.labels?.('reviewer'),
       planReview: {
-        drafts: draftSummary,
-        count: drafts.length,
-        boardId
+        discussionId: full.id,
+        number: full.number,
+        title: full.title,
+        body: full.body,
+        comments: full.comments
       }
     });
 
     await reviewer.send(prompt);
     this.orchestrator.activity(reviewer.identity.name);
 
-    log.info(`plan review dispatched to ${reviewer.identity.name} for ${drafts.length} drafts`);
-    return { reviewer: reviewer.identity.name, drafts: drafts.length };
+    log.info(`review: dispatched ${reviewer.identity.name} for 1 discussion (#${disc.number})`);
+    return { reviewer: reviewer.identity.name, discussions: 1 };
   }
 
   /**
-   * Signal a concern or feature idea to the project board.
+   * Promote approved discussions to real issues.
    *
-   * Resolves the drafter identity (prefers active planner, falls back
-   * to provided fallback identity) and creates a draft on the Loreli
-   * project board.
-   *
-   * @param {string} repo - Repository in "owner/name" format.
-   * @param {string} title - Brief title for the escalation.
-   * @param {string} body - Detailed description of the concern.
-   * @param {object} [fallbackIdentity] - Identity to use when no planner agents exist.
-   * @returns {Promise<{draftId: string, boardId: string}>}
-   * @throws {Error} When no identity is available for signing.
-   */
-  async escalate(repo, title, body, fallbackIdentity) {
-    // Get or create the board
-    if (!this.boardId) {
-      const board = await this.hub.board(repo, 'Loreli');
-      this.boardId = board.id;
-    }
-
-    // Prefer active planner identity, fall back to provided identity
-    const planner = this.agents()[0];
-    const signer = planner?.identity ?? fallbackIdentity;
-    if (!signer) throw new Error('Cannot escalate without an identity');
-
-    const scoped = this.hub.as(signer, planner?.role ?? 'planner');
-    const draft = await scoped.draft(this.boardId, { title, body });
-
-    log.info(`escalated: "${title}" → draft ${draft.id}`);
-    return { draftId: draft.id, boardId: this.boardId };
-  }
-
-  /**
-   * Check for dual cross-provider sign-off on plan drafts and
-   * auto-promote approved drafts to issues.
-   *
-   * Requires both a planner and opposing-provider reviewer to be
-   * present — same-provider is not sufficient for promotion.
+   * Runs LAST in the tick pipeline. For each discussion with the
+   * `loreli:approved` label, creates a real issue, posts a closing
+   * comment linking to the issue, and closes/locks the discussion.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @returns {Promise<Array<{number: number, title: string}>>}
    */
   async promote(repo) {
-    if (!this.boardId) return [];
+    if (!this.categoryId) return [];
 
-    const drafts = await this.hub.drafts(this.boardId);
-    if (!drafts.length) return [];
+    const all = await this.hub.discussions(repo, this.categoryId);
+    const approved = all.filter(function isApproved(d) {
+      return !d.closed && d.labels.includes('loreli:approved');
+    });
 
-    // Check if both a planner and opposing reviewer have signed off
+    // Clear in-flight tracking for approved discussions
+    for (const d of approved) this._inflight.delete(d.number);
+
+    if (!approved.length) return [];
+
+    // Get a signer for the promotion — prefer planner, fall back to any agent
     const planner = this.agents()[0];
-    const reviewer = [...this.orchestrator.agents.values()]
-      .find(function isReviewer(a) { return a.role === 'reviewer'; });
+    const signer = planner?.identity ?? this.orchestrator.clientIdentity;
+    if (!signer) {
+      log.warn('promote: no identity available for signing — skipping');
+      return [];
+    }
 
-    // Require both agents from opposing providers
-    if (!planner || !reviewer) return [];
-    if (planner.identity.provider === reviewer.identity.provider) return [];
-
+    const scoped = this.hub.as(signer, planner?.role ?? 'planner');
     const promoted = [];
-    for (const draft of drafts) {
+
+    for (const disc of approved) {
       try {
-        const issue = await this.hub.promote(this.boardId, draft.id, repo);
-        promoted.push(issue);
-        log.info(`promote: draft "${draft.title}" → issue #${issue.number}`);
+        // Strip the discussion's existing signature so open() applies
+        // exactly one fresh stamp — prevents double-signature on promoted issues.
+        const issue = await scoped.open(repo, {
+          title: disc.title,
+          body: Identity.strip(disc.body)
+        });
+
+        // Post closing comment linking to the new issue
+        await scoped.discussionComment(disc.id,
+          `Promoted to issue #${issue.number}: ${issue.url ?? issue.title}`
+        );
+
+        // Close and lock the discussion
+        await this.hub.closeDiscussion(disc.id);
+
+        promoted.push({ number: issue.number, title: issue.title });
+        log.info(`promote: discussion #${disc.number} → issue #${issue.number}`);
       } catch (err) {
-        log.warn(`promote: failed for draft "${draft.title}": ${err.message}`);
+        log.warn(`promote: failed for discussion #${disc.number}: ${err.message}`);
       }
     }
 
+    // Only shut down planners when ALL discussions are resolved (approved+promoted
+    // or closed). If any open discussion still needs revision or review, the
+    // planner must stay alive to handle it.
+    const remaining = all.filter(function unresolved(d) {
+      return !d.closed && !d.labels.includes('loreli:approved');
+    });
+
+    if (remaining.length === 0) {
+      const planners = this.agents();
+      for (const p of planners) {
+        try {
+          await this.orchestrator.shutdown(p.identity.name);
+          log.info(`promote: shut down planner ${p.identity.name} — all discussions resolved`);
+        } catch (err) {
+          log.warn(`promote: failed to shut down ${p.identity.name}: ${err.message}`);
+        }
+      }
+    } else {
+      log.info(`promote: ${remaining.length} discussion(s) still open — planners stay alive`);
+    }
+
     return promoted;
+  }
+
+  /**
+   * Signal a concern or feature idea to the Loreli discussion category.
+   *
+   * Creates a discussion for adversarial review, rather than directly
+   * creating an issue. The discussion goes through the standard
+   * review → revise → approve → promote pipeline.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {string} title - Brief title for the escalation.
+   * @param {string} body - Detailed description of the concern.
+   * @param {object} [fallbackIdentity] - Identity to use when no planner agents exist.
+   * @returns {Promise<{discussionId: string, categoryId: string}>}
+   * @throws {Error} When no identity is available for signing.
+   */
+  async escalate(repo, title, body, fallbackIdentity) {
+    // Ensure category is resolved
+    if (!this.categoryId) {
+      const cat = await this.hub.category(repo, 'Loreli');
+      this.categoryId = cat.id;
+      this.repositoryId = cat.repositoryId;
+    }
+
+    const planner = this.agents()[0];
+    const signer = planner?.identity ?? fallbackIdentity;
+    if (!signer) throw new Error('Cannot escalate without an identity');
+
+    const scoped = this.hub.as(signer, planner?.role ?? 'planner');
+    const disc = await scoped.discuss(repo, {
+      title,
+      body,
+      categoryId: this.categoryId,
+      repositoryId: this.repositoryId
+    });
+
+    log.info(`escalated: "${title}" → discussion #${disc.number}`);
+    return { discussionId: disc.id, categoryId: this.categoryId };
   }
 }

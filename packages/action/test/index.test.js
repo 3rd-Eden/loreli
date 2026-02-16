@@ -79,6 +79,35 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
     });
   });
 
+  // ── Prompt ──────────────────────────────────────────────
+
+  describe('rendered prompt', function promptSuite() {
+    it('tells the agent its pre-created branch instead of instructing branch creation', async function branchInPrompt() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new ActionWorkflow(orch, null);
+
+      const rendered = await workflow.render({
+        name: 'bumblebee-0',
+        repo: 'owner/repo',
+        branch: 'bumblebee-0/issue-42',
+        faction: 'autobots',
+        provider: 'openai',
+        issue: '#42: Fix the bug\n\nPlease fix it.'
+      });
+
+      // The workspace creates a per-issue branch before the agent starts.
+      // The prompt must reference that branch, not instruct the agent
+      // to create a new branch — that wastes tokens and confuses the agent.
+      assert.ok(rendered.includes('bumblebee-0/issue-42'),
+        'prompt should reference the per-issue branch');
+      assert.ok(!rendered.includes('Create a branch'),
+        'prompt should not instruct the agent to create a branch');
+    });
+  });
+
   // ── Work ────────────────────────────────────────────────
 
   describe('#work (real GitHub)', function workSuite() {
@@ -305,6 +334,67 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
     });
   });
 
+  // ── Relay guard ─────────────────────────────────────────
+
+  describe('#work (relay guard)', function relayGuard() {
+    it('skips agents that are currently in a relay', async function workSkipsRelaying(t) {
+      if (skipWithoutToken(t)) return;
+      if (await skipWithoutBackends(t, backends)) return;
+
+      await backends.discover();
+      if (!backends.has('codex')) {
+        t.skip('codex not available — relay guard test requires one-shot backend');
+        return;
+      }
+
+      const hub = createHub();
+      const sh = hub.as(testIdentity(), 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const issue1 = await sh.open(TEST_REPO, {
+        title: `relay-guard-1-${Date.now()}`,
+        body: 'First issue for relay guard test',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue1.number);
+
+      const issue2 = await sh.open(TEST_REPO, {
+        title: `relay-guard-2-${Date.now()}`,
+        body: 'Second issue for relay guard test',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue2.number);
+
+      const agent = await createAgent(backends, registry, 'action', 'openai', {
+        backend: 'codex'
+      });
+      assert.equal(agent.oneshot, true, 'codex agent should be oneshot');
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      await orch.spawn(agent);
+
+      const workflow = new ActionWorkflow(orch, hub);
+
+      // First call dispatches agent to one issue and starts relay
+      const first = await workflow.work(TEST_REPO);
+      assert.equal(first.length, 1, 'first work() should assign exactly 1 issue');
+
+      // Second call should skip the relaying agent — 0 assignments
+      const second = await workflow.work(TEST_REPO);
+      assert.equal(second.length, 0,
+        'second work() should return 0 assignments because the agent is relaying');
+
+      for (const name of [...orch.agents.keys()]) {
+        try { await orch.kill(name); } catch { /* best-effort */ }
+      }
+      await cleanup.flush();
+    });
+  });
+
   // ── Relay (wired into work) ──────────────────────────────
 
   describe('#work (one-shot relay)', function workRelay() {
@@ -452,6 +542,88 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
       for (const name of [...orch.agents.keys()]) {
         await orch.kill(name);
+      }
+      await cleanup.flush();
+    });
+  });
+
+  // ── Reactor (dispatch) ──────────────────────────────────
+
+  describe('#reactor', function reactorSuite() {
+    it('returns a handler map with a dispatch key', function hasDispatch() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const workflow = new ActionWorkflow(orch, null);
+      const handlers = workflow.reactor();
+      assert.ok(handlers.dispatch, 'reactor should include a dispatch handler');
+      assert.equal(typeof handlers.dispatch, 'function');
+    });
+
+    it('re-dispatches dormant agents to unclaimed issues', async function redispatches(t) {
+      if (skipWithoutToken(t)) return;
+      if (await skipWithoutBackends(t, backends)) return;
+
+      await backends.discover();
+      if (!backends.has('codex')) {
+        t.skip('codex not available — dispatch test requires one-shot backend');
+        return;
+      }
+
+      const hub = createHub();
+      const sh = hub.as(testIdentity(), 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      await ensureTestLabels(hub, TEST_REPO);
+
+      // Create two unclaimed issues
+      const issue1 = await sh.open(TEST_REPO, {
+        title: `dispatch-1-${Date.now()}`,
+        body: 'First task for dispatch test',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue1.number);
+
+      const issue2 = await sh.open(TEST_REPO, {
+        title: `dispatch-2-${Date.now()}`,
+        body: 'Second task for dispatch test',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue2.number);
+
+      // Create one-shot agent, dispatch work (only 1 issue assigned)
+      const agent = await createAgent(backends, registry, 'action', 'openai', {
+        backend: 'codex'
+      });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      await orch.spawn(agent);
+
+      const workflow = new ActionWorkflow(orch, hub);
+      const assignments = await workflow.work(TEST_REPO);
+
+      // work() can only dispatch Math.min(issues, agents) = 1
+      assert.equal(assignments.length, 1, 'work() should assign exactly 1 issue with 1 agent');
+      const firstIssue = assignments[0].issue;
+
+      // Simulate agent going dormant after completing first issue
+      agent.transition('working');
+      agent.transition('dormant');
+
+      // Call reactor dispatch — should claim the second issue
+      const handlers = workflow.reactor();
+      await handlers.dispatch(TEST_REPO);
+
+      // Verify second issue was claimed
+      const secondIssue = firstIssue === issue1.number ? issue2.number : issue1.number;
+      const claimer = await workflow.claimant(TEST_REPO, secondIssue);
+      assert.ok(claimer, `dispatch should have claimed the second issue #${secondIssue}`);
+
+      for (const name of [...orch.agents.keys()]) {
+        try { await orch.kill(name); } catch { /* best-effort */ }
       }
       await cleanup.flush();
     });

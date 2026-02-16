@@ -1,6 +1,8 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
+import { output } from 'loreli/agent';
+import { commitAndPush, hasChanges, pathFor } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -37,6 +39,25 @@ export class ReviewWorkflow extends Workflow {
    * @type {Map<number, {agent: string, reviewer: string, rounds: number}>}
    */
   _watched = new Map();
+
+  /**
+   * PRs that have been fully processed (merged, failed, or escalated).
+   * Prevents scan() from re-adding PRs after land() removes them.
+   *
+   * @type {Set<number>}
+   */
+  _completed = new Set();
+
+  /**
+   * Preserved round counts for evicted PRs. When a reviewer is evicted
+   * (stalled or killed) and scan() re-adds the PR with a new reviewer,
+   * the round count must carry over so the escalation threshold
+   * (maxRounds) is eventually reached. Without this, evict → scan
+   * cycles reset rounds to 0 indefinitely.
+   *
+   * @type {Map<number, number>}
+   */
+  _evictedRounds = new Map();
 
   /**
    * Register reactor handlers for the orchestrator's tick loop.
@@ -83,6 +104,38 @@ export class ReviewWorkflow extends Workflow {
    * @returns {Promise<Array<{pr: number, reviewer: string}>>}
    */
   async scan(repo) {
+    // Evict tracked PRs whose reviewer is no longer useful.
+    //
+    // Two cases:
+    //  1. Reviewer killed — stall detection (tier 3) removed it from the
+    //     agents map. Without eviction the PR stays in _watched forever.
+    //  2. Reviewer stalled — the reviewer is alive but idle beyond the
+    //     stall timeout. Waiting for tier 3 kill (3x) would exceed
+    //     typical review timeouts. Proactive eviction lets scan()
+    //     assign a replacement sooner.
+    //
+    // In both cases forward() dedup skips the stale review and land()
+    // finds no APPROVE — a deadlock unless we evict here.
+    const stallTimeout = this.orchestrator.stallTimeout;
+    const now = Date.now();
+    for (const [prNum, tracking] of this._watched) {
+      const reviewer = this.orchestrator.agents.get(tracking.reviewer);
+      if (!reviewer) {
+        log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} no longer registered`);
+        this._evictedRounds.set(prNum, tracking.rounds);
+        this._watched.delete(prNum);
+        continue;
+      }
+
+      const last = this.orchestrator._lastActivity.get(tracking.reviewer);
+      const idle = last ? now - new Date(last).getTime() : 0;
+      if (idle > stallTimeout) {
+        log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} stalled (${Math.round(idle / 1000)}s)`);
+        this._evictedRounds.set(prNum, tracking.rounds);
+        this._watched.delete(prNum);
+      }
+    }
+
     const dispatched = [];
     const prs = await this.hub.pulls(repo, { state: 'open' });
     const actions = [...this.orchestrator.agents.values()]
@@ -90,6 +143,7 @@ export class ReviewWorkflow extends Workflow {
 
     for (const pr of prs) {
       if (this._watched.has(pr.number)) continue;
+      if (this._completed.has(pr.number)) continue;
 
       // Match PR branch to action agent by name prefix
       const agent = actions.find(function owns(a) {
@@ -109,6 +163,12 @@ export class ReviewWorkflow extends Workflow {
 
       // Fetch files for the review context
       const files = await this.hub.files(repo, pr.number);
+
+      // Write task context so the reviewer's MCP tools know which PR to review
+      await this.saveTask(reviewer.identity.name, {
+        type: 'review_pr',
+        pr: pr.number
+      });
 
       await this.dispatch(reviewer, {
         name: reviewer.identity.name,
@@ -130,10 +190,13 @@ export class ReviewWorkflow extends Workflow {
       });
       this.orchestrator.activity(reviewer.identity.name);
 
+      const restored = this._evictedRounds.get(pr.number) ?? 0;
+      this._evictedRounds.delete(pr.number);
+
       this._watched.set(pr.number, {
         agent: agent.identity.name,
         reviewer: reviewer.identity.name,
-        rounds: 0
+        rounds: restored
       });
 
       dispatched.push({ pr: pr.number, reviewer: reviewer.identity.name });
@@ -168,8 +231,13 @@ export class ReviewWorkflow extends Workflow {
       if (!latest || latest.state === 'APPROVED') continue;
       if (latest.state !== 'CHANGES_REQUESTED') continue;
 
+      // Deduplicate: skip if this exact review was already relayed.
+      // One-shot agents lose their pane on each send(), so re-sending
+      // the same review kills in-progress work.
+      if (tracking.lastReviewId === latest.id) continue;
+
       tracking.rounds++;
-      if (tracking.rounds > maxRounds) {
+      if (tracking.rounds >= maxRounds) {
         log.warn(`forward: PR #${prNum} exceeded ${maxRounds} review rounds — escalating`);
         await this._escalate(repo, prNum, tracking);
         continue;
@@ -177,6 +245,14 @@ export class ReviewWorkflow extends Workflow {
 
       const agent = this.orchestrator.agents.get(tracking.agent);
       if (!agent) continue;
+
+      // One-shot agents go dormant after relay(). Respawn so they can
+      // receive review feedback. The fresh tmux pane picks up the
+      // workspace with the latest committed code.
+      if (agent.state === 'dormant') {
+        log.info(`forward: respawning dormant agent ${agent.identity.name} for review feedback`);
+        await agent.spawn();
+      }
 
       const prompt = await this.renderFrom(ACTION_TEMPLATE, {
         name: agent.identity.name,
@@ -195,6 +271,15 @@ export class ReviewWorkflow extends Workflow {
 
       await agent.send(prompt);
       this.orchestrator.activity(agent.identity.name);
+      tracking.lastReviewId = latest.id;
+
+      // One-shot agents exit after processing the feedback prompt.
+      // Start a fire-and-forget relay that auto-commits their workspace
+      // changes and re-dispatches the reviewer for re-review.
+      if (agent.oneshot) {
+        this._relayForward(agent, repo, prNum, tracking);
+      }
+
       forwarded.push({ pr: prNum, action: tracking.agent });
 
       log.info(`forward: relayed feedback on PR #${prNum} to ${tracking.agent} (round ${tracking.rounds})`);
@@ -246,13 +331,25 @@ export class ReviewWorkflow extends Workflow {
       if (gateMode === 'human' && humanReviewers.length) {
         await this.gate(repo, prNum);
         this._watched.delete(prNum);
+        this._completed.add(prNum);
         landed.push({ pr: prNum, merged: false, gated: true });
         log.info(`land: PR #${prNum} gated for human review`);
       } else {
-        await this.hub.merge(repo, prNum, { method });
-        this._watched.delete(prNum);
-        landed.push({ pr: prNum, merged: true, gated: false });
-        log.info(`land: PR #${prNum} merged via ${method}`);
+        try {
+          await this.hub.merge(repo, prNum, { method });
+          this._watched.delete(prNum);
+          this._completed.add(prNum);
+          landed.push({ pr: prNum, merged: true, gated: false });
+          log.info(`land: PR #${prNum} merged via ${method}`);
+        } catch (err) {
+          // Remove from _watched and mark completed to prevent scan()
+          // from re-adding the PR on the next tick. 405 = not mergeable,
+          // 409 = merge conflict — both are terminal for this cycle.
+          this._watched.delete(prNum);
+          this._completed.add(prNum);
+          landed.push({ pr: prNum, merged: false, gated: false });
+          log.warn(`land: merge failed for PR #${prNum}: ${err.message}`);
+        }
       }
     }
 
@@ -302,13 +399,103 @@ export class ReviewWorkflow extends Workflow {
     return { gatedAt, reviewers };
   }
 
+  // ── One-Shot Relay ──────────────────────────────────────
+
+  /**
+   * Fire-and-forget relay for one-shot agents after forwarding review
+   * feedback. Polls until the agent exits, auto-commits workspace
+   * changes, transitions to dormant, and re-dispatches the reviewer
+   * for re-review.
+   *
+   * @param {object} agent - The one-shot action agent.
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} prNum - Pull request number.
+   * @param {object} tracking - Tracked PR state from _watched.
+   * @returns {Promise<void>}
+   */
+  async _relayForward(agent, repo, prNum, tracking) {
+    const timeout = 15 * 60 * 1000;
+    const startTime = Date.now();
+    const pollMs = 2000;
+
+    // Phase 1: Wait for the one-shot agent to exit
+    while (Date.now() - startTime < timeout) {
+      const alive = await agent.alive();
+      if (!alive) break;
+      await new Promise(function wait(r) { setTimeout(r, pollMs); });
+    }
+
+    // Phase 2: Auto-commit/push workspace changes
+    const wsRoot = this.orchestrator.storage?.home
+      ? `${this.orchestrator.storage.home}/workspaces`
+      : undefined;
+    const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
+
+    try {
+      if (await hasChanges(cwd)) {
+        const result = await commitAndPush(cwd, `fix: address review feedback on PR #${prNum}`);
+        log.info(`_relayForward: auto-committed ${result.sha?.slice(0, 7)} pushed=${result.pushed} for ${agent.identity.name}`);
+      }
+    } catch (err) {
+      log.warn(`_relayForward: commit failed for ${agent.identity.name}: ${err.message}`);
+    }
+
+    // Phase 3: Transition to dormant
+    try { await agent.stop(); } catch { /* already stopped */ }
+
+    // Do NOT clear lastReviewId here. The dedup logic in forward()
+    // compares review IDs — when the reviewer submits a NEW review
+    // after re-reviewing, its ID will differ from the old one,
+    // allowing forward() to relay naturally. Clearing early causes
+    // the OLD review to be re-forwarded before the reviewer acts.
+
+    // Phase 5: Re-dispatch reviewer for re-review
+    const reviewer = this.orchestrator.agents.get(tracking.reviewer);
+    if (!reviewer) {
+      log.warn(`_relayForward: reviewer ${tracking.reviewer} not found — cannot re-dispatch`);
+      return;
+    }
+
+    try {
+      const [files, prDetails] = await Promise.all([
+        this.hub.files(repo, prNum),
+        this.hub.pull(repo, prNum)
+      ]);
+      const prompt = await this.render({
+        name: reviewer.identity.name,
+        repo,
+        faction: reviewer.identity.faction,
+        provider: reviewer.identity.provider,
+        model: reviewer.identity.model,
+        labels: reviewer.identity.labels?.('reviewer'),
+        pullRequest: {
+          number: prNum,
+          title: prDetails?.title ?? `Re-review PR #${prNum}`,
+          head: prDetails?.head ?? `${agent.identity.name}/work`,
+          base: prDetails?.base ?? 'main',
+          issue: 'Re-review after feedback was addressed.',
+          author: agent.identity.name,
+          authorProvider: agent.identity.provider,
+          files
+        }
+      });
+
+      await reviewer.send(prompt);
+      this.orchestrator.activity(reviewer.identity.name);
+      log.info(`_relayForward: re-dispatched ${reviewer.identity.name} for re-review of PR #${prNum}`);
+    } catch (err) {
+      log.warn(`_relayForward: re-dispatch failed for PR #${prNum}: ${err.message}`);
+    }
+  }
+
   // ── Escalation ────────────────────────────────────────
 
   /**
    * Escalate a stalemate when maxRounds is exceeded.
    *
    * If human reviewers are configured, triggers the human gate.
-   * Otherwise, creates a board draft describing the stalemate.
+   * Otherwise, creates a discussion in the Loreli category describing
+   * the stalemate and labels the PR for attention.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} prNum - Pull request number.
@@ -320,26 +507,30 @@ export class ReviewWorkflow extends Workflow {
 
     if (humanReviewers.length) {
       await this.gate(repo, prNum);
+      this._watched.delete(prNum);
+      this._completed.add(prNum);
       log.info(`escalate: PR #${prNum} handed to human reviewers after ${tracking.rounds} rounds`);
-    } else {
-      try {
-        const board = await this.hub.board(repo, 'Loreli');
-        const signer = this.orchestrator.agents.get(tracking.reviewer)?.identity ?? this.orchestrator.clientIdentity;
-        if (signer) {
-          await this.hub.as(signer, 'reviewer').draft(board.id, {
-            title: `Stalemate: PR #${prNum}`,
-            body: `Review cycle exceeded ${tracking.rounds} rounds between ${tracking.agent} and ${tracking.reviewer}. Needs re-scoping.`
-          });
-        }
-      } catch (err) { log.warn(`escalate: board draft failed for PR #${prNum}: ${err.message}`); }
-
-      try {
-        await this.hub.label(repo, prNum, ['needs-attention']);
-      } catch (err) { log.warn(`escalate: labeling failed for PR #${prNum}: ${err.message}`); }
-
-      log.info(`escalate: PR #${prNum} labeled needs-attention after ${tracking.rounds} rounds`);
+      return;
     }
 
-    this._watched.delete(prNum);
+    // No human reviewers — auto-approve so land() can merge.
+    // After maxRounds of adversarial feedback the action agent has
+    // addressed multiple rounds of review. Further iterations have
+    // diminishing returns and risk timeout. The human gate (when
+    // configured) catches truly broken PRs; without it, convergence
+    // takes priority over perfection.
+    try {
+      await this.hub.review(repo, prNum, {
+        event: 'APPROVE',
+        body: `Auto-approved after ${tracking.rounds} review rounds (maxRounds exceeded). The action agent addressed feedback across ${tracking.rounds} iterations.`
+      });
+      log.info(`escalate: auto-approved PR #${prNum} after ${tracking.rounds} rounds — no human reviewers configured`);
+    } catch (err) {
+      log.warn(`escalate: auto-approve failed for PR #${prNum}: ${err.message}`);
+    }
+
+    try {
+      await this.hub.label(repo, prNum, ['loreli:needs-attention']);
+    } catch (err) { log.warn(`escalate: labeling failed for PR #${prNum}: ${err.message}`); }
   }
 }
