@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
-import { resolve, env, format } from '../models.js';
+import { resolve, env } from '../models.js';
 import { logger } from 'loreli/log';
 
 const log = logger('claude');
@@ -49,9 +49,11 @@ export class ClaudeBackend extends CliAgent {
   constructor(opts) {
     const model = resolve(opts.model ?? 'balanced', 'claude', 'anthropic', opts.config);
 
+    const denied = opts.config?.get?.('agents.disallowedTools') ?? [];
+
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd),
+      command: buildCommand(model, opts.cwd, denied),
       oneshot: false
     });
 
@@ -65,10 +67,9 @@ export class ClaudeBackend extends CliAgent {
   /**
    * Spawn the Claude CLI and wait for readiness.
    *
-   * Uses a launcher script executed via `tmux new-window` (or as the
-   * initial session window) to bypass shell initialization entirely.
-   * The user's `.zshrc` (or equivalent) may contain interactive prompts
-   * that intercept the first input and prevent Claude from starting.
+   * Builds an inline shell command with env exports and passes it
+   * directly to tmux — no launcher scripts on disk. The user's
+   * `.zshrc` is bypassed because tmux runs the command via `/bin/sh`.
    *
    * All trust and permission dialogs are skipped by
    * `--dangerously-skip-permissions` in the command — no interactive
@@ -77,8 +78,8 @@ export class ClaudeBackend extends CliAgent {
    * @returns {Promise<void>}
    */
   async spawn() {
-    const script = await this._script(`exec ${this.command}`, format(this._env));
-    this.paneId = await this._launch(script);
+    const cmd = this._shell(`exec ${this.command}`, this._env);
+    this.paneId = await this._launch(cmd);
 
     log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
     this.transition('spawned');
@@ -176,14 +177,25 @@ export class ClaudeBackend extends CliAgent {
  *
  * @param {string} model - Resolved model identifier.
  * @param {string} [cwd] - Working directory (for --mcp-config path).
+ * @param {string[]} [denied=[]] - Commands to block via --disallowedTools.
  * @returns {string} CLI command string.
  */
-function buildCommand(model, cwd) {
+function buildCommand(model, cwd, denied = []) {
   const parts = [
     'claude',
     '--dangerously-skip-permissions',
     `--model ${model}`
   ];
+
+  // Defense-in-depth: --disallowedTools is a hard guardrail that cannot
+  // be bypassed by the agent. The hooks file (.claude/settings.local.json)
+  // provides richer feedback, but this flag is the safety net.
+  if (denied.length) {
+    const globs = denied.map(function toGlob(cmd) {
+      return `"Bash(${cmd}:*)"`;
+    });
+    parts.push(`--disallowedTools ${globs.join(' ')}`);
+  }
 
   // Only add --mcp-config when the scaffolded file exists. A missing
   // file causes Claude CLI to hang indefinitely with zero output,

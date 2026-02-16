@@ -1,4 +1,4 @@
-import { prepare } from 'loreli/workspace';
+import { prepare, pathFor, mirror, create as createWorktree } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 
 const log = logger('factory');
@@ -60,7 +60,7 @@ export class Factory {
    * @param {string} [opts.model='balanced'] - Model alias or exact string.
    * @param {object} [opts.config] - Config instance override (falls back to factory-level config).
    * @param {object} [opts.server] - MCP server reference for sampling backend.
-   * @param {string} [opts.cwd] - Override working directory (default: /tmp/loreli-{name}).
+   * @param {string} [opts.cwd] - Override working directory (default: ~/.loreli/workspaces/loreli-{name}).
    * @returns {Promise<object>} The unspawned agent instance (state: idle).
    */
   async create(provider, role, opts = {}) {
@@ -70,8 +70,39 @@ export class Factory {
     await this.backends.discover();
 
     const identity = this.identities.acquire(theme, provider);
-    const cwd = opts.cwd ?? `/tmp/loreli-${identity.name}`;
-    await prepare(cwd);
+
+    // Update context.agent before prepare() and backend construction
+    // so the Codex -c flags and .mcp.json env vars have the real name
+    // instead of null. Context is mutated in-place intentionally —
+    // callers (e.g. enlist) pass the same reference and read it back.
+    if (opts.context) {
+      opts.context.agent = identity.name;
+
+      // Thread deny list into context so prepare() scaffolds the
+      // deny script and hooks files. Config may not be available
+      // in all call paths (e.g. tests), so guard with ?.
+      const config = opts.config ?? this.config;
+      if (!opts.context.denied) {
+        opts.context.denied = config?.get?.('agents.disallowedTools') ?? [];
+      }
+    }
+
+    let cwd = opts.cwd ?? pathFor(identity.name);
+
+    // When we have full orchestration context (repo + home), create a
+    // git worktree instead of an empty directory. This gives the agent
+    // a fully checked-out repo with zero network overhead per agent —
+    // all from a shared bare mirror. Sampling agents skip this since
+    // they communicate through the MCP transport, not local files.
+    // Tests that pass partial context (no home) fall through to prepare().
+    if (opts.context?.repo && opts.context?.home && !opts.cwd && !opts.server) {
+      const url = `https://github.com/${opts.context.repo}.git`;
+      const bare = await mirror(url, { home: opts.context.home, token: opts.context.token });
+      cwd = await createWorktree(bare, 'HEAD', identity.name, undefined, opts.context);
+      log.info(`worktree ready at ${cwd} from mirror of ${opts.context.repo}`);
+    } else {
+      await prepare(cwd, opts.context);
+    }
 
     // Sampling override: when a server reference exists, use the sampling
     // backend so the agent communicates through the MCP transport.
@@ -85,6 +116,7 @@ export class Factory {
     const config = opts.config ?? this.config;
     const agentOpts = { identity, role, cwd, model, config };
     if (opts.server) agentOpts.server = opts.server;
+    if (opts.context) agentOpts.context = opts.context;
 
     log.info(`created ${identity.name} (${role}) via ${backendName}`);
     return this.backends.create(backendName, agentOpts);

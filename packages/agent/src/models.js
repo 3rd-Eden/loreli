@@ -103,6 +103,22 @@ export function format(vars) {
 }
 
 /**
+ * Format an env object as a single-line shell export string.
+ *
+ * Designed for inline use with tmux commands — no newlines, exports
+ * joined with ` && `. Values are single-quoted to prevent expansion.
+ *
+ * @param {object|undefined} vars - Key/value environment map.
+ * @returns {string} Inline export string, or empty string when no vars.
+ */
+export function inline(vars) {
+  if (!vars || !Object.keys(vars).length) return '';
+  return Object.entries(vars)
+    .map(function line([k, v]) { return `export ${k}='${v}'`; })
+    .join(' && ');
+}
+
+/**
  * List all known aliases for a given backend.
  *
  * When a config instance is provided, reads alias keys from config's
@@ -123,7 +139,3 @@ export function list(backend, config) {
 
   return [];
 }
-
-// display() and infer() have moved to @loreli/identity to fix a circular
-// dependency (identity imported display from agent, agent/factory imports
-// identity). Import them from 'loreli/identity' instead.

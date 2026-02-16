@@ -77,6 +77,9 @@ export class Session {
     /** @type {number|null} Claimed issue number. */
     this.claimedIssue = null;
 
+    /** @type {object|null} Dynamic task context from latest dispatch. */
+    this.task = null;
+
     /** @type {string[]} Human reviewers assigned during the merge gate. */
     this.reviewers = [];
 
@@ -141,6 +144,7 @@ export class Session {
       startedAt: this.startedAt,
       lastActivity: this.lastActivity,
       claimedIssue: this.claimedIssue,
+      task: this.task,
       reviewers: this.reviewers,
       agentApprovals: this.agentApprovals,
       gatedAt: this.gatedAt

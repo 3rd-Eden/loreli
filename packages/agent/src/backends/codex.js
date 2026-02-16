@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
-import { resolve, env, format } from '../models.js';
+import { resolve, env } from '../models.js';
 import { logger } from 'loreli/log';
 
 const log = logger('codex');
@@ -34,9 +34,11 @@ export class CodexBackend extends CliAgent {
   constructor(opts) {
     const model = resolve(opts.model ?? 'balanced', 'codex', 'openai', opts.config);
 
+    const denied = opts.config?.get?.('agents.disallowedTools') ?? [];
+
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd),
+      command: buildCommand(model, opts.cwd, opts.context, denied),
       oneshot: true
     });
 
@@ -44,20 +46,26 @@ export class CodexBackend extends CliAgent {
     this.model = model;
 
     /** @type {object|undefined} Backend-specific environment variables. */
-    this._env = env('codex', opts.config);
+    this._env = env('codex', opts.config) ?? {};
+
+    // Propagate GITHUB_TOKEN into the Codex process environment so git
+    // push can authenticate with GitHub. The token is already in the MCP
+    // config (-c flags) for the MCP server subprocess, but git commands
+    // run directly as Codex subprocesses and need the token in their env.
+    if (opts.context?.token) this._env.GITHUB_TOKEN = opts.context.token;
   }
 
   /**
    * Spawn the Codex CLI with the initial command.
    *
-   * Uses a launcher script via `tmux new-window` (or as the initial
-   * session window) to bypass shell initialization (.zshrc).
+   * Builds an inline shell command with env exports and passes it
+   * directly to tmux — no launcher scripts on disk.
    *
    * @returns {Promise<void>}
    */
   async spawn() {
-    const script = await this._script(`exec ${this.command}`, format(this._env));
-    this.paneId = await this._launch(script);
+    const cmd = this._shell(`exec ${this.command}`, this._env);
+    this.paneId = await this._launch(cmd);
 
     if (this.oneshot) {
       await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
@@ -74,7 +82,7 @@ export class CodexBackend extends CliAgent {
    * the initial command exits. Each send():
    *  1. Writes the prompt to a file in the cwd
    *  2. Kills the old pane (previous codex already exited)
-   *  3. Spawns a fresh pane with a launcher script
+   *  3. Builds an inline command and spawns a fresh tmux window
    *  4. Pipes the prompt file via stdin (avoids shell injection)
    *
    * Using `- < file` instead of `"$(cat file)"` prevents expansion
@@ -93,18 +101,65 @@ export class CodexBackend extends CliAgent {
 
     // Stdin piping: `codex exec ... - < file` reads prompt from stdin.
     // Safe from shell injection — file content is never interpolated.
-    const cmd = `${this.command} - < '${file}'`;
-    const exports = format(this._env);
-    const script = join(this.cwd, `.loreli-run-${Date.now()}.sh`);
-    await writeFile(script, `#!/bin/sh\ncd '${this.cwd}'\n${exports}${cmd}\n`, { mode: 0o755 });
-    log.info(`${this.identity?.name ?? '?'} re-sending via file: ${script}`);
+    const cmd = this._shell(`${this.command} - < '${file}'`, this._env);
+    log.info(`${this.identity?.name ?? '?'} re-sending via ${file}`);
 
     this.paneId = await this.tmux.window(this.session, {
       cwd: this.cwd,
-      command: script
+      command: cmd
     });
     await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
   }
+}
+
+/**
+ * Build `-c` flags for injecting loreli MCP server config into Codex CLI.
+ *
+ * Codex only reads `~/.codex/config.toml` (global), not the local
+ * `.codex/config.toml` in the working directory. The `-c` flag is
+ * the only reliable way to add MCP servers at runtime. When context
+ * is provided, LORELI_* env vars are also injected so the MCP server
+ * subprocess can hydrate session state on startup.
+ *
+ * @param {object} [context] - Agent context for env injection.
+ * @param {string} [context.session] - Session ID.
+ * @param {string} [context.agent] - Agent identity name.
+ * @param {string} [context.repo] - Target repository (owner/name).
+ * @returns {string} `-c` flag string (with leading space) or empty string.
+ */
+function mcpFlags(context) {
+  const flags = [
+    `-c 'mcp_servers.loreli.command="npx"'`,
+    `-c 'mcp_servers.loreli.args=["loreli", "mcp"]'`
+  ];
+
+  if (context?.session) {
+    flags.push(`-c 'mcp_servers.loreli.env.LORELI_SESSION="${context.session}"'`);
+    flags.push(`-c 'mcp_servers.loreli.env.LORELI_AGENT="${context.agent}"'`);
+    flags.push(`-c 'mcp_servers.loreli.env.LORELI_REPO="${context.repo}"'`);
+    if (context.home) flags.push(`-c 'mcp_servers.loreli.env.LORELI_HOME="${context.home}"'`);
+    if (context.token) flags.push(`-c 'mcp_servers.loreli.env.GITHUB_TOKEN="${context.token}"'`);
+  }
+
+  return ' ' + flags.join(' ');
+}
+
+/**
+ * Build `-c` flags for injecting `rules.prefix_rules` into Codex CLI.
+ *
+ * Codex supports `rules.prefix_rules` in its `config.toml` to forbid
+ * commands by token pattern. Since Codex has no hooks system, this is
+ * the only way to block tool execution at the CLI level.
+ *
+ * @param {string[]} denied - Commands to block.
+ * @returns {string} `-c` flag string (with leading space) or empty string.
+ */
+function rulesFlags(denied) {
+  if (!denied?.length) return '';
+  const rules = denied.map(function toRule(cmd) {
+    return `{pattern=[{token="${cmd}"}], decision="forbidden", justification="Use Loreli MCP tools instead of ${cmd}"}`;
+  });
+  return ` -c 'rules.prefix_rules=[${rules.join(', ')}]'`;
 }
 
 /**
@@ -114,11 +169,15 @@ export class CodexBackend extends CliAgent {
  * - `--full-auto`: auto-approve all tool usage in sandbox
  * - `--skip-git-repo-check`: agent temp dirs may not be git repos
  * - `-C ${cwd}`: set the working directory for codex
+ * - `-c mcp_servers.loreli.*`: inject loreli MCP server config
+ * - `-c rules.prefix_rules`: inject command deny rules
  *
  * @param {string} model - Resolved model identifier.
  * @param {string} cwd - Working directory.
+ * @param {object} [context] - Agent context for MCP env injection.
+ * @param {string[]} [denied=[]] - Commands to block via prefix rules.
  * @returns {string} CLI command string.
  */
-function buildCommand(model, cwd) {
-  return `codex exec --model ${model} --full-auto --skip-git-repo-check -C '${cwd}'`;
+function buildCommand(model, cwd, context, denied = []) {
+  return `codex exec --model ${model} --full-auto --skip-git-repo-check -C '${cwd}'${mcpFlags(context)}${rulesFlags(denied)}`;
 }

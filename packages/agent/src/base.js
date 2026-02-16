@@ -19,7 +19,7 @@ const AGENT_TRANSITIONS = {
   standby: new Set(['working', 'reviewing', 'awaiting_human', 'dormant']),
   reviewing: new Set(['working', 'standby', 'awaiting_human', 'dormant']),
   awaiting_human: new Set(['working', 'standby', 'dormant']),
-  dormant: new Set([])
+  dormant: new Set(['spawned'])
 };
 
 /**

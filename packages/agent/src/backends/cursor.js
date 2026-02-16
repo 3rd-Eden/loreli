@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
-import { resolve, env, format } from '../models.js';
+import { resolve, env } from '../models.js';
 import { logger } from 'loreli/log';
 
 const log = logger('cursor');
@@ -69,15 +69,14 @@ export class CursorBackend extends CliAgent {
   /**
    * Spawn cursor-agent and wait for readiness.
    *
-   * Uses a launcher script executed via `tmux new-window` (or as the
-   * initial session window) to bypass shell initialization (.zshrc),
-   * matching the pattern from ClaudeBackend.
+   * Builds an inline shell command with env exports and passes it
+   * directly to tmux — no launcher scripts on disk.
    *
    * @returns {Promise<void>}
    */
   async spawn() {
-    const script = await this._script(`exec ${this.command}`, format(this._env));
-    this.paneId = await this._launch(script);
+    const cmd = this._shell(`exec ${this.command}`, this._env);
+    this.paneId = await this._launch(cmd);
 
     log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
     this.transition('spawned');

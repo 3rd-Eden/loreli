@@ -229,6 +229,25 @@ describe('loreli/agent', function loreliAgent() {
         await a.stop();
       });
 
+      it('spawn does not create .sh launcher scripts in cwd', async function noLauncherScripts() {
+        const cwd = await mkdtemp(join(tmpdir(), 'loreli-no-sh-'));
+        try {
+          const a = new CliAgent({
+            identity: { name: 'cli-test-nosh' }, role: 'action', cwd,
+            command: 'sleep 5', session: SESSION
+          });
+          await a.spawn();
+
+          const files = await readdir(cwd);
+          const scripts = files.filter(function isSh(f) { return f.endsWith('.sh'); });
+          assert.equal(scripts.length, 0, 'should not create any .sh files');
+
+          await a.stop();
+        } finally {
+          await rm(cwd, { recursive: true, force: true });
+        }
+      });
+
       it('send delivers text to the pane', async function sendWorks() {
         // Use bash -i so the pane stays alive to receive send-keys input.
         // Plain `echo` exits before send() can interact under launcher scripts.
@@ -416,6 +435,57 @@ describe('loreli/agent', function loreliAgent() {
       assert.deepEqual(s.reviewers, []);
       assert.deepEqual(s.agentApprovals, []);
       assert.equal(s.gatedAt, null);
+    });
+
+    it('defaults task to null', function defaultsTask() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      assert.equal(s.task, null);
+    });
+
+    it('serializes task field in toJSON', function serializesTask() {
+      const s = new Session({
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'planner',
+        backend: 'claude'
+      });
+      s.task = { type: 'review_discussion', discussion: 42, discussionId: 'D_abc123' };
+
+      const json = s.toJSON();
+      assert.deepEqual(json.task, { type: 'review_discussion', discussion: 42, discussionId: 'D_abc123' });
+    });
+
+    it('round-trips task through JSON.parse(JSON.stringify())', function roundTripsTask() {
+      const s = new Session({
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action',
+        backend: 'codex'
+      });
+      s.task = { type: 'review_pr', pr: 99 };
+
+      const roundTripped = JSON.parse(JSON.stringify(s.toJSON()));
+      assert.deepEqual(roundTripped.task, { type: 'review_pr', pr: 99 });
+    });
+
+    it('persists task to null in toJSON when unset', function taskNullInJson() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      const json = s.toJSON();
+      assert.equal(json.task, null);
+    });
+
+    it('persists task field to disk via Storage', async function savesTask() {
+      const s = new Session({
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'planner',
+        backend: 'claude'
+      });
+      s.task = { type: 'revise_discussion', discussion: 7, discussionId: 'D_xyz' };
+
+      const st = new Storage({ home: tmpDir });
+      await st.init('task-test');
+      await st.save('task-test', 'opt-0', s.toJSON());
+
+      const loaded = await st.load('task-test', 'opt-0');
+      assert.deepEqual(loaded.task, { type: 'revise_discussion', discussion: 7, discussionId: 'D_xyz' });
     });
 
     it('supports awaiting_human state transition via working', function awaitingHuman() {
@@ -722,6 +792,33 @@ describe('loreli/agent', function loreliAgent() {
         'should not use --prompt flag (prompts delivered via send())');
     });
 
+    it('includes --disallowedTools when config has deny list', function disallowedToolsFromConfig() {
+      const config = new Config();
+      // defaults include ['gh', 'curl'] — verify they appear as Bash globs
+      const a = new ClaudeBackend({
+        identity: identity('claude', 20), role: 'action', cwd: '/tmp', config
+      });
+      assert.ok(a.command.includes('--disallowedTools'), 'should include --disallowedTools flag');
+      assert.ok(a.command.includes('Bash(gh:*)'), 'should format gh as Bash(gh:*) glob');
+      assert.ok(a.command.includes('Bash(curl:*)'), 'should format curl as Bash(curl:*) glob');
+    });
+
+    it('omits --disallowedTools when deny list is empty', function noDisallowedToolsWhenEmpty() {
+      const config = new Config();
+      config.merge({ agents: { disallowedTools: [] } });
+      const a = new ClaudeBackend({
+        identity: identity('claude', 21), role: 'action', cwd: '/tmp', config
+      });
+      assert.ok(!a.command.includes('--disallowedTools'), 'should omit flag when deny list is empty');
+    });
+
+    it('omits --disallowedTools when no config provided', function noDisallowedToolsNoConfig() {
+      const a = new ClaudeBackend({
+        identity: identity('claude', 22), role: 'action', cwd: '/tmp'
+      });
+      assert.ok(!a.command.includes('--disallowedTools'), 'should omit flag when no config');
+    });
+
     it('is interactive (not oneshot)', function notOneshot() {
       const a = new ClaudeBackend({
         identity: identity('claude', 3), role: 'action', cwd: '/tmp'
@@ -956,6 +1053,15 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(a.paneId);
       await a.stop();
     });
+
+    it('does not modify command for deny list — hooks handle enforcement', function noDenyInCommand() {
+      const config = new Config();
+      const a = new CursorBackend({
+        identity: cursorAnthropicIdentity(20), role: 'action', cwd: '/tmp', config
+      });
+      assert.ok(!a.command.includes('disallowed'), 'cursor-agent should not have disallowedTools flag');
+      assert.ok(!a.command.includes('rules.prefix_rules'), 'cursor-agent should not have prefix_rules');
+    });
   });
 
   describe('CodexBackend', function codexBackend() {
@@ -1016,21 +1122,98 @@ describe('loreli/agent', function loreliAgent() {
         'special characters should not be in command string');
     });
 
-    it('uses launcher script pattern in spawn', async function launcherScript(t) {
-      if (!Tmux.available()) { t.skip('tmux not available'); return; }
-      try { execFileSync('which', ['codex'], { stdio: 'ignore' }); }
-      catch { t.skip('codex binary not installed'); return; }
-
-      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-'));
+    it('includes -c flags for loreli MCP server when context is provided', function mcpConfigFlags() {
       const a = new CodexBackend({
-        identity: identity('codex-launch', 0), role: 'action', cwd: tmpCwd,
-        session: SESSION
+        identity: identity('codex', 10), role: 'reviewer', cwd: '/tmp',
+        context: { session: 'sess-123', agent: 'optimus-0', repo: 'owner/repo' }
       });
-      await a.spawn();
-      assert.equal(a.state, 'spawned');
-      assert.ok(a.paneId);
-      await a.stop();
-      await rm(tmpCwd, { recursive: true, force: true });
+
+      assert.ok(a.command.includes("-c 'mcp_servers.loreli.command=\"npx\"'"),
+        'should include -c flag for loreli MCP server command');
+      assert.ok(a.command.includes("-c 'mcp_servers.loreli.args=[\"loreli\", \"mcp\"]'"),
+        'should include -c flag for loreli MCP server args');
+      assert.ok(a.command.includes("-c 'mcp_servers.loreli.env.LORELI_SESSION=\"sess-123\"'"),
+        'should include -c flag for LORELI_SESSION env');
+      assert.ok(a.command.includes("-c 'mcp_servers.loreli.env.LORELI_AGENT=\"optimus-0\"'"),
+        'should include -c flag for LORELI_AGENT env');
+      assert.ok(a.command.includes("-c 'mcp_servers.loreli.env.LORELI_REPO=\"owner/repo\"'"),
+        'should include -c flag for LORELI_REPO env');
+    });
+
+    it('includes rules.prefix_rules when config has deny list', function prefixRulesFromConfig() {
+      const config = new Config();
+      const a = new CodexBackend({
+        identity: identity('codex', 30), role: 'action', cwd: '/tmp', config
+      });
+      assert.ok(a.command.includes('rules.prefix_rules'), 'should include rules.prefix_rules flag');
+      assert.ok(a.command.includes('"gh"'), 'should include gh as forbidden token');
+      assert.ok(a.command.includes('"curl"'), 'should include curl as forbidden token');
+      assert.ok(a.command.includes('forbidden'), 'should use forbidden decision');
+    });
+
+    it('omits rules flags when deny list is empty', function noRulesWhenEmpty() {
+      const config = new Config();
+      config.merge({ agents: { disallowedTools: [] } });
+      const a = new CodexBackend({
+        identity: identity('codex', 31), role: 'action', cwd: '/tmp', config
+      });
+      assert.ok(!a.command.includes('rules.prefix_rules'), 'should omit rules when deny list is empty');
+    });
+
+    it('omits rules flags when no config provided', function noRulesNoConfig() {
+      const a = new CodexBackend({
+        identity: identity('codex', 32), role: 'action', cwd: '/tmp'
+      });
+      assert.ok(!a.command.includes('rules.prefix_rules'), 'should omit rules when no config');
+    });
+
+    it('includes GITHUB_TOKEN in process env when context has token', function githubTokenInEnv() {
+      const a = new CodexBackend({
+        identity: identity('codex', 40), role: 'action', cwd: '/tmp',
+        context: { session: 's1', agent: 'codex-40', repo: 'o/r', token: 'ghp_test_token_42' }
+      });
+
+      // The Codex process runs git commands as subprocesses. Those
+      // subprocesses need GITHUB_TOKEN in their environment to authenticate
+      // with GitHub. The MCP -c flags only set it for the MCP server
+      // subprocess, not for direct git commands. Without GITHUB_TOKEN in
+      // the process env, git push fails when the agent uses any git
+      // directory other than our pre-configured one.
+      assert.ok(a._env, '_env should be defined');
+      assert.equal(a._env.GITHUB_TOKEN, 'ghp_test_token_42',
+        'GITHUB_TOKEN should be in the codex process env for git push auth');
+    });
+
+    it('includes loreli MCP server config without context but omits env vars', function mcpNoContext() {
+      const a = new CodexBackend({
+        identity: identity('codex', 11), role: 'action', cwd: '/tmp'
+      });
+      assert.ok(a.command.includes('mcp_servers.loreli.command'),
+        'should always include loreli MCP server command');
+      assert.ok(!a.command.includes('LORELI_SESSION'),
+        'should not include LORELI_SESSION without context');
+    });
+
+    it('spawn does not create .sh files in cwd', async function noLauncherFiles(t) {
+      if (!Tmux.available()) { t.skip('tmux not available'); return; }
+
+      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-nosh-'));
+      try {
+        const a = new CodexBackend({
+          identity: identity('codex-nosh', 0), role: 'action', cwd: tmpCwd,
+          session: SESSION
+        });
+        await a.spawn();
+        assert.equal(a.state, 'spawned');
+
+        const files = await readdir(tmpCwd);
+        const scripts = files.filter(function isSh(f) { return f.endsWith('.sh'); });
+        assert.equal(scripts.length, 0, 'should not create any .sh launcher files');
+
+        await a.stop();
+      } finally {
+        await rm(tmpCwd, { recursive: true, force: true });
+      }
     });
   });
 
@@ -1513,6 +1696,28 @@ describe('loreli/agent', function loreliAgent() {
         'values should be single-quoted to prevent $expansion');
     });
 
+    it('inline returns empty string for undefined', function inlineUndefined() {
+      assert.equal(models.inline(undefined), '');
+      assert.equal(models.inline(null), '');
+    });
+
+    it('inline returns empty string for empty object', function inlineEmpty() {
+      assert.equal(models.inline({}), '');
+    });
+
+    it('inline joins exports with && for single-line shell use', function inlineJoins() {
+      const result = models.inline({ FOO: 'bar', BAZ: 'qux' });
+      assert.ok(result.includes("export FOO='bar'"));
+      assert.ok(result.includes("export BAZ='qux'"));
+      assert.ok(result.includes(' && '), 'should use && separator');
+      assert.ok(!result.includes('\n'), 'should not contain newlines');
+    });
+
+    it('inline single-quotes values to prevent shell expansion', function inlineQuotes() {
+      const result = models.inline({ URL: 'https://example.com/$path' });
+      assert.ok(result.includes("export URL='https://example.com/$path'"));
+    });
+
     it('list returns all known aliases for a backend from defaults', function listAliases() {
       const aliases = models.list('claude');
       assert.ok(Array.isArray(aliases));
@@ -1605,6 +1810,20 @@ describe('loreli/agent', function loreliAgent() {
       await server.close();
     });
 
+    it('sets context.agent to identity name before backend construction', async function setsContextAgent() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+      const factory = new Factory({ backends, identities });
+
+      const context = { session: 'test-sess', agent: null, repo: 'o/r' };
+      const agent = await factory.create('openai', 'reviewer', { context });
+
+      // The context object should have been mutated with the identity name
+      assert.ok(context.agent, 'context.agent should be set after create()');
+      assert.equal(context.agent, agent.identity.name, 'context.agent should match identity name');
+    });
+
     it('creates working directory', async function createsCwd() {
       const backends = new BackendRegistry();
       await backends.discover();
@@ -1614,6 +1833,50 @@ describe('loreli/agent', function loreliAgent() {
       const agent = await factory.create('openai', 'reviewer');
       const stats = await stat(agent.cwd);
       assert.ok(stats.isDirectory(), 'cwd should be a directory');
+    });
+
+    it('threads denied list from config into context', async function threadsDenied() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+      const config = new Config();
+      // defaults include ['gh', 'curl']
+      const factory = new Factory({ backends, identities, config });
+
+      const context = { session: 'deny-test', agent: null, repo: 'o/r' };
+      await factory.create('anthropic', 'action', { context });
+
+      assert.deepEqual(context.denied, ['gh', 'curl'], 'should thread deny list from config defaults');
+    });
+
+    it('does not override explicitly provided denied list in context', async function preservesExplicitDenied() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+      const config = new Config();
+      const factory = new Factory({ backends, identities, config });
+
+      const context = { session: 'deny-explicit', agent: null, repo: 'o/r', denied: ['wget'] };
+      await factory.create('openai', 'reviewer', { context });
+
+      assert.deepEqual(context.denied, ['wget'], 'should preserve explicitly provided denied list');
+    });
+
+    it('scaffolds deny.sh when config has deny list and context is provided', async function scaffoldsDenyViaFactory() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+      const config = new Config();
+      const factory = new Factory({ backends, identities, config });
+
+      const context = { session: 'deny-scaffold', agent: null, repo: 'o/r' };
+      const agent = await factory.create('anthropic', 'action', { context });
+
+      // deny.sh should be scaffolded in the agent's cwd
+      const script = await readFile(join(agent.cwd, '.loreli', 'deny.sh'), 'utf8');
+      assert.ok(script.includes('gh'), 'deny.sh should block gh');
+      assert.ok(script.includes('curl'), 'deny.sh should block curl');
+      assert.ok(script.includes('exit 2'), 'deny.sh should exit 2 to block');
     });
 
   });

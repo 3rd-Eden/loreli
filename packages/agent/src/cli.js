@@ -1,7 +1,6 @@
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { Tmux } from 'loreli/tmux';
 import { Agent } from './base.js';
+import { inline } from './models.js';
 import { logger } from 'loreli/log';
 
 const log = logger('agent');
@@ -10,10 +9,9 @@ const log = logger('agent');
  * CLI-backed agent that runs inside a tmux pane.
  *
  * Each agent gets its own window in the loreli tmux session.
- * The base class provides a shared launcher-script spawn pattern:
- * write a `/bin/sh` script that `exec`s the command, then start it
- * via `tmux new-window`. This bypasses the user's login shell
- * (`.zshrc`, etc.) and its initialization prompts.
+ * Commands are passed directly to tmux as shell strings —
+ * no launcher scripts on disk. Tmux handles working directory
+ * via its `-c` flag, and env vars are inlined as `export K='V' && ...`.
  *
  * Backends override `buildCommand()` (via constructor) for their
  * specific CLI flags, and optionally override `spawn()` and
@@ -51,15 +49,16 @@ export class CliAgent extends Agent {
   }
 
   /**
-   * Spawn the agent using a launcher script in a tmux window.
+   * Spawn the agent in a tmux window.
    *
-   * The launcher script pattern avoids the user's login shell entirely:
-   *  1. Write a `/bin/sh` script that `cd`s to cwd and `exec`s the command
-   *  2. If the session doesn't exist, create it with the script as the
+   * Builds an inline shell command with env exports and passes it
+   * directly to tmux — no launcher scripts written to disk.
+   *
+   *  1. If the session doesn't exist, create it with the command as the
    *     initial window (no garbage default window — tmux auto-destroys
    *     the session when all windows die)
-   *  3. If the session already exists, add a new window
-   *  4. Transition to `spawned` state
+   *  2. If the session already exists, add a new window
+   *  3. Transition to `spawned` state
    *
    * Backends that need custom behavior (e.g. Codex one-shot, Claude
    * dialog navigation) override this method but follow the same pattern
@@ -68,8 +67,8 @@ export class CliAgent extends Agent {
    * @returns {Promise<void>}
    */
   async spawn() {
-    const script = await this._script(`exec ${this.command}`);
-    this.paneId = await this._launch(script);
+    const cmd = this._shell(`exec ${this.command}`);
+    this.paneId = await this._launch(cmd);
 
     // One-shot backends need remain-on-exit to capture output after exit
     if (this.oneshot) {
@@ -81,38 +80,38 @@ export class CliAgent extends Agent {
   }
 
   /**
-   * Write a launcher script to the agent's working directory.
+   * Build an inline shell command string with optional env exports.
    *
-   * @param {string} body - Shell commands to include after `cd`.
-   * @param {string} [exports=''] - Environment variable export lines.
-   * @returns {Promise<string>} Absolute path to the script.
+   * Joins `export K='V'` statements with ` && ` and appends the body.
+   * No files written to disk — the string is passed directly to tmux
+   * which runs it via `/bin/sh -c`.
+   *
+   * @param {string} body - Shell command to execute.
+   * @param {object} [vars] - Environment variables to export.
+   * @returns {string} Complete shell command string.
    */
-  async _script(body, exports = '') {
-    const path = join(this.cwd, `.loreli-launch-${Date.now()}.sh`);
-    await writeFile(path,
-      `#!/bin/sh\ncd '${this.cwd}'\n${exports}${body}\n`,
-      { mode: 0o755 }
-    );
-    return path;
+  _shell(body, vars) {
+    const exports = inline(vars);
+    return exports ? `${exports} && ${body}` : body;
   }
 
   /**
-   * Launch a script in the tmux session.
+   * Launch a command in the tmux session.
    *
-   * When the session does not exist, the script becomes the initial
+   * When the session does not exist, the command becomes the initial
    * window — no empty default window is created. This lets tmux
    * auto-destroy the session when all windows die, preventing orphans.
    *
    * When the session already exists, a new window is added.
    *
-   * @param {string} script - Absolute path to the launcher script.
+   * @param {string} command - Shell command string.
    * @returns {Promise<string>} The assigned pane ID.
    */
-  async _launch(script) {
+  async _launch(command) {
     if (!await this.tmux.has(this.session)) {
-      return this.tmux.create(this.session, { cwd: this.cwd, command: script });
+      return this.tmux.create(this.session, { cwd: this.cwd, command });
     }
-    return this.tmux.window(this.session, { cwd: this.cwd, command: script });
+    return this.tmux.window(this.session, { cwd: this.cwd, command });
   }
 
   /**
