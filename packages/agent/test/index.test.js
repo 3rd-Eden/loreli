@@ -586,6 +586,39 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(json.hitlAt, '2026-01-01T00:00:00Z');
     });
 
+    it('defaults usage field to zero counters', function defaultsUsage() {
+      const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
+      assert.deepEqual(s.usage, { input: 0, output: 0, model: null });
+    });
+
+    it('serializes usage field in toJSON', function serializesUsage() {
+      const s = new Session({
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action',
+        backend: 'codex'
+      });
+      s.usage = { input: 5000, output: 1200, model: 'gpt-5.1-codex' };
+
+      const json = s.toJSON();
+      assert.deepEqual(json.usage, { input: 5000, output: 1200, model: 'gpt-5.1-codex' });
+    });
+
+    it('persists usage field to disk via Storage', async function savesUsage() {
+      const s = new Session({
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action',
+        backend: 'codex'
+      });
+      s.usage = { input: 3000, output: 800, model: 'gpt-5' };
+
+      const st = new Storage({ home: tmpDir });
+      await st.init('usage-test');
+      await st.save('usage-test', 'opt-0', s.toJSON());
+
+      const loaded = await st.load('usage-test', 'opt-0');
+      assert.deepEqual(loaded.usage, { input: 3000, output: 800, model: 'gpt-5' });
+    });
+
     it('persists HITL fields to disk via Storage', async function savesHitlFields() {
       const s = new Session({
         identity: { name: 'opt-0', provider: 'openai' },

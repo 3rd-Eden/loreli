@@ -4,7 +4,7 @@ import { Workflow } from 'loreli/workflow';
 import { output } from 'loreli/agent';
 import { checkout, commitAndPush, hasChanges, pathFor } from 'loreli/workspace';
 import { logger } from 'loreli/log';
-import { mark, has, parse } from 'loreli/marker';
+import { mark, has, parse, excise } from 'loreli/marker';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = logger('review');
@@ -413,7 +413,7 @@ export class ReviewWorkflow extends Workflow {
           title: pr.title,
           head: pr.head,
           base: pr.base,
-          issue: pr.body,
+          issue: excise(pr.body, 'trace') ?? pr.body,
           author: agent.identity.name,
           authorProvider: agent.identity.provider,
           files

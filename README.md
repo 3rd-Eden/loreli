@@ -200,6 +200,10 @@ timeouts:
 watch:
   interval: "60s"          # reactor tick interval
   maxRounds: 7             # max review rounds before escalation
+trace:
+  enabled: true            # include agent trace blocks in PR bodies/reviews
+  includeOutput: true      # include captured terminal output in trace
+  maxOutputChars: 8000     # truncate output beyond this limit
 agents:
   disallowedTools:         # CLI tools denied in agent workspaces
     - gh
@@ -280,7 +284,7 @@ Bootstrap creates base labels (`loreli`, `loreli:planner`, `loreli:action`, `lor
 
 ## Machine-Readable Markers
 
-Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed machine-readable metadata in GitHub content without affecting the visible presentation. Marker types include `claim`, `signoff`, `release`, `gate`, `agent`, `signature`, and `review-event`. This decouples workflow state from human-visible text — markers survive edits to the visible body and are used by the orchestrator to detect claims, sign-offs, and HITL transitions. The `gate` marker type tracks HITL state. See [packages/marker/README.md](packages/marker/README.md) for the full API.
+Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed machine-readable metadata in GitHub content without affecting the visible presentation. Marker types include `claim`, `signoff`, `release`, `gate`, `agent`, `signature`, `review-event`, and `trace`/`trace-end`. This decouples workflow state from human-visible text — markers survive edits to the visible body and are used by the orchestrator to detect claims, sign-offs, and HITL transitions. The `trace` paired markers wrap collapsible agent reasoning and output blocks in PR bodies — visible to humans on GitHub but automatically stripped before reaching reviewer prompts or the `read` tool. See [packages/marker/README.md](packages/marker/README.md) for the full API.
 
 ## MCP Tools
 
@@ -306,7 +310,7 @@ These tools are called by agents running in tmux panes via their `.mcp.json` con
 | Tool | Description |
 |------|-------------|
 | `plan` | Manage plan discussions — `create`, `revise`, `verdict`, `escalate` |
-| `pr` | Manage pull requests — `create` (with auto-commit/push), `review` |
+| `pr` | Manage pull requests — `create` (with auto-commit/push + trace), `review` (with trace). Agents include `reasoning` to document their approach; terminal output and token usage are captured automatically. |
 | `comment` | Post comments on current work item, or `claim` an issue |
 | `read` | Read any issue, PR, or discussion by number with optional comments |
 

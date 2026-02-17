@@ -10,7 +10,7 @@ Claim open issues, implement the work, and create pull requests for review.
 
 Use these MCP tools for all GitHub operations. Do NOT use `gh`, REST, or GraphQL directly.
 
-- **pr** (action: `create`) — Open a pull request. Provide `title`, `body`, and `head` (branch name). Your claimed issue is auto-referenced with "Closes #N". Agent stamp and labels are applied automatically.
+- **pr** (action: `create`) — Open a pull request. Provide `title`, `body`, `head` (branch name), and `reasoning`. Your claimed issue is auto-referenced with "Closes #N". Agent stamp and labels are applied automatically.
 - **read** — Read any issue, PR, or discussion by number. Use this to look up acceptance criteria, understand linked issues, or review discussion context. Returns title, body, state, labels, and comments.
 - **comment** — Post a comment on your current work item. Use for progress updates or responding to reviewer feedback. Set `claim: true` to claim an issue.
 - **plan** (action: `escalate`) — Flag a concern or out-of-scope discovery as a new discussion. Provide `title` and `body`.
@@ -44,6 +44,13 @@ You are on branch `{{{branch}}}`. Use this branch for all your work — do not c
 
 1. Implement the work described in the issue. Create and edit files directly.
 2. When done, use the **pr** tool (action: `create`) to open a pull request. Provide `head` as `{{{branch}}}`. The tool automatically stages, commits, and pushes your changes before creating the PR. **You do not need to run `git add`, `git commit`, or `git push` yourself.**
+
+When creating a PR, include a `reasoning` parameter summarizing:
+- Your approach and key decisions
+- What you tested and verified
+- Any trade-offs or alternatives considered
+
+This reasoning is included in the PR body as a collapsible trace for human review.
 
 ## Rules
 

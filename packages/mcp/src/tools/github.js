@@ -1,7 +1,8 @@
 import { Identity } from 'loreli/identity';
 import { commitAndPush, pathFor } from 'loreli/workspace';
 import { logger } from 'loreli/log';
-import { mark } from 'loreli/marker';
+import { mark, excise } from 'loreli/marker';
+import { trace, output } from 'loreli/agent';
 
 const log = logger('github-tools');
 
@@ -96,7 +97,8 @@ async function context(ctx) {
     identity,
     role: data.role,
     task: data.task ?? null,
-    issue: data.claimedIssue ?? data.task?.issue ?? null
+    issue: data.claimedIssue ?? data.task?.issue ?? null,
+    paneId: data.paneId ?? null
   };
 }
 
@@ -277,8 +279,8 @@ export default {
       'are resolved automatically from your session.',
       '',
       'Actions:',
-      '- "create": Open a pull request for your work. Provide title, body, head branch, and optionally base branch (defaults to main). Your claimed issue is auto-referenced with "Closes #N". Your agent stamp and identity labels are applied automatically. (Action only)',
-      '- "review": Submit your review on the assigned PR. Provide event ("APPROVE" or "REQUEST_CHANGES") and body with your assessment. Your agent stamp is applied automatically. (Reviewer only)'
+      '- "create": Open a pull request for your work. Provide title, body, head branch, and optionally base branch (defaults to main). Include reasoning to document your approach and decisions. Your claimed issue is auto-referenced with "Closes #N". Your agent stamp and identity labels are applied automatically. (Action only)',
+      '- "review": Submit your review on the assigned PR. Provide event ("APPROVE" or "REQUEST_CHANGES") and body with your assessment. Include reasoning to document how you evaluated the code. Your agent stamp is applied automatically. (Reviewer only)'
     ].join('\n'),
     schema: {
       type: 'object',
@@ -292,7 +294,8 @@ export default {
         body: { type: 'string', description: 'PR body or review body (required for both).' },
         head: { type: 'string', description: 'Head branch name (required for create).' },
         base: { type: 'string', description: 'Base branch name (optional for create, defaults to "main").' },
-        event: { type: 'string', description: 'Review event: "APPROVE" or "REQUEST_CHANGES" (required for review).' }
+        event: { type: 'string', description: 'Review event: "APPROVE" or "REQUEST_CHANGES" (required for review).' },
+        reasoning: { type: 'string', description: 'Summary of your approach, key decisions, and trade-offs. Included as a collapsible trace in the PR body or review for human review.' }
       },
       required: ['action']
     },
@@ -352,6 +355,27 @@ export default {
           body = `Closes #${agent.issue}\n\n${body}`;
         }
 
+        // Capture tmux pane output for the trace block. Interactive
+        // agents (Claude, Cursor) stay running in tmux panes — capture
+        // at PR creation time provides a snapshot of the agent's work.
+        let captured = '';
+        if (agent.paneId) {
+          try {
+            const { Tmux } = await import('loreli/tmux');
+            const tmux = new Tmux();
+            captured = await tmux.capture(agent.paneId);
+            captured = output.clean(captured);
+          } catch (err) { log.debug(`pr/create: pane capture failed: ${err.message}`); }
+        }
+
+        const usage = captured ? trace.tokens(captured) : null;
+        const traceBlock = trace.format(agent.identity.name, {
+          reasoning: args.reasoning,
+          output: captured || undefined,
+          usage
+        });
+        if (traceBlock) body = `${body}\n\n${traceBlock}`;
+
         const scoped = ctx.hub.as(agent.identity, agent.role);
         const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
 
@@ -401,8 +425,16 @@ export default {
           return { content: [{ type: 'text', text: 'No PR assigned. Task context missing pr number.' }], isError: true };
         }
 
+        let reviewBody = args.body;
+        if (args.reasoning) {
+          const traceBlock = trace.format(agent.identity.name, {
+            reasoning: args.reasoning
+          });
+          if (traceBlock) reviewBody = `${reviewBody}\n\n${traceBlock}`;
+        }
+
         const scoped = ctx.hub.as(agent.identity, agent.role);
-        await scoped.review(agent.repo, prNum, { event: args.event, body: args.body });
+        await scoped.review(agent.repo, prNum, { event: args.event, body: reviewBody });
 
         // Apply verdict label — mirrors plan verdict's labeling behavior.
         // Remove the inverse label first so a PR never carries both
@@ -591,12 +623,13 @@ export default {
       // the GraphQL endpoint, so we fall back to that on 404.
       try {
         const item = await ctx.hub.issue(agent.repo, num);
+        const itemBody = excise(item.body, 'trace') ?? item.body;
         const lines = [
           `# #${item.number}: ${item.title}`,
           `**State**: ${item.state} | **Author**: ${item.author}`,
           item.labels.length ? `**Labels**: ${item.labels.join(', ')}` : '',
           '',
-          item.body || '*(no body)*'
+          itemBody || '*(no body)*'
         ];
 
         if (includeComments) {
@@ -619,12 +652,13 @@ export default {
 
       try {
         const disc = await ctx.hub.discussion(agent.repo, num);
+        const discBody = excise(disc.body, 'trace') ?? disc.body;
         const lines = [
           `# Discussion #${disc.number}: ${disc.title}`,
           `**Author**: ${disc.author} | **Closed**: ${disc.closed}`,
           disc.labels.length ? `**Labels**: ${disc.labels.join(', ')}` : '',
           '',
-          disc.body || '*(no body)*'
+          discBody || '*(no body)*'
         ];
 
         // Discussions already include comments from the GraphQL query

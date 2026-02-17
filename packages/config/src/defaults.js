@@ -83,6 +83,11 @@ export default {
       }
     }
   },
+  trace: {
+    enabled: true,
+    includeOutput: true,
+    maxOutputChars: 8000
+  },
   agents: {
     disallowedTools: ['gh', 'curl']
   },

@@ -88,6 +88,14 @@ export class Session {
 
     /** @type {string|null} ISO timestamp when HITL was activated. */
     this.hitlAt = null;
+
+    /**
+     * Token usage accumulator for the current task.
+     * Reset when a new task is assigned via dispatch.
+     *
+     * @type {{ input: number, output: number, model: string|null }}
+     */
+    this.usage = { input: 0, output: 0, model: null };
   }
 
   /**
@@ -147,7 +155,8 @@ export class Session {
       task: this.task,
       reviewers: this.reviewers,
       agentApprovals: this.agentApprovals,
-      hitlAt: this.hitlAt
+      hitlAt: this.hitlAt,
+      usage: this.usage
     };
   }
 

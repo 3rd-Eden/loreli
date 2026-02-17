@@ -61,6 +61,13 @@ describe('loreli/config', function loreliConfig() {
       assert.ok(defaults.agents, 'should have agents key');
       assert.deepEqual(defaults.agents.disallowedTools, ['gh', 'curl']);
     });
+
+    it('trace defaults are set', function traceDefaults() {
+      assert.ok(defaults.trace, 'should have trace key');
+      assert.equal(defaults.trace.enabled, true);
+      assert.equal(defaults.trace.includeOutput, true);
+      assert.equal(defaults.trace.maxOutputChars, 8000);
+    });
   });
 
   describe('#validate', function validateFn() {
@@ -302,6 +309,26 @@ describe('loreli/config', function loreliConfig() {
     it('ignores non-object backends value', function nonObjectBackends() {
       const result = validate({ backends: 'not-an-object' });
       assert.equal(result.backends, undefined);
+    });
+
+    it('validates trace config with all boolean and number fields', function validatesTrace() {
+      const result = validate({ trace: { enabled: false, includeOutput: false, maxOutputChars: 4000 } });
+      assert.deepEqual(result.trace, { enabled: false, includeOutput: false, maxOutputChars: 4000 });
+    });
+
+    it('strips non-boolean/non-number values from trace config', function stripsInvalidTrace() {
+      const result = validate({ trace: { enabled: 'yes', includeOutput: 1, maxOutputChars: 'big' } });
+      assert.deepEqual(result.trace, {});
+    });
+
+    it('ignores trace when not an object', function ignoresNonObjectTrace() {
+      const result = validate({ trace: 'bad' });
+      assert.equal(result.trace, undefined);
+    });
+
+    it('validates partial trace config', function partialTrace() {
+      const result = validate({ trace: { enabled: true } });
+      assert.deepEqual(result.trace, { enabled: true });
     });
   });
 

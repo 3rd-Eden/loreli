@@ -127,3 +127,37 @@ export function strip(body, type) {
   if (idx === -1) return body;
   return body.slice(0, idx).trimEnd();
 }
+
+/**
+ * Removes content between paired markers of the given type.
+ *
+ * Finds the opening `<!-- loreli:TYPE ... -->` and the closing
+ * `<!-- loreli:TYPE-end -->`, removes both markers and everything
+ * between them, and collapses extra blank lines at the join point.
+ *
+ * Unlike {@link strip}, which removes a marker and everything after it,
+ * `excise` removes only the delimited section and preserves content on
+ * both sides. Designed for trace blocks and other self-contained sections
+ * embedded within larger bodies.
+ *
+ * @param {string | null | undefined} body - GitHub comment/PR/discussion body.
+ * @param {string} type - Marker type to excise (matches TYPE and TYPE-end).
+ * @returns {string | null | undefined} Body with the marker-delimited section removed.
+ */
+export function excise(body, type) {
+  if (body == null || body === '') return body;
+  const startIdx = body.search(regex(type));
+  if (startIdx === -1) return body;
+
+  const endMarker = new RegExp(`<!-- ${PREFIX}:${type}-end -->`);
+  const after = body.slice(startIdx);
+  const endMatch = endMarker.exec(after);
+  if (!endMatch) return body;
+
+  const endIdx = startIdx + endMatch.index + endMatch[0].length;
+  const before = body.slice(0, startIdx);
+  const rest = body.slice(endIdx);
+
+  // Collapse extra blank lines at the join point
+  return (before.replace(/\n+$/, '') + rest.replace(/^\n+/, '\n')).trim();
+}

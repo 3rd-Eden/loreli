@@ -166,6 +166,13 @@ export function validate(raw) {
     if (!Object.keys(out.backends).length) delete out.backends;
   }
 
+  if (raw.trace && typeof raw.trace === 'object') {
+    out.trace = {};
+    if (typeof raw.trace.enabled === 'boolean') out.trace.enabled = raw.trace.enabled;
+    if (typeof raw.trace.includeOutput === 'boolean') out.trace.includeOutput = raw.trace.includeOutput;
+    if (typeof raw.trace.maxOutputChars === 'number') out.trace.maxOutputChars = raw.trace.maxOutputChars;
+  }
+
   if (raw.agents && typeof raw.agents === 'object') {
     const agents = {};
     if (Array.isArray(raw.agents.disallowedTools)) {

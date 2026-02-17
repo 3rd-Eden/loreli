@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mark, has, parse, strip } from '../src/index.js';
+import { mark, has, parse, strip, excise } from '../src/index.js';
 
 describe('loreli/marker', function loreliMarker() {
   describe('#mark', function markMethod() {
@@ -209,6 +209,77 @@ describe('loreli/marker', function loreliMarker() {
       const body = '<!-- loreli:agent name="x" -->\nContent\n<!-- loreli:signature -->\nRemoved';
       const result = strip(body, 'signature');
       assert.equal(result, '<!-- loreli:agent name="x" -->\nContent');
+    });
+  });
+
+  describe('#excise', function exciseMethod() {
+    it('removes content between paired markers', function removesPaired() {
+      const body = 'before\n<!-- loreli:trace agent="x" -->\nblock content\n<!-- loreli:trace-end -->\nafter';
+      const result = excise(body, 'trace');
+      assert.equal(result, 'before\nafter');
+    });
+
+    it('returns body unchanged when start marker is missing', function noStart() {
+      const body = 'no markers here';
+      assert.equal(excise(body, 'trace'), 'no markers here');
+    });
+
+    it('returns body unchanged when end marker is missing', function noEnd() {
+      const body = 'before\n<!-- loreli:trace agent="x" -->\norphaned block';
+      assert.equal(excise(body, 'trace'), body);
+    });
+
+    it('returns null for null body', function nullBody() {
+      assert.equal(excise(null, 'trace'), null);
+    });
+
+    it('returns empty string for empty body', function emptyBody() {
+      assert.equal(excise('', 'trace'), '');
+    });
+
+    it('returns undefined for undefined body', function undefinedBody() {
+      assert.equal(excise(undefined, 'trace'), undefined);
+    });
+
+    it('handles marker at the very start of body', function atStart() {
+      const body = '<!-- loreli:trace -->\nblock\n<!-- loreli:trace-end -->\nafter';
+      const result = excise(body, 'trace');
+      assert.equal(result, 'after');
+    });
+
+    it('handles marker at the very end of body', function atEnd() {
+      const body = 'before\n<!-- loreli:trace -->\nblock\n<!-- loreli:trace-end -->';
+      const result = excise(body, 'trace');
+      assert.equal(result, 'before');
+    });
+
+    it('handles body that is entirely a trace block', function entireBody() {
+      const body = '<!-- loreli:trace -->\nblock content\n<!-- loreli:trace-end -->';
+      const result = excise(body, 'trace');
+      assert.equal(result, '');
+    });
+
+    it('preserves content on both sides of the block', function preservesSides() {
+      const body = 'first line\nsecond line\n<!-- loreli:trace agent="bee-0" -->\n<details>trace</details>\n<!-- loreli:trace-end -->\nthird line\nfourth line';
+      const result = excise(body, 'trace');
+      assert.equal(result, 'first line\nsecond line\nthird line\nfourth line');
+    });
+
+    it('collapses extra blank lines at the join point', function collapsesBlankLines() {
+      const body = 'before\n\n\n<!-- loreli:trace -->\nblock\n<!-- loreli:trace-end -->\n\n\nafter';
+      const result = excise(body, 'trace');
+      assert.equal(result, 'before\nafter');
+    });
+
+    it('handles markers with key-value data', function withData() {
+      const body = 'text\n<!-- loreli:trace agent="optimus-0" -->\n<details>trace</details>\n<!-- loreli:trace-end -->\nmore';
+      const result = excise(body, 'trace');
+      assert.equal(result, 'text\nmore');
+    });
+
+    it('does not match other marker types', function wrongType() {
+      const body = 'text\n<!-- loreli:trace -->\nblock\n<!-- loreli:trace-end -->\nmore';
+      assert.equal(excise(body, 'claim'), body);
     });
   });
 });

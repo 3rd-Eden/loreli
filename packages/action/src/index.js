@@ -1,7 +1,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
-import { output } from 'loreli/agent';
+import { output, trace } from 'loreli/agent';
 import { commitAndPush, hasChanges, pathFor, reset } from 'loreli/workspace';
 import { pick } from 'loreli/identity';
 import { logger } from 'loreli/log';
@@ -506,9 +506,21 @@ export class ActionWorkflow extends Workflow {
           if (!existing.length) {
             const scoped = this.hub.as(agent.identity, agent.role ?? 'action');
             const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
+
+            const usage = trace.tokens(cleaned);
+            const elapsed = Date.now() - startTime;
+            const traceBlock = trace.format(agent.identity.name, {
+              output: cleaned,
+              usage,
+              duration: elapsed
+            });
+            const body = traceBlock
+              ? `Closes #${issueNumber}\n\n${traceBlock}`
+              : `Closes #${issueNumber}`;
+
             const pr = await scoped.propose(repo, {
               title: issue.title,
-              body: `Closes #${issueNumber}\n\nAuto-created by relay after oneshot agent completed.`,
+              body,
               head: branch,
               base: 'main',
               labels

@@ -19,7 +19,7 @@ Markers are HTML comments — invisible to GitHub readers but reliably parseable
 Already available as a workspace export:
 
 ```js
-import { mark, has, parse, strip } from 'loreli/marker';
+import { mark, has, parse, strip, excise } from 'loreli/marker';
 ```
 
 ## API Reference
@@ -120,6 +120,36 @@ strip(body, 'signature');
 // → 'Review feedback here'
 ```
 
+### `excise(body, type)`
+
+Removes content between paired markers of the given type. Finds the opening `<!-- loreli:TYPE ... -->` and closing `<!-- loreli:TYPE-end -->`, removes both markers and everything between them, and collapses extra blank lines at the join point.
+
+Unlike `strip()`, which removes a marker and everything after it, `excise()` removes only the delimited section and preserves content on both sides. Designed for trace blocks and other self-contained sections embedded within larger bodies.
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `body` | `string \| null \| undefined` | yes | GitHub comment/PR/discussion body. |
+| `type` | `string` | yes | Marker type to excise (matches TYPE and TYPE-end). |
+
+**Returns:** `string | null | undefined` — body with the marker-delimited section removed. Returns input unchanged if start or end marker is missing.
+
+Use `excise` to remove trace blocks from PR bodies before passing content to reviewer prompts or returning it through the `read` MCP tool:
+
+```js
+const body = 'Closes #42\n\n<!-- loreli:trace agent="bee-0" -->\n<details>...</details>\n<!-- loreli:trace-end -->\n\nMore content';
+excise(body, 'trace');
+// → 'Closes #42\nMore content'
+```
+
+When the end marker is missing, the body is returned unchanged to avoid accidental content loss:
+
+```js
+excise('text<!-- loreli:trace -->orphaned', 'trace');
+// → 'text<!-- loreli:trace -->orphaned'
+```
+
 ## Error Behavior
 
 | Scenario | Function | Behavior |
@@ -128,9 +158,12 @@ strip(body, 'signature');
 | Null/undefined/empty `body` | `has()` | Returns `false` |
 | Null/undefined/empty `body` | `parse()` | Returns `null` |
 | Null/undefined `body` | `strip()` | Returns input unchanged |
+| Null/undefined `body` | `excise()` | Returns input unchanged |
 | Marker not found | `has()` | Returns `false` |
 | Marker not found | `parse()` | Returns `null` |
 | Marker not found | `strip()` | Returns body unchanged |
+| Start marker not found | `excise()` | Returns body unchanged |
+| End marker not found | `excise()` | Returns body unchanged |
 
 ## Marker Types in Use
 
@@ -144,3 +177,5 @@ strip(body, 'signature');
 | `signature` | `Identity.signature()` | `Identity.strip()` | Signature block detection/removal |
 | `review-event` | hub `_stamp()` | hub review patching | Review event type embedding |
 | `parent` | planner `link()` | planner `link()` | Parent tracking issue detection for sub-issue linking |
+| `trace` | agent trace `format()` | `excise(body, 'trace')` | Agent reasoning/output block (paired with `trace-end`) |
+| `trace-end` | agent trace `format()` | `excise(body, 'trace')` | Closing marker for trace block |

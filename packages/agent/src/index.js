@@ -10,4 +10,5 @@ export { CodexBackend } from './backends/codex.js';
 export { CursorBackend } from './backends/cursor.js';
 export * as models from './models.js';
 export * as output from './output.js';
+export * as trace from './trace.js';
 export { prepare } from 'loreli/workspace';
