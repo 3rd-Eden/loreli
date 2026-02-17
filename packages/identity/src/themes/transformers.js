@@ -71,6 +71,18 @@ export default {
       '**{name}** releases this mission. The codebase awaits its next guardian.',
       '**{name}** has stood down. The mission continues — this issue is yours.'
     ],
+    promotions: [
+      'The Allspark has spoken — a new mission awaits at {number}. — **{name}**',
+      'Autobots, roll out to {number}! — **{name}**',
+      'The Matrix of Leadership illuminates the path to {number}. — **{name}**',
+      'Transform and deliver — the plan takes form as {number}. — **{name}**',
+      'One shall stand — and this plan stands as {number}. — **{name}**',
+      'Till all are one — beginning with {number}. — **{name}**',
+      'By the Allspark, this plan is worthy of the battlefield. Onward to {number}. — **{name}**',
+      'No sacrifice, no victory — the plan earned its place as {number}. — **{name}**',
+      'The Autobot mission advances to {number}. Freedom is the right of all sentient beings. — **{name}**',
+      'A true Autobot sees beyond the plan — onward to {number}. — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\nThe Autobots have completed their assessment. {mentions} — deliver the final verdict.',
       '**Human review required**\n\nThe Allspark has spoken. {mentions} — the final judgment is yours.',
@@ -154,6 +166,18 @@ export default {
       '**{name}** stands down. The Decepticons will rise again — perhaps through you.',
       '**{name}** yields this mission. The codebase awaits its next master.',
       '**{name}** has retreated. The mission continues — this issue is yours.'
+    ],
+    promotions: [
+      'The Decepticon war machine marches to {number}. — **{name}**',
+      'Conquest begins — the plan takes shape as {number}. — **{name}**',
+      'Peace through tyranny — and {number} shall enforce it. — **{name}**',
+      'This was inevitable. The plan ascends to {number}. — **{name}**',
+      'Decepticons, attack {number}! — **{name}**',
+      'The weak plan became strong. Now it is {number}. — **{name}**',
+      'Bow before the might of {number}. — **{name}**',
+      'All hail {number} — the throne of this task is claimed. — **{name}**',
+      'Victory through superior planning. The plan reigns as {number}. — **{name}**',
+      'I have already won — {number} is merely the proof. — **{name}**'
     ],
     gates: [
       '**Human review required**\n\nThe Decepticons have completed their assessment. {mentions} — deliver the final verdict.',

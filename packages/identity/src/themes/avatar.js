@@ -71,6 +71,18 @@ export default {
       '**{name}** has ascended. The task is available.',
       '**{name}** has left the Gaang for now. Issue released for re-claim.'
     ],
+    promotions: [
+      'Balance restored — the plan finds harmony as {number}. — **{name}**',
+      'The Avatar state has spoken — the plan stands as {number}. — **{name}**',
+      'The four elements align — the plan takes form as {number}. — **{name}**',
+      'Yip yip! The plan soars to {number}! — **{name}**',
+      'The spirits guide the way to {number}. — **{name}**',
+      'The White Lotus opens wide — the plan blossoms as {number}. — **{name}**',
+      'Harmony achieved — the plan flows into {number}. — **{name}**',
+      'The Gaang advances to {number}! — **{name}**',
+      'Water, earth, fire, air — all bend toward {number}. — **{name}**',
+      'The spirit world approves — the plan is now {number}. — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\n**{name}** has balanced the elements. {mentions} — the spirits await your wisdom.',
       '**Human review required**\n\n**{name}** has achieved harmony with this code. {mentions} — the Avatar awaits your judgment.',
@@ -154,6 +166,18 @@ export default {
       '**{name}** releases the grip. This issue is free.',
       '**{name}** has moved on. The Fire Nation yields this issue.',
       '**{name}** abandons the field. Issue released for re-claim.'
+    ],
+    promotions: [
+      'Everything changed when the Fire Nation forged {number}. — **{name}**',
+      'The Fire Lord commands it — the plan is now {number}. — **{name}**',
+      'Sozin\'s Comet empowers {number}. — **{name}**',
+      'Agni Kai won — the plan rises as {number}. — **{name}**',
+      'All hail {number} — the supreme plan. — **{name}**',
+      'Lightning strikes — the plan is forged as {number}. — **{name}**',
+      'The drill breaks through — the plan advances to {number}. — **{name}**',
+      'Victory is the only outcome — the plan reigns as {number}. — **{name}**',
+      'The Fire Nation advances to {number}. — **{name}**',
+      'Almost perfect is not enough — {number} is perfect. — **{name}**'
     ],
     gates: [
       '**Human review required**\n\n**{name}** has delivered judgment. {mentions} — the Fire Lord awaits your decree.',

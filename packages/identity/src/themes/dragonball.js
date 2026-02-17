@@ -71,6 +71,18 @@ export default {
       '**{name}** stands down. The Hyperbolic Time Chamber awaits another — claim this issue!',
       '**{name}** has finished their battle. This issue is available for re-claim.'
     ],
+    promotions: [
+      'It\'s over 9000! The plan powers up to {number}! — **{name}**',
+      'Kamehameha! The plan blasts into {number}! — **{name}**',
+      'The Spirit Bomb is charged — the plan descends as {number}! — **{name}**',
+      'A Saiyan\'s plan never stays down — it rises as {number}! — **{name}**',
+      'Power level rising — the plan ascends to {number}! — **{name}**',
+      'The dragon grants the wish — the plan lives on as {number}. — **{name}**',
+      'Super Saiyan planning — the plan transforms into {number}! — **{name}**',
+      'Instant Transmission — the plan arrives at {number}! — **{name}**',
+      'The Z Fighters advance to {number}! — **{name}**',
+      'Fusion Ha! Plan and action become {number}! — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\nThe Z Fighters have completed their assessment. {mentions} — it\'s your turn to fight.',
       '**Human review required**\n\nThe Saiyans have spoken. {mentions} — deliver the final verdict.',
@@ -154,6 +166,18 @@ export default {
       '**{name}** stands down. Perhaps you will prove... less disappointing.',
       '**{name}** yields this mission. The universe awaits its next master.',
       '**{name}** has retreated. The mission continues — this issue is yours.'
+    ],
+    promotions: [
+      'This isn\'t even my final form — the plan evolves into {number}. — **{name}**',
+      'Perfection achieved — the plan takes its ultimate form as {number}. — **{name}**',
+      'The universe trembles before {number}. — **{name}**',
+      'Death Beam — the plan strikes true as {number}. — **{name}**',
+      'I have calculated this outcome — the plan becomes {number}. — **{name}**',
+      'All mortals shall bow before {number}. — **{name}**',
+      'Hohoho... the plan succeeds as {number}. — **{name}**',
+      'Your power level just increased — the plan rises as {number}. — **{name}**',
+      'Absorption complete — the plan becomes {number}. — **{name}**',
+      'Solar Kamehameha! The plan blazes forward as {number}! — **{name}**'
     ],
     gates: [
       '**Human review required**\n\nThe villains have completed their assessment. {mentions} — deliver the final verdict.',

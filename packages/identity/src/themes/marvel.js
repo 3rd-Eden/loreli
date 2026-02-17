@@ -71,6 +71,18 @@ export default {
       '**{name}** has been relieved. The issue awaits a new hero.',
       '**{name}** has departed. Assemble a replacement.'
     ],
+    promotions: [
+      'Avengers, assemble on {number}! — **{name}**',
+      'Whatever it takes — the plan rises as {number}. — **{name}**',
+      'Earth\'s mightiest plan takes the field as {number}. — **{name}**',
+      'The plan has assembled — it stands as {number}. — **{name}**',
+      'I can do this all day — starting with {number}. — **{name}**',
+      'The sun shines on {number}. — **{name}**',
+      'Higher, further, faster — the plan ascends to {number}. — **{name}**',
+      'Avengers protocol advances — the plan is {number}. — **{name}**',
+      'A hero is born — the plan takes form as {number}. — **{name}**',
+      'We are Groot — and this plan grows into {number}. — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\nThe Avengers have completed their assessment. {mentions} — assemble and deliver the final verdict.',
       '**Human review required**\n\nEarth\'s mightiest developers have done their part. {mentions}, the final call is yours.',
@@ -154,6 +166,18 @@ export default {
       '**{name}** steps back. This mission awaits a new champion.',
       '**{name}** has been relieved. The brotherhood will find another.',
       '**{name}** has departed. To me, my X-Men — someone else.'
+    ],
+    promotions: [
+      'To me, my X-Men — rally on {number}! — **{name}**',
+      'The dream of clean code advances — the plan is now {number}. — **{name}**',
+      'Mutation: the plan evolves into {number}. — **{name}**',
+      'Bamf! The plan teleports to {number}. — **{name}**',
+      'The X-Men have forged a path — onward to {number}. — **{name}**',
+      'Cerebro has charted the course to {number}. — **{name}**',
+      'The danger room test is passed — the plan emerges as {number}. — **{name}**',
+      'A phoenix rises — the plan is reborn as {number}. — **{name}**',
+      'The school has spoken — the plan graduates to {number}. — **{name}**',
+      'Hope springs eternal — the plan takes shape as {number}. — **{name}**'
     ],
     gates: [
       '**Human review required**\n\nThe X-Men have completed their assessment. {mentions} — deliver the final verdict.',

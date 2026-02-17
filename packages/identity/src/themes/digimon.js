@@ -71,6 +71,18 @@ export default {
       '**{name}** has served the Digital World. Issue free for claiming.',
       'The DigiDestined rest. **{name}** releases this issue.'
     ],
+    promotions: [
+      'The plan digivolves into {number}! — **{name}**',
+      'The crest of courage shines — onward to {number}. — **{name}**',
+      'Partner bond sealed — the plan stands as {number}. — **{name}**',
+      'Warp digivolve! The plan becomes {number}! — **{name}**',
+      'The DigiDestined march forward to {number}. — **{name}**',
+      'The gate to the Digital World opens — {number} awaits. — **{name}**',
+      'DNA digivolve — plan and action merge into {number}. — **{name}**',
+      'Prodigious! The plan evolves into {number}! — **{name}**',
+      'The digivice glows — the plan takes form as {number}. — **{name}**',
+      'Together we digivolve — the plan rises as {number}. — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\nThe DigiDestined have completed their analysis. {mentions} — the Digital World awaits your decision.',
       '**Human review required**\n\nCourage and friendship have prevailed. {mentions}, your wisdom is needed to seal this merge.',
@@ -154,6 +166,18 @@ export default {
       '**{name}** returns to the dark dimension. Issue back in circulation.',
       'The virus has run its course. **{name}** steps down.',
       '**{name}** has been overwritten. This issue awaits a new host.'
+    ],
+    promotions: [
+      'The virus spreads to {number}. — **{name}**',
+      'The Dark Masters command it — the plan becomes {number}. — **{name}**',
+      'Nightmare Claw reaches the next phase — {number} awaits. — **{name}**',
+      'The network has been infiltrated — the plan is now {number}. — **{name}**',
+      'Crimson lightning strikes — the plan ignites as {number}. — **{name}**',
+      'The darkness advances to {number}. — **{name}**',
+      'Giga cannon fires — the plan blasts into {number}. — **{name}**',
+      'All your plans are belong to us — behold {number}. — **{name}**',
+      'The virus evolves — the plan transforms into {number}. — **{name}**',
+      'Touch of Evil — the plan is reborn as {number}. — **{name}**'
     ],
     gates: [
       '**Human review required**\n\nThe Dark Masters have finished their analysis. {mentions} — the darkness awaits your verdict.',

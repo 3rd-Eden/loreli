@@ -71,6 +71,18 @@ export default {
       '**{name}** has completed their task. This issue is available for re-claim.',
       '**{name}** has gone to the Grey Havens. This issue is available for re-claim.'
     ],
+    promotions: [
+      'The road goes ever on — the plan continues as {number}. — **{name}**',
+      'The beacons are lit — the plan calls from {number}! — **{name}**',
+      'Even the smallest plan can change the course of the future — onward to {number}. — **{name}**',
+      'The Fellowship advances to {number}. — **{name}**',
+      'There is always hope — the plan takes shape as {number}. — **{name}**',
+      'Fly, you fools — to {number}! — **{name}**',
+      'The quest continues at {number}. — **{name}**',
+      'For Frodo — and for {number}. — **{name}**',
+      'A wizard arrives precisely when he means to — and the plan arrives as {number}. — **{name}**',
+      'The ring of planning is forged — the plan stands as {number}. — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\nThe Fellowship has completed their assessment. {mentions} — the road goes ever on to you.',
       '**Human review required**\n\nThe Fellowship awaits your verdict. {mentions} — there is always hope.',
@@ -154,6 +166,18 @@ export default {
       '**{name}** has departed. The Eye watches no more. This issue is available for re-claim.',
       '**{name}** has been cast down. This issue is available for re-claim.',
       '**{name}** has left the service of the Dark Lord. This issue is available for re-claim.'
+    ],
+    promotions: [
+      'One issue to rule them all — the plan becomes {number}. — **{name}**',
+      'The Eye sees all — the plan takes form as {number}. — **{name}**',
+      'Build me an army worthy of {number}. — **{name}**',
+      'The Dark Lord commands it — the plan is now {number}. — **{name}**',
+      'Ash nazg durbatuluk — the plan binds them all as {number}. — **{name}**',
+      'A new power rises — the plan becomes {number}. — **{name}**',
+      'The board is set, the pieces move — the plan advances to {number}. — **{name}**',
+      'Mordor marches to {number}. — **{name}**',
+      'The age of planning is over — the age of {number} begins. — **{name}**',
+      'Grond breaks through — the plan storms forward as {number}. — **{name}**'
     ],
     gates: [
       '**Human review required**\n\nMordor has completed its assessment. {mentions} — the Eye turns to you.',

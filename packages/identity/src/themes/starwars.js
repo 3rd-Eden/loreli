@@ -71,6 +71,18 @@ export default {
       '**{name}** has finished. The path is open for another.',
       '**{name}** relinquishes this task. May the Force guide the next.'
     ],
+    promotions: [
+      'The Force wills it — the plan takes form as {number}. — **{name}**',
+      'The Jedi Council has spoken — onward to {number}. — **{name}**',
+      'May the Force be with {number}. — **{name}**',
+      'The light side prevails — the plan rises as {number}. — **{name}**',
+      'Your focus determines your reality — and this plan is now {number}. — **{name}**',
+      'The Force is strong with this plan — it stands as {number}. — **{name}**',
+      'Pass on what you have learned — the plan lives on as {number}. — **{name}**',
+      'The path is clear — the plan awaits at {number}. — **{name}**',
+      'A new hope — the plan shines as {number}. — **{name}**',
+      'The beacons are lit — the plan calls from {number}. — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\nThe Jedi Council has completed their assessment. {mentions} — the Force now guides your decision.',
       '**Human review required**\n\nThe light side has spoken. {mentions}, your wisdom is needed.',
@@ -154,6 +166,18 @@ export default {
       '**{name}** has departed. The circle awaits completion.',
       '**{name}** abandons this task. The Sith will endure.',
       '**{name}** has returned to the shadows. This issue is available.'
+    ],
+    promotions: [
+      'Everything proceeds as I have foreseen — the plan is now {number}. — **{name}**',
+      'The dark side commands it — the plan ascends to {number}. — **{name}**',
+      'Unlimited power flows into {number}. — **{name}**',
+      'Execute Order 66 — the plan advances to {number}. — **{name}**',
+      'The Sith have spoken — the plan reigns as {number}. — **{name}**',
+      'The circle is now complete — the plan becomes {number}. — **{name}**',
+      'Once more the Sith will rule — beginning with {number}. — **{name}**',
+      'Good... good. The plan takes its rightful place as {number}. — **{name}**',
+      'The dark side is a pathway to many abilities — including {number}. — **{name}**',
+      'I have foreseen it — the plan emerges as {number}. — **{name}**'
     ],
     gates: [
       '**Human review required**\n\nThe Sith have completed their assessment. {mentions} — your judgment is required.',

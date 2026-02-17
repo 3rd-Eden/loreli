@@ -71,6 +71,18 @@ export default {
       "**{name}** used Memento — releasing this issue with fond memories.",
       "**{name}** leaves the battlefield. This issue is yours to claim."
     ],
+    promotions: [
+      '**{name}** uses Evolution — the plan becomes {number}!',
+      'A wild issue appears! {number} has entered the battle! — **{name}**',
+      'Critical hit! The plan ignites as {number}! — **{name}**',
+      'The flame burns bright — onward to {number}! — **{name}**',
+      'Super effective! The plan evolves into {number}! — **{name}**',
+      'Fire Blast — the plan blazes forward as {number}! — **{name}**',
+      'From ember to inferno — the plan is now {number}. — **{name}**',
+      'The plan has leveled up into {number}! — **{name}**',
+      'Blaze ability activated — {number} is ready for battle! — **{name}**',
+      'Mega Evolution complete — the plan takes final form as {number}! — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\nThe fire-type assessment is complete. {mentions} — it\'s your move, trainer.',
       '**Human review required**\n\nInferno review finished. {mentions}, the final call is yours.',
@@ -154,6 +166,18 @@ export default {
       "**{name}**'s waters have calmed. Issue available.",
       "**{name}** used Memento — releasing this issue with fond memories.",
       "**{name}** leaves the current. This issue is yours to claim."
+    ],
+    promotions: [
+      'The tide carries the plan forward — {number} rises from the depths. — **{name}**',
+      '**{name}** uses Surf — riding the plan to {number}!',
+      'A wild issue surfaces! {number} has entered the battle! — **{name}**',
+      'Smooth sailing — the plan flows into {number}. — **{name}**',
+      'Hydro pump — the plan surges forward as {number}! — **{name}**',
+      'The current carries the plan to {number}. — **{name}**',
+      'Deep dive complete — the plan surfaces as {number}. — **{name}**',
+      'Water finds a way — the plan is now {number}. — **{name}**',
+      'The plan has evolved into {number}! — **{name}**',
+      'Aqua Jet — swift passage to {number}! — **{name}**'
     ],
     gates: [
       '**Human review required**\n\nThe water-type assessment is complete. {mentions} — it\'s your move, trainer.',

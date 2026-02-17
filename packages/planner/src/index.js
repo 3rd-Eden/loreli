@@ -141,6 +141,20 @@ export class PlannerWorkflow extends Workflow {
   _reviewing = null;
 
   /**
+   * Set of discussion numbers currently in-flight for revision.
+   * Prevents the reactor from re-dispatching revise prompts every
+   * tick while the planner is still processing a revision. One-shot
+   * backends (Codex) are killed and re-spawned on each send(), so
+   * re-dispatching before completion destroys the in-progress work.
+   *
+   * Entries self-clear when the discussion label changes (the planner
+   * calls `plan revise` which removes `loreli:changes-requested`).
+   *
+   * @type {Set<number>}
+   */
+  _revising = new Set();
+
+  /**
    * Revision round counter per discussion. Incremented each time
    * revise() processes a non-blocked `loreli:changes-requested` discussion.
    * At maxRounds, a tiebreaker revision is dispatched. Beyond maxRounds,
@@ -264,10 +278,15 @@ export class PlannerWorkflow extends Workflow {
             ['loreli:blocked', 'loreli:changes-requested']);
         } catch (err) { log.warn(`unblock: label removal failed for #${num}: ${err.message}`); }
 
-        try {
-          await this.hub.discussionComment(entry.id,
-            `Blockers resolved (${entry.blockers.map(function hash(n) { return '#' + n; }).join(', ')}). Restarting review.`);
-        } catch (err) { log.warn(`unblock: comment failed for #${num}: ${err.message}`); }
+        // discussionComment requires scoping — use planner identity or client fallback
+        const signer = this.agents()[0]?.identity ?? this.orchestrator?.clientIdentity;
+        if (signer) {
+          try {
+            const scoped = this.hub.as(signer, 'planner');
+            await scoped.discussionComment(entry.id,
+              `Blockers resolved (${entry.blockers.map(function hash(n) { return '#' + n; }).join(', ')}). Restarting review.`);
+          } catch (err) { log.warn(`unblock: comment failed for #${num}: ${err.message}`); }
+        }
 
         this._blocked.delete(num);
         log.info(`unblock: discussion #${num} unblocked — blockers resolved`);
@@ -296,10 +315,22 @@ export class PlannerWorkflow extends Workflow {
 
     const all = await this.hub.discussions(repo, this.categoryId);
     const self = this;
+
+    // Self-clear _revising for discussions whose label changed (planner
+    // successfully revised and the `loreli:changes-requested` was removed).
+    const currentCR = new Set(
+      all.filter(function hasCR(d) { return d.labels.includes('loreli:changes-requested'); })
+        .map(function num(d) { return d.number; })
+    );
+    for (const num of this._revising) {
+      if (!currentCR.has(num)) this._revising.delete(num);
+    }
+
     const needsRevision = all.filter(function changesRequested(d) {
       return !d.closed &&
         d.labels.includes('loreli:changes-requested') &&
-        !self._blocked.has(d.number);
+        !self._blocked.has(d.number) &&
+        !self._revising.has(d.number);
     });
 
     // Clear in-flight tracking for discussions that now have labels —
@@ -364,10 +395,16 @@ export class PlannerWorkflow extends Workflow {
         try {
           await this.hub.applyDiscussionLabels(repo, disc.id, ['loreli:approved']);
           await this.hub.removeDiscussionLabels(repo, disc.id, ['loreli:changes-requested']);
-          await this.hub.discussionComment(disc.id,
-            `Approved via tiebreaker escalation after ${rounds} revision rounds. ` +
-            'The plan received a focused tiebreaker revision and pragmatic review. ' +
-            'Moving to implementation — the PR review process will catch remaining issues.');
+
+          // discussionComment requires scoping — use planner identity or client fallback
+          const signer = planner?.identity ?? this.orchestrator?.clientIdentity;
+          if (signer) {
+            const scoped = this.hub.as(signer, planner?.role ?? 'planner');
+            await scoped.discussionComment(disc.id,
+              `Approved via tiebreaker escalation after ${rounds} revision rounds. ` +
+              'The plan received a focused tiebreaker revision and pragmatic review. ' +
+              'Moving to implementation — the PR review process will catch remaining issues.');
+          }
         } catch (err) { log.warn(`revise: safety-net labeling failed for #${disc.number}: ${err.message}`); }
 
         this._inflight.delete(disc.number);
@@ -405,6 +442,7 @@ export class PlannerWorkflow extends Workflow {
         repositoryId: this.repositoryId
       });
 
+      this._revising.add(disc.number);
       this.orchestrator.activity(planner.identity.name);
       revised.push({ number: disc.number, planner: planner.identity.name });
       log.info(`revise: dispatched ${planner.identity.name} for discussion #${disc.number}${isTiebreaker ? ' (TIEBREAKER)' : ''}`);
@@ -577,6 +615,7 @@ export class PlannerWorkflow extends Workflow {
       this._inflight.delete(d.number);
       this._revisionRounds.delete(d.number);
       this._blocked.delete(d.number);
+      this._revising.delete(d.number);
     }
 
     if (!approved.length) return [];
@@ -601,10 +640,11 @@ export class PlannerWorkflow extends Workflow {
           body: Identity.strip(disc.body)
         });
 
-        // Post closing comment linking to the new issue
-        await scoped.discussionComment(disc.id,
-          `Promoted to issue #${issue.number}: ${issue.url ?? issue.title}`
-        );
+        // Post themed closing comment linking to the new issue.
+        // GitHub auto-links #N references, so only the number is needed.
+        const visible = signer.promote?.(issue.number)
+          ?? `Promoted to issue #${issue.number}`;
+        await scoped.discussionComment(disc.id, visible);
 
         // Close and lock the discussion
         await this.hub.closeDiscussion(disc.id);
@@ -627,6 +667,7 @@ export class PlannerWorkflow extends Workflow {
       // Clear dispatch state — planning phase is complete
       this._reviewing = null;
       this._inflight.clear();
+      this._revising.clear();
 
       const planners = this.agents();
       for (const p of planners) {

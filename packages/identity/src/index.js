@@ -50,6 +50,7 @@ export function display(model) {
  * @property {string[]} approvals - Themed approval messages (use `{name}` placeholder).
  * @property {string[]} releases - Themed release messages (use `{name}` placeholder).
  * @property {string[]} gates - Themed human gate messages (use `{mentions}` placeholder).
+ * @property {string[]} promotions - Themed promotion messages (use `{name}` and `{number}` placeholders).
  */
 
 /**
@@ -85,11 +86,17 @@ const themes = { transformers, pokemon, marvel, digimon, starwars, lotr, dragonb
 /**
  * Explicit provider-to-side mapping for known providers.
  *
+ * The `cursor-*` virtual providers represent cursor-agent running a
+ * specific vendor's models. They inherit the side of their vendor so
+ * adversarial pairing works naturally even in cursor-only environments.
+ *
  * @type {Record<string, 'yang'|'yin'>}
  */
 const sides = {
   openai: 'yang',
-  anthropic: 'yin'
+  anthropic: 'yin',
+  'cursor-openai': 'yang',
+  'cursor-anthropic': 'yin'
 };
 
 /**
@@ -106,13 +113,38 @@ export function side(provider) {
 }
 
 /**
- * Reverse mapping: given a side, return the opposing provider.
+ * Normalize a provider name to its canonical vendor.
+ *
+ * Virtual providers like `cursor-anthropic` and `cursor-openai` are
+ * wrappers around cursor-agent that carry vendor identity for pairing.
+ * This function strips the `cursor-` prefix so model resolution and
+ * config lookups use the canonical vendor key (`anthropic`, `openai`).
+ *
+ * Native providers pass through unchanged.
+ *
+ * @param {string} provider - Provider name (e.g. 'cursor-openai', 'anthropic').
+ * @returns {string} Canonical vendor name (e.g. 'openai', 'anthropic').
+ */
+export function vendor(provider) {
+  if (provider?.startsWith('cursor-')) return provider.slice(7);
+  return provider;
+}
+
+/**
+ * Reverse mapping: given a provider, return the opposing provider.
+ *
+ * Native CLI providers oppose each other directly. The `cursor-*`
+ * virtual providers form their own pair so cursor-only environments
+ * still get adversarial review (e.g. cursor-agent on Claude reviews
+ * cursor-agent on GPT).
  *
  * @type {Record<string, string>}
  */
 const opposites = {
   openai: 'anthropic',
-  anthropic: 'openai'
+  anthropic: 'openai',
+  'cursor-openai': 'cursor-anthropic',
+  'cursor-anthropic': 'cursor-openai'
 };
 
 /**
@@ -232,6 +264,28 @@ export class Identity {
    */
   release() {
     return this._themed('releases', `**Released** — agent \`${this.name}\` was terminated. This issue is available for re-claim.`);
+  }
+
+  /**
+   * Pick a random themed promotion message for this identity's faction.
+   * Replaces `{name}` and `{number}` placeholders with the agent's full
+   * name and the new issue number. GitHub auto-links `#N` references,
+   * so no explicit URL is needed.
+   *
+   * @param {number} number - The promoted issue number.
+   * @returns {string} A themed promotion message.
+   */
+  promote(number) {
+    const data = themes[this.theme];
+    const faction = data?.[side(this.provider)];
+    const arr = faction?.promotions;
+
+    if (!arr?.length) return `Promoted to issue #${number}`;
+
+    const index = Math.floor(Math.random() * arr.length);
+    return arr[index]
+      .replace('{name}', this.name)
+      .replace('{number}', `#${number}`);
   }
 
   /**
@@ -447,12 +501,12 @@ export class Registry {
   }
 
   /**
-   * Find the opposing-provider match from a list of candidates.
+   * Find an opposing-side match from a list of candidates.
    *
-   * The core design requires cross-provider adversarial review — Anthropic
-   * agents review OpenAI work and vice versa. This method searches a list
-   * of candidates and returns the first whose provider opposes the given
-   * identity.
+   * The core design requires cross-provider adversarial review — yin
+   * agents review yang work and vice versa. Matching by side instead
+   * of exact provider means `cursor-anthropic` naturally pairs with
+   * `openai` or `cursor-openai` — any agent on the opposite side works.
    *
    * @param {Identity} identity - The identity to find an opposite for.
    * @param {Array<{identity: Identity}>} candidates - Objects with an identity property.
@@ -461,9 +515,9 @@ export class Registry {
   pair(identity, candidates) {
     if (!candidates.length) return null;
 
-    const opposing = this.opposite(identity);
+    const mySide = side(identity.provider);
     return candidates.find(function match(c) {
-      return c.identity?.provider === opposing.provider;
+      return side(c.identity?.provider) !== mySide;
     }) ?? null;
   }
 }

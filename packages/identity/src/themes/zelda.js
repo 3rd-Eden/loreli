@@ -71,6 +71,18 @@ export default {
       '**{name}** has fulfilled their destiny elsewhere. This issue is available.',
       '**{name}** has returned the sword to the stone. Issue released for re-claim.'
     ],
+    promotions: [
+      'The Triforce glows — the plan takes shape as {number}. — **{name}**',
+      'The Master Sword seals the plan — onward to {number}. — **{name}**',
+      'It\'s dangerous to go alone — take {number}. — **{name}**',
+      'The hero answers destiny — the plan stands as {number}. — **{name}**',
+      'May the Goddess smile upon {number}. — **{name}**',
+      'Courage need not be remembered — it lives on as {number}. — **{name}**',
+      'The Champions of Hyrule advance to {number}. — **{name}**',
+      'Open your eyes — the plan awakens as {number}. — **{name}**',
+      'Daruk\'s protection carries the plan forward to {number}. — **{name}**',
+      'The Sacred Realm opens — the plan emerges as {number}. — **{name}**'
+    ],
     gates: [
       '**Human review required**\n\nThe Champions of Hyrule have completed their assessment. {mentions} — the Triforce now awaits your wisdom.',
       '**Human review required**\n\n**{name}** has sealed the darkness. {mentions} — the Goddess awaits your judgment.',
@@ -154,6 +166,18 @@ export default {
       '**{name}** has abandoned this task. Re-claim open.',
       '**{name}** has descended elsewhere. This issue is available.',
       '**{name}** has released the grip. Issue released for re-claim.'
+    ],
+    promotions: [
+      'The darkness advances — the plan takes root as {number}. — **{name}**',
+      'An impressive plan — it takes its true form as {number}. — **{name}**',
+      'The Triforce of Power wills it — the plan is now {number}. — **{name}**',
+      'You\'ve met with a terrible fate — the plan is now {number}. — **{name}**',
+      'The shadow spreads to {number}. — **{name}**',
+      'Malice transforms the plan into {number}. — **{name}**',
+      'The Twilight Realm yields — the plan becomes {number}. — **{name}**',
+      'Dawn of the final day — the plan descends as {number}. — **{name}**',
+      'The blood moon rises — the plan is reborn as {number}. — **{name}**',
+      'Foolish plans become powerful — this one is now {number}. — **{name}**'
     ],
     gates: [
       '**Human review required**\n\n**{name}** has cast judgment from the shadows. {mentions} — the darkness awaits your wisdom.',

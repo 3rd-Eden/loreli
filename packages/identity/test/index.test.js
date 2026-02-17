@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { Identity, Registry, side, display, infer } from '../src/index.js';
+import { Identity, Registry, side, display, infer, vendor } from '../src/index.js';
 import transformers from '../src/themes/transformers.js';
 
 describe('loreli/identity', function loreliIdentity() {
@@ -383,6 +383,20 @@ describe('loreli/identity', function loreliIdentity() {
         assert.equal(opp.provider, 'openai');
         assert.equal(opp.faction, 'avengers');
       });
+
+      it('returns cursor-anthropic opposite for cursor-openai', function cursorOpenaiOpposite() {
+        const id = registry.acquire('transformers', 'cursor-openai');
+        const opp = registry.opposite(id);
+        assert.equal(opp.provider, 'cursor-anthropic');
+        assert.equal(opp.faction, 'decepticons');
+      });
+
+      it('returns cursor-openai opposite for cursor-anthropic', function cursorAnthropicOpposite() {
+        const id = registry.acquire('transformers', 'cursor-anthropic');
+        const opp = registry.opposite(id);
+        assert.equal(opp.provider, 'cursor-openai');
+        assert.equal(opp.faction, 'autobots');
+      });
     });
 
     describe('theme data', function themeData() {
@@ -478,6 +492,31 @@ describe('loreli/identity', function loreliIdentity() {
     });
   });
 
+  describe('vendor()', function vendorTests() {
+    it('strips cursor- prefix from cursor-openai', function cursorOpenai() {
+      assert.equal(vendor('cursor-openai'), 'openai');
+    });
+
+    it('strips cursor- prefix from cursor-anthropic', function cursorAnthropic() {
+      assert.equal(vendor('cursor-anthropic'), 'anthropic');
+    });
+
+    it('passes through native providers unchanged', function nativePassthrough() {
+      assert.equal(vendor('openai'), 'openai');
+      assert.equal(vendor('anthropic'), 'anthropic');
+    });
+
+    it('passes through unknown providers unchanged', function unknownPassthrough() {
+      assert.equal(vendor('google'), 'google');
+      assert.equal(vendor('meta'), 'meta');
+    });
+
+    it('handles null and undefined', function nullish() {
+      assert.equal(vendor(null), null);
+      assert.equal(vendor(undefined), undefined);
+    });
+  });
+
   describe('side()', function sideTests() {
     it('returns yang for openai', function openaiYang() {
       assert.strictEqual(side('openai'), 'yang');
@@ -485,6 +524,14 @@ describe('loreli/identity', function loreliIdentity() {
 
     it('returns yin for anthropic', function anthropicYin() {
       assert.strictEqual(side('anthropic'), 'yin');
+    });
+
+    it('returns yang for cursor-openai', function cursorOpenaiYang() {
+      assert.strictEqual(side('cursor-openai'), 'yang');
+    });
+
+    it('returns yin for cursor-anthropic', function cursorAnthropicYin() {
+      assert.strictEqual(side('cursor-anthropic'), 'yin');
     });
 
     it('returns a deterministic side for unknown providers', function deterministicUnknown() {
@@ -572,7 +619,7 @@ describe('loreli/identity', function loreliIdentity() {
   });
 
   describe('Registry#pair', function pairSuite() {
-    it('returns the opposing-provider candidate', function findsOpposite() {
+    it('returns the opposing-side candidate', function findsOpposite() {
       const reg = new Registry();
       const action = reg.acquire('transformers', 'openai');
       const reviewer = reg.acquire('transformers', 'anthropic');
@@ -583,7 +630,7 @@ describe('loreli/identity', function loreliIdentity() {
       assert.equal(match.identity.provider, 'anthropic');
     });
 
-    it('returns null when no opposing provider exists', function noMatch() {
+    it('returns null when no opposing side exists', function noMatch() {
       const reg = new Registry();
       const action = reg.acquire('transformers', 'openai');
       const sameProvider = reg.acquire('transformers', 'openai');
@@ -611,6 +658,49 @@ describe('loreli/identity', function loreliIdentity() {
       ];
       const match = reg.pair(action, candidates);
       assert.equal(match.identity.name, rev1.name);
+    });
+
+    it('pairs cursor-anthropic with openai via side-based matching', function crossVirtualNative() {
+      const reg = new Registry();
+      const action = reg.acquire('transformers', 'cursor-anthropic');
+      const reviewer = reg.acquire('transformers', 'openai');
+
+      const candidates = [{ identity: reviewer, role: 'reviewer' }];
+      const match = reg.pair(action, candidates);
+      assert.ok(match, 'cursor-anthropic (yin) should pair with openai (yang)');
+      assert.equal(match.identity.provider, 'openai');
+    });
+
+    it('pairs openai with cursor-anthropic via side-based matching', function nativeWithVirtual() {
+      const reg = new Registry();
+      const action = reg.acquire('transformers', 'openai');
+      const reviewer = reg.acquire('transformers', 'cursor-anthropic');
+
+      const candidates = [{ identity: reviewer, role: 'reviewer' }];
+      const match = reg.pair(action, candidates);
+      assert.ok(match, 'openai (yang) should pair with cursor-anthropic (yin)');
+      assert.equal(match.identity.provider, 'cursor-anthropic');
+    });
+
+    it('pairs cursor-openai with cursor-anthropic', function cursorOnlyPairing() {
+      const reg = new Registry();
+      const action = reg.acquire('transformers', 'cursor-openai');
+      const reviewer = reg.acquire('transformers', 'cursor-anthropic');
+
+      const candidates = [{ identity: reviewer, role: 'reviewer' }];
+      const match = reg.pair(action, candidates);
+      assert.ok(match, 'cursor-openai (yang) should pair with cursor-anthropic (yin)');
+      assert.equal(match.identity.provider, 'cursor-anthropic');
+    });
+
+    it('rejects same-side cursor providers', function sameSideReject() {
+      const reg = new Registry();
+      const action = reg.acquire('transformers', 'cursor-openai');
+      const sameProvider = reg.acquire('transformers', 'openai');
+
+      const candidates = [{ identity: sameProvider, role: 'reviewer' }];
+      const match = reg.pair(action, candidates);
+      assert.equal(match, null, 'cursor-openai (yang) should not pair with openai (yang)');
     });
   });
 
@@ -707,6 +797,39 @@ describe('loreli/identity', function loreliIdentity() {
       });
     });
 
+    describe('#promote', function promoteMethod() {
+      it('returns a string', function returnsString() {
+        const id = new Identity({ name: 'optimus', instance: 0, faction: 'autobots', provider: 'openai', model: 'gpt-4o', theme: 'transformers' });
+        assert.equal(typeof id.promote(42), 'string');
+      });
+
+      it('interpolates the agent name', function interpolatesName() {
+        const id = new Identity({ name: 'optimus', instance: 0, faction: 'autobots', provider: 'openai', model: 'gpt-4o', theme: 'transformers' });
+        assert.ok(id.promote(42).includes('optimus-0'));
+      });
+
+      it('interpolates the issue number with hash prefix', function interpolatesNumber() {
+        const id = new Identity({ name: 'optimus', instance: 0, faction: 'autobots', provider: 'openai', model: 'gpt-4o', theme: 'transformers' });
+        assert.ok(id.promote(42).includes('#42'));
+      });
+
+      it('works for all themes', function allThemes() {
+        const reg = new Registry();
+        for (const theme of ALL_THEMES) {
+          const yang = reg.acquire(theme, 'openai');
+          const yin = reg.acquire(theme, 'anthropic');
+          assert.ok(yang.promote(1).length > 0, `${theme} yang promote should be non-empty`);
+          assert.ok(yin.promote(1).length > 0, `${theme} yin promote should be non-empty`);
+        }
+      });
+
+      it('returns fallback for unknown theme', function fallback() {
+        const id = new Identity({ name: 'test', instance: 0, faction: 'x', provider: 'openai', model: '', theme: 'nosuchtheme' });
+        const result = id.promote(99);
+        assert.ok(result.includes('#99'));
+      });
+    });
+
     describe('#gate', function gateMethod() {
       it('returns a string', function returnsString() {
         const id = new Identity({ name: 'optimus', instance: 0, faction: 'autobots', provider: 'openai', model: 'gpt-4o', theme: 'transformers' });
@@ -777,6 +900,18 @@ describe('loreli/identity', function loreliIdentity() {
           for (let i = 0; i < 10; i++) {
             assert.equal(typeof yang.release(), 'string');
             assert.equal(typeof yin.release(), 'string');
+          }
+        }
+      });
+
+      it('each faction has at least 10 promotion messages', function promotionMessages() {
+        const reg = new Registry();
+        for (const theme of ALL_THEMES) {
+          const yang = reg.acquire(theme, 'openai');
+          const yin = reg.acquire(theme, 'anthropic');
+          for (let i = 0; i < 10; i++) {
+            assert.equal(typeof yang.promote(i), 'string');
+            assert.equal(typeof yin.promote(i), 'string');
           }
         }
       });
