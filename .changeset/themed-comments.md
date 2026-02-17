@@ -17,19 +17,19 @@ markers for GitHub content, replacing all previous text-based body parsing.
 
 ### Migrations
 - **Review events**: `hub/github.js` now uses `mark('review-event', { event })` and
-  `parse()` for self-review detection, with backward compat for the legacy `=` format
+  `parse()` for self-review detection (legacy `=` format removed)
 - **Agent filter**: `gate.js` uses `has(body, 'agent')` instead of scanning for
   `| Agent | {name} |` in the signature table
 - **Signature strip**: `Identity.strip()` uses `has(body, 'signature')` + `strip()`
-  with legacy fallback for pre-marker content
+  exclusively (legacy `***` + table-header heuristic removed)
 - **Claim detection**: `action.claimant()` uses `has(body, 'claim')` + `parse()`
-  with legacy fallback for `'Claimed by'` text
+  exclusively (legacy `'Claimed by'` text fallback removed)
 
 ### Themed Identity methods
 - `Identity.claim()` — themed claim messages from faction data
 - `Identity.approval()` — themed approval messages
 - `Identity.release()` — themed release messages for terminated agents
-- `Identity.gate(mentions)` — themed human gate messages
+- `Identity.gate(mentions)` — themed HITL messages
 
 ### Theme data expansion
 - All 9 themes now include `claims`, `approvals`, `releases`, and `gates` arrays

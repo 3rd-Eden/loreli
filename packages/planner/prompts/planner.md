@@ -26,6 +26,7 @@ For each discussion, include:
 
 - **Objective**: What needs to be done in one sentence.
 - **Acceptance Criteria**: Specific, testable conditions that define "done".
+- **Testing Strategy**: Follow test-driven development (TDD) — describe which tests must be written **first**, before implementation begins. Specify the test scenarios, expected behaviors, and edge cases that validate the acceptance criteria. Tests are the entry point; implementation follows to make them pass.
 - **Scope Boundaries**: What is explicitly NOT included.
 - **Dependencies**: Other discussions or existing issues this depends on.
 - **Estimated Complexity**: Low / Medium / High with brief justification.

@@ -14,13 +14,44 @@ import { tmpdir } from 'node:os';
 import { ReviewWorkflow } from '../src/index.js';
 import { Orchestrator } from 'loreli/orchestrator';
 import { Registry } from 'loreli/identity';
+import { Config } from 'loreli/config';
 import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
-import { Config } from 'loreli/config';
+import { mark } from 'loreli/marker';
 import {
   createHub, createAgent, skipWithoutBackends,
   resetTestSession, killTestSession, skipWithoutToken, TEST_REPO
 } from 'loreli/test-utils';
+
+/**
+ * Enhance a hub stub with comment tracking for optimistic claim tests.
+ * Posts are stored in an internal array that `comments()` returns,
+ * simulating real GitHub behavior where posted comments appear on read.
+ *
+ * @param {object} base - Base hub stub with pulls(), files(), etc.
+ * @returns {object} Enhanced hub stub with as() and comments() support.
+ */
+function claimAware(base) {
+  const posted = new Map();
+  return {
+    ...base,
+    comments: async function comments(repo, number) {
+      const existing = typeof base.comments === 'function'
+        ? await base.comments(repo, number)
+        : [];
+      const posts = posted.get(number) ?? [];
+      return [...(Array.isArray(existing) ? existing : []), ...posts];
+    },
+    as: function as() {
+      return {
+        comment: async function comment(repo, number, body) {
+          if (!posted.has(number)) posted.set(number, []);
+          posted.get(number).push({ body, author: 'test' });
+        }
+      };
+    }
+  };
+}
 
 describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
   let tmpDir;
@@ -32,12 +63,16 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
     await killTestSession();
   });
 
+  let config;
+
   beforeEach(async function setup() {
     await resetTestSession();
     tmpDir = await mkdtemp(join(tmpdir(), 'loreli-review-'));
     registry = new Registry();
     storage = new Storage({ home: tmpDir });
     backends = new BackendRegistry();
+    config = new Config();
+    config.merge({ review: { skipRiskAssessment: true } });
   });
 
   afterEach(async function teardown() {
@@ -60,7 +95,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       const action = await createAgent(backends, registry, 'action', 'openai');
@@ -77,16 +112,17 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
     });
 
-    it('reactor returns scan, forward, land handlers', function reactorHandlers() {
+    it('reactor returns scan, forward, land, review-reap handlers', function reactorHandlers() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
       const workflow = new ReviewWorkflow(orch, null);
       const handlers = workflow.reactor();
       assert.ok(handlers.scan, 'should have scan handler');
       assert.ok(handlers.forward, 'should have forward handler');
       assert.ok(handlers.land, 'should have land handler');
+      assert.ok(handlers['review-reap'], 'should have review-reap handler');
     });
   });
 
@@ -99,14 +135,14 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
-      const hub = {
+      const hub = claimAware({
         pulls: async () => [{ number: 42, head: `${action.identity.name}/issue-1`, base: 'main', title: 'Test PR', body: 'Closes #1' }],
         files: async () => [{ filename: 'test.js', status: 'added', additions: 10, deletions: 0 }]
-      };
+      });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -129,14 +165,14 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
-      const hub = {
+      const hub = claimAware({
         pulls: async () => [{ number: 42, head: `${action.identity.name}/issue-1`, base: 'main', title: 'Test', body: '' }],
         files: async () => []
-      };
+      });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -157,18 +193,20 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
-      const hub = {
+      const hub = claimAware({
         pulls: async () => [{ number: 55, head: `${action.identity.name}/work`, base: 'main', title: 'Relay PR', body: 'Auto-created' }],
         files: async () => [{ filename: 'solution.js', status: 'added', additions: 5, deletions: 0 }]
-      };
+      });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
+      await orch.spawn(reviewer);
 
       // Simulate oneshot relay cleanup: agent stops (dormant) but stays
       // registered in the orchestrator so scan() can still match PRs.
@@ -192,14 +230,14 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
-      const hub = {
+      const hub = claimAware({
         pulls: async () => [{ number: 42, head: `${action.identity.name}/issue-1`, base: 'main', title: 'Test PR', body: 'Closes #1' }],
         files: async () => [{ filename: 'test.js', status: 'added', additions: 10, deletions: 0 }]
-      };
+      });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -241,13 +279,13 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
-      const hub = {
+      const hub = claimAware({
         pulls: async () => [{ number: 77, head: `${action.identity.name}/issue-5`, base: 'main', title: 'Test PR', body: 'Closes #5' }],
         files: async () => [{ filename: 'app.js', status: 'modified', additions: 3, deletions: 1 }]
-      };
+      });
 
       const config = new Config();
-      config.merge({ timeouts: { stall: 200 } });
+      config.merge({ timeouts: { stall: 200 }, review: { skipRiskAssessment: true } });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
@@ -282,20 +320,169 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
     });
 
+    it('skips PRs without risk label when risk assessment is enabled', async function scanSkipsUnlabeled(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      const hub = claimAware({
+        pulls: async () => [{ number: 42, head: `${action.identity.name}/issue-1`, base: 'main', title: 'Test PR', body: '', labels: [] }],
+        files: async () => []
+      });
+
+      // Risk assessment enabled (no skipRiskAssessment override)
+      const riskConfig = new Config();
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: riskConfig
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      const dispatched = await workflow.scan('owner/repo');
+
+      assert.equal(dispatched.length, 0,
+        'scan() must skip PRs without a risk label when risk assessment is enabled');
+
+      await orch.kill(action.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
+    it('dispatches reviewer for PRs with loreli:low-risk label', async function scanDispatchesWithLabel(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      const hub = claimAware({
+        pulls: async () => [{
+          number: 42,
+          head: `${action.identity.name}/issue-1`,
+          base: 'main', title: 'Test PR', body: '',
+          labels: [{ name: 'loreli:low-risk' }]
+        }],
+        files: async () => [{ filename: 'test.js', status: 'added', additions: 10, deletions: 0 }]
+      });
+
+      // Risk assessment enabled (no skipRiskAssessment override)
+      const riskConfig = new Config();
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: riskConfig
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      const dispatched = await workflow.scan('owner/repo');
+
+      assert.equal(dispatched.length, 1,
+        'scan() must dispatch reviewer for PRs with a risk label');
+      assert.equal(dispatched[0].pr, 42);
+
+      await orch.kill(action.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
+    it('skips PRs with loreli:critical-risk label', async function scanSkipsCritical(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      const hub = claimAware({
+        pulls: async () => [{
+          number: 42,
+          head: `${action.identity.name}/issue-1`,
+          base: 'main', title: 'Test PR', body: '',
+          labels: [{ name: 'loreli:critical-risk' }]
+        }],
+        files: async () => []
+      });
+
+      // Risk assessment enabled
+      const riskConfig = new Config();
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: riskConfig
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      const dispatched = await workflow.scan('owner/repo');
+
+      assert.equal(dispatched.length, 0,
+        'scan() must skip CRITICAL risk PRs — they are escalated to HITL by RiskWorkflow');
+      assert.ok(workflow._completed.has(42),
+        'CRITICAL PRs should be added to _completed to prevent re-processing');
+
+      await orch.kill(action.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
+    it('attaches risk context for medium-risk PRs', async function scanAttachesMediumContext(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      const { mark: mkr } = await import('loreli/marker');
+
+      const riskBody = `${mkr('risk', { level: 'MEDIUM' })}\nSome concerns about scope.`;
+      const hub = claimAware({
+        pulls: async () => [{
+          number: 42,
+          head: `${action.identity.name}/issue-1`,
+          base: 'main', title: 'Test PR', body: '',
+          labels: [{ name: 'loreli:medium-risk' }]
+        }],
+        files: async () => [{ filename: 'test.js', status: 'added', additions: 10, deletions: 0 }],
+        comments: async () => [{ body: riskBody }]
+      });
+
+      // Risk assessment enabled
+      const riskConfig = new Config();
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: riskConfig
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      const dispatched = await workflow.scan('owner/repo');
+
+      assert.equal(dispatched.length, 1,
+        'scan() should dispatch reviewer for medium-risk PRs');
+
+      await orch.kill(action.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
     it('preserves round count across reviewer evictions', async function scanPreservesRounds(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
-      const hub = {
+      const hub = claimAware({
         pulls: async () => [{ number: 33, head: `${action.identity.name}/issue-8`, base: 'main', title: 'Test', body: '' }],
         files: async () => []
-      };
+      });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -341,7 +528,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -372,7 +559,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -408,7 +595,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -443,7 +630,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -500,7 +687,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -538,7 +725,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -587,7 +774,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -613,26 +800,32 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(!orch.agents.has(action.identity.name),
         'action agent should already be killed by land()');
     });
-    it('removes PR from _watched when merge fails with 405', async function landMergeFail(t) {
+    it('applies HITL labels and posts comment when merge fails', async function landMergeFail(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
+      const mergeError = new Error('405 - Method Not Allowed');
+      mergeError.status = 405;
+
+      const labeled = [];
+      let postedComment = '';
       const hub = {
         reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
-        merge: async () => {
-          const err = new Error('405 - Method Not Allowed');
-          err.status = 405;
-          throw err;
-        },
+        merge: async () => { throw mergeError; },
+        label: async (repo, number, names) => { labeled.push(...names); },
         issues: async () => [],
-        as() { return { async comment() {} }; }
+        as() {
+          return {
+            async comment(repo, number, body) { postedComment = body; }
+          };
+        }
       };
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -643,10 +836,19 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const landed = await workflow.land('owner/repo');
 
-      // Merge failed, but land() must not leave the PR in _watched
-      // or it will retry on every tick, creating an infinite loop.
       assert.ok(!workflow._watched.has(88),
         'PR must be removed from _watched after merge failure to prevent infinite retry');
+      assert.ok(workflow._completed.has(88),
+        'PR must be added to _completed after merge failure');
+      assert.ok(labeled.includes('loreli:needs-attention'),
+        `merge failure must apply loreli:needs-attention, got: ${labeled.join(', ')}`);
+      assert.ok(labeled.includes('loreli:merge-failed'),
+        `merge failure must apply loreli:merge-failed, got: ${labeled.join(', ')}`);
+      assert.ok(postedComment.includes(mergeError.message),
+        'merge failure must post comment with error message');
+      const { has } = await import('loreli/marker');
+      assert.ok(has(postedComment, 'hitl'),
+        'merge failure comment must include hitl marker');
       assert.equal(landed.length, 1, 'should return a landed entry');
       assert.equal(landed[0].merged, false, 'merged should be false on failure');
 
@@ -670,7 +872,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -706,7 +908,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -729,7 +931,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
       // Hub: PR is still open, approved, but merge fails with 405
-      const hub = {
+      const hub = claimAware({
         pulls: async () => [{ number: 55, head: `${action.identity.name}/work`, base: 'main', title: 'test', body: '' }],
         files: async () => [],
         reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
@@ -740,11 +942,11 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
         },
         issues: async () => [],
         as() { return { async comment() {} }; }
-      };
+      });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       await orch.spawn(action);
@@ -781,16 +983,18 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
       let approvedVia = null;
+      const labeled = [];
+      let postedComment = '';
       const review = { id: 50, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Needs work', submitted: new Date().toISOString() };
       const hub = {
         reviews: async () => [review],
-        label: async () => {},
+        label: async (repo, number, names) => { labeled.push(...names); },
         unlabel: async () => {},
         as() {
           return {
             async review(repo, number, opts) { approvedVia = opts.event; },
             async discuss() {},
-            async comment() {}
+            async comment(repo, number, body) { postedComment = body; }
           };
         }
       };
@@ -814,27 +1018,34 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       await workflow.forward('owner/repo');
 
-      // After round 3 (the max), escalation must have triggered.
-      // With `>` instead of `>=`, this assertion fails — round 3
-      // plays normally and escalation is deferred to round 4.
-      assert.equal(approvedVia, 'APPROVE',
-        'escalation must trigger at maxRounds (round 3), not one round later');
+      // After round 3 (the max), HITL escalation must have triggered.
+      // No auto-approval — apply loreli:needs-attention + loreli:escalated,
+      // post HITL comment, and do NOT submit APPROVE review.
+      assert.equal(approvedVia, null,
+        'escalation must NOT auto-approve — no APPROVE review submitted');
+      assert.ok(labeled.includes('loreli:needs-attention'),
+        `escalation must apply loreli:needs-attention, got: ${labeled.join(', ')}`);
+      assert.ok(labeled.includes('loreli:escalated'),
+        `escalation must apply loreli:escalated, got: ${labeled.join(', ')}`);
+      const { has } = await import('loreli/marker');
+      assert.ok(has(postedComment, 'hitl'),
+        'escalation must post HITL comment with hitl marker');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);
     });
 
-    it('auto-approve uses hub.as() scoping for review calls', async function escalateScopesHub(t) {
+    it('HITL escalation uses hub.as() scoping for comment when no reviewers', async function escalateScopesHub(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
-      let scopedReviewCalled = false;
+      let scopedCommentCalled = false;
       const review = { id: 88, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Needs changes', submitted: new Date().toISOString() };
 
-      // Hub that requires scoping — direct review() throws, matching
-      // production behavior where GitHubHub enforces as() first.
+      // Hub that requires scoping — direct review() throws. With HITL escalation
+      // (no reviewers), we must NOT call review() at all — we post comment via as().
       const hub = {
         reviews: async () => [review],
         review() { throw new Error('hub.review() requires scoping — call hub.as(identity, role) first'); },
@@ -842,9 +1053,9 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
         unlabel: async () => {},
         as() {
           return {
-            async review(repo, number, opts) { scopedReviewCalled = true; },
+            async review() { throw new Error('must not call review — no auto-approval'); },
             async discuss() {},
-            async comment() {}
+            async comment() { scopedCommentCalled = true; }
           };
         }
       };
@@ -865,33 +1076,33 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       await workflow.forward('owner/repo');
 
-      assert.ok(scopedReviewCalled,
-        '_escalate must call hub.as(identity, role).review() — not hub.review() directly');
+      assert.ok(scopedCommentCalled,
+        '_escalate must post HITL comment via hub.as(identity, role).comment() — no APPROVE review');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);
     });
 
-    it('auto-approves PR when maxRounds exceeded and no human reviewers configured', async function forwardEscalates(t) {
+    it('HITL escalation when maxRounds exceeded and no human reviewers configured', async function forwardEscalates(t) {
       if (await skipWithoutBackends(t, backends)) return;
-
-      const action = await createAgent(backends, registry, 'action', 'openai');
-      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
       let approvedVia = null;
       const labeled = [];
-      let unlabeled = null;
+      let postedComment = '';
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
       const review = { id: 99, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Fix this', submitted: new Date().toISOString() };
       const hub = {
-        reviews: async () => approvedVia ? [{ id: 100, state: 'APPROVED', author: 'loreli', submitted: new Date().toISOString() }] : [review],
+        reviews: async () => [review],
         label: async (repo, number, names) => { labeled.push(...names); },
-        unlabel: async (repo, number, name) => { unlabeled = name; },
+        unlabel: async () => {},
         category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' }),
         as() {
           return {
             async review(repo, number, opts) { approvedVia = opts.event; },
             async discuss() {},
-            async comment() {}
+            async comment(repo, number, body) { postedComment = body; }
           };
         }
       };
@@ -912,22 +1123,21 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       // Set rounds to 2 (already at max) — next forward() should escalate
       workflow._watched = new Map([[77, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 2 }]]);
 
-      const forwarded = await workflow.forward('owner/repo');
+      await workflow.forward('owner/repo');
 
-      // Escalation without human reviewers must auto-approve so land()
-      // can merge. Without this, the PR is orphaned and the review
-      // cycle never converges.
-      assert.equal(approvedVia, 'APPROVE',
-        '_escalate must auto-approve when no human reviewers are configured');
-
-      // Verify label application — escalation must apply loreli:approved
-      // alongside loreli:needs-attention.
-      assert.ok(labeled.includes('loreli:approved'),
-        `escalate must apply loreli:approved, got: ${labeled.join(', ')}`);
+      // HITL escalation without human reviewers: no auto-approval.
+      // Apply loreli:needs-attention + loreli:escalated, post HITL comment.
+      assert.equal(approvedVia, null,
+        '_escalate must NOT auto-approve when no human reviewers — no APPROVE review');
       assert.ok(labeled.includes('loreli:needs-attention'),
         `escalate must apply loreli:needs-attention, got: ${labeled.join(', ')}`);
-      assert.equal(unlabeled, 'loreli:changes-requested',
-        'escalate must remove loreli:changes-requested');
+      assert.ok(labeled.includes('loreli:escalated'),
+        `escalate must apply loreli:escalated, got: ${labeled.join(', ')}`);
+      assert.ok(!labeled.includes('loreli:approved'),
+        'escalate must NOT apply loreli:approved');
+      const { has } = await import('loreli/marker');
+      assert.ok(has(postedComment, 'hitl'),
+        'escalate must post HITL comment with hitl marker');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);
@@ -936,7 +1146,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
   // ── Gate ────────────────────────────────────────────────
 
-  describe('#gate', function gateSuite() {
+  describe('#hitl', function hitlSuite() {
     it('throws when no reviewers configured', async function gateNoReviewers(t) {
       if (skipWithoutToken(t)) return;
 
@@ -949,7 +1159,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       });
 
       const workflow = new ReviewWorkflow(orch, hub);
-      await assert.rejects(() => workflow.gate(TEST_REPO, 1), { message: /No reviewers/ });
+      await assert.rejects(() => workflow.hitl(TEST_REPO, 1), { message: /No reviewers/ });
     });
 
     it('requests review and kills agents', async function gateRequestsReview(t) {
@@ -970,10 +1180,10 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const workflow = new ReviewWorkflow(orch, hub);
 
       try {
-        const result = await workflow.gate(TEST_REPO, 1);
+        const result = await workflow.hitl(TEST_REPO, 1);
         assert.ok(result.reviewers);
-        assert.ok(result.gatedAt);
-        assert.equal(orch.agents.size, 0, 'agents should be killed after gate');
+        assert.ok(result.hitlAt);
+        assert.equal(orch.agents.size, 0, 'agents should be killed after HITL');
       } catch (err) {
         assert.ok(
           err.message.includes('review') || err.message.includes('Not Found') ||
@@ -984,13 +1194,251 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
     });
   });
 
+  // ── Hydrate ──────────────────────────────────────────
+
+  describe('#hydrate', function hydrateSuite() {
+    it('populates _watched from PRs with review-claim markers', async function hydrateWatched() {
+      const hub = claimAware({
+        pulls: async () => [{
+          number: 42, head: 'optimus-0/issue-1', base: 'main',
+          title: 'Test PR', labels: []
+        }],
+        comments: async () => [{
+          body: `${mark('review-claim', { agent: 'megatron-0' })}`,
+          created: new Date().toISOString()
+        }],
+        reviews: async () => [
+          { state: 'CHANGES_REQUESTED' },
+          { state: 'CHANGES_REQUESTED' }
+        ]
+      });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      await workflow.hydrate('owner/repo');
+
+      assert.ok(workflow._watched.has(42), 'PR #42 should be in _watched');
+      const tracking = workflow._watched.get(42);
+      assert.equal(tracking.agent, 'optimus-0');
+      assert.equal(tracking.reviewer, 'megatron-0');
+      assert.equal(tracking.rounds, 2, 'should derive rounds from CHANGES_REQUESTED reviews');
+    });
+
+    it('populates _completed from PRs with terminal labels', async function hydrateCompleted() {
+      const hub = {
+        pulls: async () => [{
+          number: 10, head: 'a/issue-1', labels: [{ name: 'loreli:needs-attention' }]
+        }, {
+          number: 20, head: 'b/issue-2', labels: [{ name: 'loreli:escalated' }]
+        }]
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      await workflow.hydrate('owner/repo');
+
+      assert.ok(workflow._completed.has(10), 'PR #10 with needs-attention should be completed');
+      assert.ok(workflow._completed.has(20), 'PR #20 with escalated should be completed');
+      assert.equal(workflow._watched.size, 0);
+    });
+
+    it('moves _watched to _completed when PR closes between ticks', async function hydrateClosed() {
+      const hub = {
+        pulls: async () => []
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched.set(42, {
+        agent: 'a', reviewer: 'b', rounds: 0, dispatchedAt: Date.now()
+      });
+
+      await workflow.hydrate('owner/repo');
+
+      assert.ok(!workflow._watched.has(42), 'PR should be removed from _watched');
+      assert.ok(workflow._completed.has(42), 'PR should be moved to _completed');
+    });
+
+    it('skips PRs already tracked locally', async function hydrateSkipsKnown() {
+      const hub = {
+        pulls: async () => [{
+          number: 42, head: 'a/issue-1', labels: []
+        }]
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched.set(42, {
+        agent: 'a', reviewer: 'b', rounds: 5, dispatchedAt: Date.now()
+      });
+
+      await workflow.hydrate('owner/repo');
+
+      assert.equal(workflow._watched.get(42).rounds, 5,
+        'existing tracking should not be overwritten');
+    });
+
+    it('includes hydrate in reactor handler map', function reactorHasHydrate() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      const workflow = new ReviewWorkflow(orch, null);
+      const handlers = workflow.reactor();
+      assert.ok(handlers['review-hydrate'], 'should have review-hydrate handler');
+      assert.equal(typeof handlers['review-hydrate'], 'function');
+    });
+  });
+
+  // ── Reap (HITL Timeout) ────────────────────────────────
+
+  describe('#reap', function reapSuite() {
+    it('marks stale PRs when HITL timeout exceeded', async function reapStale() {
+      const labeled = [];
+      let postedComment = '';
+      const { mark: mkr, has: hs } = await import('loreli/marker');
+
+      const hub = {
+        pulls: async () => [{
+          number: 42,
+          labels: [{ name: 'loreli:needs-attention' }]
+        }],
+        comments: async () => [{
+          body: `${mkr('hitl')}\n**Needs human attention**`,
+          created_at: new Date(Date.now() - 4 * 86400000).toISOString()
+        }],
+        label: async (repo, number, names) => { labeled.push(...names); },
+        as() {
+          return {
+            async comment(repo, number, body) { postedComment = body; }
+          };
+        }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: 259200000 }, reviewers: ['alice'] });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      orch.clientIdentity = { name: 'test-client', provider: 'test' };
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      await workflow.reap('owner/repo');
+
+      assert.ok(labeled.includes('loreli:stale'),
+        'reap must apply loreli:stale when HITL timeout exceeded');
+      assert.ok(postedComment.includes('HITL reminder'),
+        'reap must post a reminder comment');
+      assert.ok(postedComment.includes('@alice'),
+        'reap must mention configured reviewers');
+    });
+
+    it('skips PRs within HITL timeout', async function reapWithinTimeout() {
+      const labeled = [];
+      const { mark: mkr } = await import('loreli/marker');
+
+      const hub = {
+        pulls: async () => [{
+          number: 42,
+          labels: [{ name: 'loreli:needs-attention' }]
+        }],
+        comments: async () => [{
+          body: `${mkr('hitl')}\n**Needs human attention**`,
+          created_at: new Date(Date.now() - 60000).toISOString()
+        }],
+        label: async (repo, number, names) => { labeled.push(...names); }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: 259200000 } });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      await workflow.reap('owner/repo');
+
+      assert.equal(labeled.length, 0,
+        'reap must not label PRs within the timeout period');
+    });
+
+    it('skips PRs already marked loreli:stale', async function reapSkipsStale() {
+      let commentsCalled = false;
+      const { mark: mkr } = await import('loreli/marker');
+
+      const hub = {
+        pulls: async () => [{
+          number: 42,
+          labels: [{ name: 'loreli:needs-attention' }, { name: 'loreli:stale' }]
+        }],
+        comments: async () => { commentsCalled = true; return []; }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: 259200000 } });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      await workflow.reap('owner/repo');
+
+      assert.ok(!commentsCalled,
+        'reap must skip PRs already labeled loreli:stale — no API calls needed');
+    });
+
+    it('is a no-op when hitl.timeout is null', async function reapDisabled() {
+      let pullsCalled = false;
+
+      const hub = {
+        pulls: async () => { pullsCalled = true; return []; }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: null } });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      await workflow.reap('owner/repo');
+
+      assert.ok(!pullsCalled,
+        'reap must be a no-op when hitl.timeout is null (disabled)');
+    });
+  });
+
   // ── Render ────────────────────────────────────────────
 
   describe('#render', function renderSuite() {
     it('renders reviewer template with variables', async function renders() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage
+        backendRegistry: backends, storage, config
       });
 
       const workflow = new ReviewWorkflow(orch, null);

@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { Factory, Session } from 'loreli/agent';
 import { prepare } from 'loreli/workspace';
-import { pick } from 'loreli/identity';
+import { pick, side } from 'loreli/identity';
 import { logger } from 'loreli/log';
 
 const log = logger('orchestrator');
@@ -78,12 +78,69 @@ export class Orchestrator extends EventEmitter {
     this._handlers = new Map();
 
     /**
+     * Names already claimed by other participants, discovered from
+     * GitHub claim comments and PR branches during reactor ticks.
+     * Populated as a zero-cost side effect of data the reactor
+     * already fetches — no additional API calls needed.
+     *
+     * @type {Set<string>}
+     */
+    this.takenNames = new Set();
+
+    /**
      * MCP server reference for internal LLM sampling.
      * Wired during bootstrap via `ctx.orchestrator._server = ctx.server?.server`.
      *
      * @type {object|null}
      */
     this._server = null;
+
+    /**
+     * Registered workflows by role. Populated during bootstrap so
+     * scale() can collect demand signals from each workflow.
+     *
+     * @type {Map<string, object>}
+     */
+    this.workflows = new Map();
+
+    /**
+     * Last spawn timestamp per role for cooldown enforcement.
+     * Prevents thrashing when demand fluctuates between ticks.
+     *
+     * @type {Map<string, number>}
+     */
+    this._lastSpawn = new Map();
+  }
+
+  // ── Seed (Identity Discovery) ────────────────────────
+
+  /**
+   * One-time seed of `takenNames` from open PR branch names.
+   *
+   * Called before the first `acquire()` — before any reactor tick has
+   * populated the set. After the first tick, the reactor keeps the
+   * set current as a side effect of its normal data flow.
+   *
+   * Idempotent: only runs once per orchestrator lifetime.
+   *
+   * @returns {Promise<void>}
+   */
+  async seed() {
+    if (this._seeded) return;
+    this._seeded = true;
+
+    if (!this.hub || !this.repo) return;
+
+    try {
+      const prs = await this.hub.pulls(this.repo, { state: 'open' });
+      for (const pr of prs) {
+        const slash = pr.head?.indexOf('/');
+        if (slash > 0) this.takenNames.add(pr.head.slice(0, slash));
+      }
+      log.debug(`seed: discovered ${this.takenNames.size} taken names from open PRs`);
+    } catch (err) {
+      log.debug(`seed: skipped — ${err.message}`);
+    }
   }
 
   // ── Lifecycle ─────────────────────────────────────────
@@ -304,6 +361,10 @@ export class Orchestrator extends EventEmitter {
   async enlist(provider, role, opts = {}) {
     log.info(`enlisting ${role} agent for ${provider} — cross-provider pairing requires it`);
 
+    // Seed taken names before first acquire — one-time cost, zero
+    // ongoing overhead because reactor ticks keep the set current.
+    await this.seed();
+
     // If an existing agent uses sampling, reuse that server reference
     // so the new agent communicates through the same MCP transport.
     const peer = [...this.agents.values()].find(function hasSampling(a) {
@@ -333,6 +394,7 @@ export class Orchestrator extends EventEmitter {
       config: this.cfg,
       server: peer?.server,
       context,
+      taken: this.takenNames,
       ...opts
     });
 
@@ -384,6 +446,162 @@ export class Orchestrator extends EventEmitter {
       });
       return response?.content?.text ?? null;
     } catch { return null; }
+  }
+
+  // ── Scaling ──────────────────────────────────────────
+
+  /**
+   * Demand-driven scaling: collect demand signals from all registered
+   * workflows, then spawn agents to fill deficits — respecting global
+   * caps, per-role caps, rate limits, and cooldowns.
+   *
+   * Runs after all workflow handlers in the reactor chain so demand
+   * signals reflect the latest hydrated state. Spawns are capped by
+   * `maxPerTick` to avoid resource spikes.
+   *
+   * Priority order: reviewer > risk > action > planner. Reviewers
+   * unblock merges, risk unblocks reviewers, so they are filled first
+   * when at the global cap.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<Array<{role: string, agent: string}>>} Spawned agents.
+   */
+  async scale(repo) {
+    if (!this.workflows.size) return [];
+
+    const maxAgents = this.cfg?.get?.('scaling.maxAgents') ?? 8;
+    const maxPerRole = this.cfg?.get?.('scaling.maxPerRole') ?? {};
+    const maxPerTick = this.cfg?.get?.('scaling.maxPerTick') ?? 2;
+    const cooldown = this.cfg?.get?.('scaling.cooldown') ?? 30000;
+
+    // Collect demand signals from each workflow.
+    // Use the workflow's static `role` for enlist() — the map key may
+    // differ (e.g. map key 'review' vs static role 'reviewer'). The
+    // static role is what agents, demand(), and pair() filter on.
+    const signals = [];
+    for (const [key, workflow] of this.workflows) {
+      const role = workflow.constructor.role ?? key;
+      try {
+        const signal = await workflow.demand(repo);
+        signals.push({ role, ...signal });
+        log.debug(`scale: ${role} { workload: ${signal.workload}, supply: ${signal.supply}, deficit: ${signal.deficit} }`);
+      } catch (err) {
+        log.warn(`scale: demand() failed for ${role}: ${err.message}`);
+      }
+    }
+
+    // Global cap — only count live agents. Dormant one-shot agents
+    // (codex) stay in the map after exit but consume no resources.
+    const live = [...this.agents.values()]
+      .filter(function alive(a) { return a.state !== 'dormant'; }).length;
+    if (live >= maxAgents) {
+      log.debug(`scale: at global cap (${live}/${maxAgents}) — skipping`);
+      return [];
+    }
+
+    // Sort by priority: reviewer > risk > action > planner
+    const priority = { reviewer: 0, risk: 1, action: 2, planner: 3 };
+    signals.sort(function byPriority(a, b) {
+      return (priority[a.role] ?? 99) - (priority[b.role] ?? 99);
+    });
+
+    const spawned = [];
+    let budget = maxPerTick;
+    const now = Date.now();
+
+    for (const signal of signals) {
+      if (budget <= 0) break;
+      if (signal.deficit <= 0) continue;
+
+      const { role } = signal;
+      const roleCap = maxPerRole[role] ?? Infinity;
+      const current = signal.supply;
+
+      // Per-role cap
+      if (current >= roleCap) {
+        log.debug(`scale: ${role} at role cap (${current}/${roleCap}) — skipping`);
+        continue;
+      }
+
+      // Cooldown check
+      const last = this._lastSpawn.get(role);
+      if (last && now - last < cooldown) {
+        log.debug(`scale: ${role} in cooldown (${Math.round((now - last) / 1000)}s < ${Math.round(cooldown / 1000)}s) — skipping`);
+        continue;
+      }
+
+      // How many to spawn: min of deficit, role headroom, global headroom, tick budget
+      const roleHeadroom = roleCap - current;
+      const globalHeadroom = maxAgents - live;
+      const count = Math.min(signal.deficit, roleHeadroom, globalHeadroom, budget);
+
+      if (count <= 0) continue;
+
+      await this.backendRegistry.discover();
+
+      for (let i = 0; i < count; i++) {
+        try {
+          const providers = this.backendRegistry.providers();
+          let provider;
+
+          // Reviewer and risk agents must oppose the action agents they
+          // pair with — pair() finds the cross-provider match, so
+          // spawning on the same side means scan()/assess() can never
+          // dispatch them. Pick the opposite of existing action agents.
+          const actionProvider = (role === 'reviewer' || role === 'risk')
+            ? [...this.agents.values()]
+              .find(function hasProvider(a) { return a.role === 'action' && a.identity?.provider; })
+              ?.identity?.provider
+            : null;
+
+          if (actionProvider) {
+            const opposite = side(actionProvider) === 'yin' ? 'yang' : 'yin';
+            provider = providers.find(function isOpp(p) { return side(p) === opposite; }) ?? providers[0];
+          } else if (role === 'reviewer' || role === 'risk') {
+            provider = providers[0];
+          } else {
+            // Action / planner: balance yin/yang within their own role
+            const yinCount = [...this.agents.values()]
+              .filter(function isRole(a) { return a.role === role && side(a.identity?.provider) === 'yin'; }).length;
+            const yangCount = [...this.agents.values()]
+              .filter(function isRole(a) { return a.role === role && side(a.identity?.provider) === 'yang'; }).length;
+
+            if (yinCount <= yangCount) {
+              provider = providers.find(function isYin(p) { return side(p) === 'yin'; }) ?? providers[0];
+            } else {
+              provider = providers.find(function isYang(p) { return side(p) === 'yang'; }) ?? providers[0];
+            }
+          }
+          if (!provider) provider = 'anthropic';
+
+          // Prefer interactive backends for reviewers to avoid one-shot churn
+          if (role === 'reviewer' && this.backendRegistry.preferInteractive) {
+            const preferred = this.backendRegistry.preferInteractive(provider);
+            if (preferred) {
+              log.debug(`scale: using interactive backend "${preferred}" for ${role}`);
+            }
+          }
+
+          const agent = await this.enlist(provider, role);
+          spawned.push({ role, agent: agent.identity.name });
+          log.info(`scale: spawned ${agent.identity.name} as ${role} (${provider})`);
+        } catch (err) {
+          log.warn(`scale: failed to spawn ${role} agent: ${err.message}`);
+          break;
+        }
+      }
+
+      if (spawned.length) {
+        this._lastSpawn.set(role, now);
+        budget -= count;
+      }
+    }
+
+    if (spawned.length) {
+      log.info(`scale: spawned ${spawned.length} agents — ${spawned.map(function fmt(s) { return `${s.role}:${s.agent}`; }).join(', ')}`);
+    }
+
+    return spawned;
   }
 
   // ── Reap (Global Safety Net) ─────────────────────────

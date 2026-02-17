@@ -18,6 +18,7 @@ import { Registry } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
 import { Config } from 'loreli/config';
+import { mark } from 'loreli/marker';
 import {
   createHub, createConfig, createAgent, skipWithoutBackends,
   resetTestSession, killTestSession, skipWithoutToken, TEST_REPO,
@@ -112,7 +113,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
   // ── Work ────────────────────────────────────────────────
 
   describe('#work (real GitHub)', function workSuite() {
-    it('throws when no action agents', async function workNoAgents(t) {
+    it('returns empty when no action agents (scale() handles spawning)', async function workNoAgents(t) {
       if (skipWithoutToken(t)) return;
 
       const hub = createHub();
@@ -122,7 +123,8 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       });
 
       const workflow = new ActionWorkflow(orch, hub);
-      await assert.rejects(() => workflow.work(TEST_REPO), { message: /No action/ });
+      const result = await workflow.work(TEST_REPO);
+      assert.deepEqual(result, []);
     });
 
     it('assigns real unclaimed issues to action agents', async function workAssigns(t) {
@@ -132,6 +134,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       const issue = await sh.open(TEST_REPO, {
@@ -163,6 +166,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
 
       await ensureTestLabels(hub, TEST_REPO);
 
@@ -173,7 +177,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       });
       cleanup.issues.push(issue.number);
 
-      await sh.comment(TEST_REPO, issue.number, 'Claimed by **someone**');
+      await sh.comment(TEST_REPO, issue.number, `${mark('claim', { agent: 'someone' })}\nClaimed by **someone**`);
 
       const agent = await createAgent(backends, registry, 'action');
       const orch = new Orchestrator({
@@ -199,6 +203,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       const issue = await sh.open(TEST_REPO, {
@@ -240,6 +245,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
 
       const issue = await sh.open(TEST_REPO, {
         title: `claim-null-test-${Date.now()}`,
@@ -265,6 +271,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
 
       const issue = await sh.open(TEST_REPO, {
         title: `claim-returns-test-${Date.now()}`,
@@ -272,8 +279,8 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       });
       cleanup.issues.push(issue.number);
 
-      // Post a claim comment
-      await sh.comment(TEST_REPO, issue.number, 'Claimed by **test-agent**');
+      // Post a claim comment with marker
+      await sh.comment(TEST_REPO, issue.number, `${mark('claim', { agent: 'test-agent' })}\nClaimed by **test-agent**`);
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
@@ -296,6 +303,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
       const hub = createHub();
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       const sh = hub.as(testIdentity(), 'action');
@@ -354,6 +362,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       const issue1 = await sh.open(TEST_REPO, {
@@ -415,6 +424,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       const issue = await sh.open(TEST_REPO, {
@@ -478,6 +488,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       const issue = await sh.open(TEST_REPO, {
@@ -507,21 +518,22 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
     });
   });
 
-  // ── Cross-provider auto-enlist ─────────────────────────
+  // ── Reviewer pairing (scale() is spawn authority) ──────
 
-  describe('#work (cross-provider auto-enlist)', function workEnlist() {
-    it('auto-enlists opposing reviewer when none exists', async function workAutoEnlists(t) {
+  describe('#work (reviewer pairing without inline enlist)', function workPairNoEnlist() {
+    it('proceeds with null reviewer when no reviewer agent exists', async function workNullReviewer(t) {
       if (skipWithoutToken(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       const issue = await sh.open(TEST_REPO, {
-        title: `action-enlist-test-${Date.now()}`,
-        body: 'Auto-enlist reviewer test',
+        title: `action-no-reviewer-test-${Date.now()}`,
+        body: 'scale() handles reviewer spawning',
         labels: ['loreli']
       });
       cleanup.issues.push(issue.number);
@@ -537,12 +549,8 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const assignments = await workflow.work(TEST_REPO);
 
       const match = assignments.find(function forIssue(a) { return a.issue === issue.number; });
-      assert.ok(match, 'Issue should be assigned');
-      assert.ok(match.reviewer, 'A reviewer should have been auto-enlisted');
-
-      const enlisted = orch.agents.get(match.reviewer);
-      assert.ok(enlisted, 'Enlisted reviewer should be in agents map');
-      assert.equal(enlisted.identity.provider, 'anthropic', 'Enlisted reviewer should be from opposing provider');
+      assert.ok(match, 'Issue should be assigned even without a reviewer');
+      assert.equal(match.reviewer, null, 'reviewer should be null — scale() spawns reviewers');
 
       for (const name of [...orch.agents.keys()]) {
         await orch.kill(name);
@@ -579,6 +587,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       // Spawn agent — stays in 'spawned' state (no work dispatched yet)
@@ -630,6 +639,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       const agent = await createAgent(backends, registry, 'action', 'openai', {
@@ -694,6 +704,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
 
       // Create two unclaimed issues

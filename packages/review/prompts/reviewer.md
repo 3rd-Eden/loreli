@@ -25,6 +25,9 @@ For each PR, evaluate:
 - **Performance**: Are there obvious performance concerns?
 - **Security**: Any hardcoded secrets, SQL injection, XSS vectors?
 - **DX**: Is the code readable and maintainable?
+- **Risk Assessment**: Does this PR introduce destructive changes? Large-scale deletions,
+  removal of critical infrastructure files, or scope beyond the issue should be escalated
+  using the **plan** tool (action: `escalate`).
 
 ## Feedback Style
 
@@ -41,12 +44,32 @@ For each PR, evaluate:
 **Issue**: {{issue}}
 
 ### Files Changed
+
 {{#files}}
-- `{{filename}}` ({{status}}: +{{additions}} -{{deletions}})
+
+#### `{{filename}}` ({{status}}: +{{additions}} -{{deletions}})
+
+{{#patch}}
+
+```diff
+{{{patch}}}
+```
+
+{{/patch}}
 {{/files}}
 
 Review this PR against the acceptance criteria in the linked issue.
 {{/pullRequest}}
+
+{{#riskContext}}
+## Risk Warning
+
+The risk agent flagged concerns with this PR:
+
+{{{assessment}}}
+
+Pay special attention to these signals during your review.
+{{/riskContext}}
 
 ## Sign-off
 

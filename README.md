@@ -61,7 +61,7 @@ The monorepo is structured as internal packages exposed via Node.js `exports` (e
 | [`loreli/workflow`](packages/workflow/README.md) | Abstract base class for role-specific workflows — reactor, dispatch, prompt rendering |
 | [`loreli/planner`](packages/planner/README.md) | Planning workflow — GitHub Discussions, adversarial plan review, revision, promotion to issues |
 | [`loreli/action`](packages/action/README.md) | Action workflow — issue claiming, work dispatch, one-shot relay, rework from human feedback |
-| [`loreli/review`](packages/review/README.md) | Review workflow — PR scanning, cross-provider review, merge/gate landing, signoff protocol |
+| [`loreli/review`](packages/review/README.md) | Review workflow — PR scanning, cross-provider review, merge/HITL landing, signoff protocol |
 
 ### Utilities
 
@@ -116,52 +116,48 @@ This config works with any MCP-compatible client: Cursor, VS Code, Claude Deskto
 
 ## Agent Workflow
 
+Bootstrap starts the reactor loop automatically. Once bootstrapped, the system is fully reactive — agents are spawned on demand when work appears on GitHub and reaped when idle. Any machine running a Loreli MCP is part of the distributed system.
+
 ```mermaid
 sequenceDiagram
     participant User as User / Parent Agent
     participant L as Loreli MCP
     participant Orch as Orchestrator
-    participant P as Planner Agent
     participant A as Action Agent
     participant R as Review Agent
     participant GH as GitHub
 
     User->>L: bootstrap(repo)
     L->>GH: discover + scaffold
-    User->>L: add_agent(planner) + add_agent(action) + add_agent(reviewer)
-    User->>L: start_planning(objective)
-    L->>P: Render prompt + spawn
-    P->>GH: Create plan discussion (Loreli category)
-    Orch->>R: Auto-assign plan reviewer
-    R->>GH: Verdict (approved / changes-requested)
-    alt changes requested
-        Orch->>P: Dispatch revision
-        P->>GH: Revise plan
-    end
-    Note over P,GH: Plan approved
-    Orch->>GH: Promote discussions → issues
-    User->>L: start_work
-    Orch->>A: Assign unclaimed issue
+    Note over Orch: Reactor starts (60s tick)
+    User->>GH: Create issue with loreli label
+    Note over Orch: Tick detects unclaimed issue
+    Orch->>A: Auto-spawn action agent
     A->>GH: Claim issue + create PR
-    Orch->>R: Auto-assign as reviewer
+    Orch->>R: Auto-spawn opposing reviewer
     R->>GH: Review PR (adversarial)
     A->>GH: Address feedback
     R->>GH: Approve + sign off
     A->>GH: Sign off
     alt auto-merge
         Orch->>GH: Merge PR
-    else human gate
+    else HITL
         L->>GH: Request human review
         Orch->>Orch: Kill agents
     end
+    Note over Orch: Reap idle agents
+    Note over Orch: Next tick — repeat
 ```
 
-1. **Bootstrap** — Point Loreli at a GitHub repo. It discovers existing files and scaffolds any missing ones (PR template, issue templates, MCP configs, `loreli.yml`, devDependency). This is idempotent — safe to re-run.
-2. **Plan** — Planner agents create plan discussions in the Loreli category on GitHub Discussions. An opposing-provider reviewer challenges the plan. The planner can revise; a tiebreaker resolves stalemates. Approved plans are promoted to issues.
-3. **Action** — Action agents claim approved issues (first-comment-wins), create git worktree branches, implement work, and open PRs. One-shot backends (Codex) have output relayed via the orchestrator.
-4. **Review** — Cross-provider reviewers (OpenAI vs Anthropic) review PRs adversarially. Feedback loops iterate until dual sign-off is reached.
-5. **Human Gate** (optional) — If `reviewers` are configured in `loreli.yml`, PRs are handed off to human reviewers after agent approval. Agents are shut down while awaiting human decision.
+1. **Bootstrap** — Point Loreli at a GitHub repo. It discovers existing files, scaffolds any missing ones, and starts the reactor loop. This is idempotent — safe to re-run. Starting the MCP means joining the distributed system.
+2. **Reactive dispatch** — The reactor tick (every 60s) checks for unclaimed `loreli`-labeled issues. When work is found and no agents are available, an action agent is auto-spawned. Humans or agents can call `add_agent` for additional capacity.
+3. **Action** — Action agents claim issues (first-comment-wins), create git worktree branches, implement work, and open PRs. One-shot backends (Codex) have output relayed via the orchestrator.
+4. **Review** — Cross-provider reviewers (OpenAI vs Anthropic) are auto-enlisted when PRs appear. Feedback loops iterate until dual sign-off is reached.
+5. **Human In The Loop (HITL)** (optional) — If `reviewers` are configured in `loreli.yml`, PRs are handed off to human reviewers after agent approval. Agents are shut down while awaiting human decision.
 6. **Merge** — Dual sign-off triggers auto-merge, or human merges manually.
+7. **Reap** — When no open issues or PRs remain, idle agents are killed. The cycle repeats on the next tick if new work arrives.
+
+**Planning** is an explicit step — call `start_planning(objective)` with planner agents to create plan discussions. Plans are reviewed, revised, and promoted to issues, which then enter the reactive dispatch loop above.
 
 ## Agent Backends
 
@@ -191,19 +187,19 @@ theme: transformers        # string or list of themes (randomized per work item)
 reviewers: []              # GitHub usernames; empty = auto-merge
 merge:
   method: squash           # squash | merge | rebase
-  gate: auto               # auto | human
+  hitl: false              # false = auto-merge, true = human reviewers
   base: main
 model: balanced            # fast | balanced | powerful
 labels:
   track: true              # enable provider/model label tracking
   extra: []                # additional labels applied to all loreli items
 timeouts:
-  stall: 600000            # ms before agent is considered stalled
-  shutdown: 60000          # ms for graceful shutdown before kill
-  poll: 2000               # ms between orchestrator poll ticks
+  stall: "10m"             # human-readable before agent is considered stalled
+  shutdown: "1m"            # graceful shutdown before kill
+  poll: "2s"               # orchestrator poll interval
 watch:
-  interval: 60000          # ms between reactor ticks
-  maxRounds: 3             # max review rounds before escalation
+  interval: "60s"          # reactor tick interval
+  maxRounds: 7             # max review rounds before escalation
 agents:
   disallowedTools:         # CLI tools denied in agent workspaces
     - gh
@@ -221,9 +217,9 @@ flowchart LR
 
 See [packages/config/README.md](packages/config/README.md) for the full schema and API reference.
 
-## Human Merge Gate
+## Human In The Loop (HITL)
 
-When `reviewers` is non-empty or `merge.gate` is `human`, Loreli activates the human merge gate:
+When `reviewers` is non-empty or `merge.hitl` is `true`, Loreli activates Human In The Loop (HITL). Loreli intentionally diverges from the [Harness Engineering article](https://openai.com/index/harness-engineering/)'s non-blocking philosophy: HITL provides a configurable safety net for teams that want human approval before merge, while `hitl: false` enables fully autonomous agent merges when confidence is high.
 
 ```mermaid
 sequenceDiagram
@@ -236,7 +232,7 @@ sequenceDiagram
     Orch->>GH: Request review + assign humans
     Orch->>GH: Post summary @tagging reviewers
     Orch->>Orch: Kill agents
-    Note over GH: awaiting_human
+    Note over GH: awaiting_hitl
     Human->>GH: Merge OR comment
     alt human merges
         Note over GH: Done
@@ -284,7 +280,7 @@ Bootstrap creates base labels (`loreli`, `loreli:planner`, `loreli:action`, `lor
 
 ## Machine-Readable Markers
 
-Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed machine-readable metadata in GitHub content without affecting the visible presentation. Marker types include `claim`, `signoff`, `release`, `gate`, `agent`, `signature`, and `review-event`. This decouples workflow state from human-visible text — markers survive edits to the visible body and are used by the orchestrator to detect claims, sign-offs, and gate transitions. See [packages/marker/README.md](packages/marker/README.md) for the full API.
+Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed machine-readable metadata in GitHub content without affecting the visible presentation. Marker types include `claim`, `signoff`, `release`, `gate`, `agent`, `signature`, and `review-event`. This decouples workflow state from human-visible text — markers survive edits to the visible body and are used by the orchestrator to detect claims, sign-offs, and HITL transitions. The `gate` marker type tracks HITL state. See [packages/marker/README.md](packages/marker/README.md) for the full API.
 
 ## MCP Tools
 
@@ -299,8 +295,8 @@ Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed m
 | `start_planning` | Activate planners with an objective, start reactor |
 | `start_work` | Begin claim-work-review cycle |
 | `team_status` | Dashboard of issues, PRs, agents, review loops, rate limits |
-| `gate` | Hand PR to human reviewers, shut down agents |
-| `watch` | Check gated PR for human feedback |
+| `hitl` | Hand PR to human reviewers (Human In The Loop), shut down agents |
+| `watch` | Check HITL PR for human feedback |
 | `stop` | Stop an agent — `shutdown` (graceful) or `kill` (forced) |
 
 ### Agent Tools (called by spawned agents via their MCP connection)

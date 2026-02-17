@@ -83,7 +83,7 @@ export default {
       'Daruk\'s protection carries the plan forward to {number}. — **{name}**',
       'The Sacred Realm opens — the plan emerges as {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Champions of Hyrule have completed their assessment. {mentions} — the Triforce now awaits your wisdom.',
       '**Human review required**\n\n**{name}** has sealed the darkness. {mentions} — the Goddess awaits your judgment.',
       '**Human review required**\n\n**{name}** has proven their courage. {mentions} — the Master Sword awaits your approval.',
@@ -179,7 +179,7 @@ export default {
       'The blood moon rises — the plan is reborn as {number}. — **{name}**',
       'Foolish plans become powerful — this one is now {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\n**{name}** has cast judgment from the shadows. {mentions} — the darkness awaits your wisdom.',
       '**Human review required**\n\n**{name}** has consumed this code. {mentions} — the Triforce of Power seeks your judgment.',
       '**Human review required**\n\n**{name}** has descended. {mentions} — the Twilight Realm awaits your approval.',

@@ -83,7 +83,7 @@ export default {
       'The Z Fighters advance to {number}! — **{name}**',
       'Fusion Ha! Plan and action become {number}! — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Z Fighters have completed their assessment. {mentions} — it\'s your turn to fight.',
       '**Human review required**\n\nThe Saiyans have spoken. {mentions} — deliver the final verdict.',
       '**Human review required**\n\nAgent assessment complete. {mentions} — the dragon awaits your wish.',
@@ -179,7 +179,7 @@ export default {
       'Absorption complete — the plan becomes {number}. — **{name}**',
       'Solar Kamehameha! The plan blazes forward as {number}! — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe villains have completed their assessment. {mentions} — deliver the final verdict.',
       '**Human review required**\n\nThis isn\'t even our final form. {mentions} — the judgment is yours.',
       '**Human review required**\n\nAgent assessment complete. {mentions} — the universe awaits your decree.',

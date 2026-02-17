@@ -463,11 +463,11 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(s.repo, null);
     });
 
-    it('defaults merge gate fields', function defaultsGateFields() {
+    it('defaults HITL fields', function defaultsHitlFields() {
       const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
       assert.deepEqual(s.reviewers, []);
       assert.deepEqual(s.agentApprovals, []);
-      assert.equal(s.gatedAt, null);
+      assert.equal(s.hitlAt, null);
     });
 
     it('defaults task to null', function defaultsTask() {
@@ -521,11 +521,11 @@ describe('loreli/agent', function loreliAgent() {
       assert.deepEqual(loaded.task, { type: 'revise_discussion', discussion: 7, discussionId: 'D_xyz' });
     });
 
-    it('supports awaiting_human state transition via working', function awaitingHuman() {
+    it('supports awaiting_hitl state transition via working', function awaitingHitl() {
       const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
       s.transition('working');
-      s.transition('awaiting_human');
-      assert.equal(s.state, 'awaiting_human');
+      s.transition('awaiting_hitl');
+      assert.equal(s.state, 'awaiting_hitl');
     });
 
     it('rejects invalid state names', function rejectsInvalidState() {
@@ -560,16 +560,16 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(s.state, 'dormant');
     });
 
-    it('allows human gate path: spawned -> working -> awaiting_human -> working -> dormant', function humanGatePath() {
+    it('allows HITL path: spawned -> working -> awaiting_hitl -> working -> dormant', function hitlPath() {
       const s = new Session({ identity: { name: 'x' }, role: 'action', backend: 'claude' });
       s.transition('working');
-      s.transition('awaiting_human');
+      s.transition('awaiting_hitl');
       s.transition('working');
       s.transition('dormant');
       assert.equal(s.state, 'dormant');
     });
 
-    it('serializes merge gate fields to JSON', function serializesGateFields() {
+    it('serializes HITL fields to JSON', function serializesHitlFields() {
       const s = new Session({
         identity: { name: 'opt-0', provider: 'openai' },
         role: 'action',
@@ -577,31 +577,31 @@ describe('loreli/agent', function loreliAgent() {
       });
       s.reviewers = ['alice', 'bob'];
       s.agentApprovals = [{ name: 'opt-0', provider: 'openai', timestamp: '2026-01-01T00:00:00Z' }];
-      s.gatedAt = '2026-01-01T00:00:00Z';
+      s.hitlAt = '2026-01-01T00:00:00Z';
 
       const json = s.toJSON();
       assert.deepEqual(json.reviewers, ['alice', 'bob']);
       assert.equal(json.agentApprovals.length, 1);
       assert.equal(json.agentApprovals[0].name, 'opt-0');
-      assert.equal(json.gatedAt, '2026-01-01T00:00:00Z');
+      assert.equal(json.hitlAt, '2026-01-01T00:00:00Z');
     });
 
-    it('persists merge gate fields to disk via Storage', async function savesGateFields() {
+    it('persists HITL fields to disk via Storage', async function savesHitlFields() {
       const s = new Session({
         identity: { name: 'opt-0', provider: 'openai' },
         role: 'action',
         backend: 'claude'
       });
       s.reviewers = ['alice'];
-      s.gatedAt = '2026-01-01T00:00:00Z';
+      s.hitlAt = '2026-01-01T00:00:00Z';
 
       const st = new Storage({ home: tmpDir });
-      await st.init('gate-fields-test');
-      await st.save('gate-fields-test', 'opt-0', s.toJSON());
+      await st.init('hitl-fields-test');
+      await st.save('hitl-fields-test', 'opt-0', s.toJSON());
 
-      const loaded = await st.load('gate-fields-test', 'opt-0');
+      const loaded = await st.load('hitl-fields-test', 'opt-0');
       assert.deepEqual(loaded.reviewers, ['alice']);
-      assert.equal(loaded.gatedAt, '2026-01-01T00:00:00Z');
+      assert.equal(loaded.hitlAt, '2026-01-01T00:00:00Z');
     });
   });
 
@@ -899,11 +899,11 @@ describe('loreli/agent', function loreliAgent() {
           // Expected: tmux.send fails on fake pane
         }
 
-        const files = await readdir(cwd);
-        const taskFile = files.find(function isTask(f) { return f.startsWith('.loreli-task-') && f.endsWith('.md'); });
-        assert.ok(taskFile, 'should write a .loreli-task-*.md file for multi-line prompts');
+        const files = await readdir(join(cwd, '.loreli'));
+        const taskFile = files.find(function isTask(f) { return f.startsWith('task-') && f.endsWith('.md'); });
+        assert.ok(taskFile, 'should write a .loreli/task-*.md file for multi-line prompts');
 
-        const content = await readFile(join(cwd, taskFile), 'utf8');
+        const content = await readFile(join(cwd, '.loreli', taskFile), 'utf8');
         assert.equal(content, message, 'file content should match the multi-line prompt');
       } finally {
         await rm(cwd, { recursive: true, force: true });
@@ -1097,11 +1097,11 @@ describe('loreli/agent', function loreliAgent() {
           // Expected: tmux.send fails on fake pane
         }
 
-        const files = await readdir(cwd);
-        const taskFile = files.find(function isTask(f) { return f.startsWith('.loreli-task-') && f.endsWith('.md'); });
-        assert.ok(taskFile, 'should write a .loreli-task-*.md file for multi-line prompts');
+        const files = await readdir(join(cwd, '.loreli'));
+        const taskFile = files.find(function isTask(f) { return f.startsWith('task-') && f.endsWith('.md'); });
+        assert.ok(taskFile, 'should write a .loreli/task-*.md file for multi-line prompts');
 
-        const content = await readFile(join(cwd, taskFile), 'utf8');
+        const content = await readFile(join(cwd, '.loreli', taskFile), 'utf8');
         assert.equal(content, message, 'file content should match the multi-line prompt');
       } finally {
         await rm(cwd, { recursive: true, force: true });
@@ -1280,10 +1280,10 @@ describe('loreli/agent', function loreliAgent() {
         await a.spawn();
         assert.equal(a.state, 'spawned');
 
-        const files = await readdir(tmpCwd);
+        const files = await readdir(join(tmpCwd, '.loreli'));
         const scripts = files.filter(function isSh(f) { return f.endsWith('.sh'); });
-        assert.equal(scripts.length, 1, 'should create exactly one launcher script');
-        assert.ok(scripts[0].includes('codex-launch-0'), 'script name includes agent identity');
+        assert.ok(scripts.some(function isLaunch(f) { return f.includes('launch-codex-launch'); }),
+          'should create a launcher script under .loreli/ with agent identity');
 
         await a.stop();
       } finally {

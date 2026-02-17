@@ -88,7 +88,7 @@ export class Factory {
     const config = opts.config ?? this.config;
     const resolved = resolveModel(model, backendName, vendor(provider), config);
 
-    const identity = this.identities.acquire(theme, provider, resolved);
+    const identity = this.identities.acquire(theme, provider, resolved, opts.taken);
 
     // Update context.agent before prepare() and backend construction
     // so the Codex -c flags and .mcp.json env vars have the real name

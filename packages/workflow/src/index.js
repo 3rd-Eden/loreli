@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import Mustache from 'mustache';
+import { mark, has, parse } from 'loreli/marker';
 
 /**
  * Abstract base class for role-specific workflow packages.
@@ -60,6 +61,23 @@ export class Workflow {
     const role = this.constructor.role;
     return [...this.orchestrator.agents.values()]
       .filter(function byRole(a) { return a.role === role; });
+  }
+
+  /**
+   * Report the current demand signal for this workflow's role.
+   *
+   * Returns a structured object so the orchestrator can make informed
+   * scaling decisions — spawn decisions use `deficit`, cross-role
+   * prioritization uses `workload`, and logging uses all three.
+   *
+   * Subclasses override to compute real values from their hydrated
+   * state. The base implementation reports zero demand.
+   *
+   * @param {string} _repo - Repository in "owner/name" format.
+   * @returns {Promise<{workload: number, supply: number, deficit: number}>}
+   */
+  async demand(_repo) {
+    return { workload: 0, supply: 0, deficit: 0 };
   }
 
   /**
@@ -150,5 +168,63 @@ export class Workflow {
   async dispatch(agent, vars) {
     const prompt = await this.render(vars);
     await agent.send(prompt);
+  }
+
+  // ── Optimistic Claim ─────────────────────────────────
+
+  /**
+   * Optimistic claim on an issue or PR: post a marker comment, then
+   * re-read comments to verify this agent was first.
+   *
+   * This eliminates the TOCTOU race in the check-then-claim pattern.
+   * By claiming first and verifying after, two participants racing on
+   * the same item will both post, but only the first poster wins.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Issue or PR number.
+   * @param {string} type - Marker type (e.g. 'claim', 'review-claim', 'risk-claim').
+   * @param {object} identity - Agent identity.
+   * @param {string} role - Agent role for hub scoping.
+   * @param {string} [visible] - Optional visible text appended after the marker.
+   * @returns {Promise<boolean>} True if this agent was the first claimant.
+   */
+  async claimFirst(repo, number, type, identity, role, visible) {
+    const scoped = this.hub.as(identity, role);
+    const marker = mark(type, { agent: identity.name });
+    const body = visible ? `${marker}\n${visible}` : marker;
+    await scoped.comment(repo, number, body);
+
+    // Re-read all comments and find the first with this marker type.
+    // The first poster wins — all others back off.
+    const comments = await this.hub.comments(repo, number);
+    const first = comments.find(function isClaim(c) { return has(c.body, type); });
+    return parse(first?.body, type)?.agent === identity.name;
+  }
+
+  /**
+   * Optimistic claim on a discussion: post a marker comment, then
+   * re-read discussion comments to verify this agent was first.
+   *
+   * Identical pattern to {@link claimFirst} but uses the discussion
+   * comment API (node IDs, GraphQL) instead of issue/PR comments.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Discussion number (for reading).
+   * @param {string} discId - Discussion node ID (for posting).
+   * @param {string} type - Marker type (e.g. 'review-claim').
+   * @param {object} identity - Agent identity.
+   * @param {string} role - Agent role for hub scoping.
+   * @param {string} [visible] - Optional visible text appended after the marker.
+   * @returns {Promise<boolean>} True if this agent was the first claimant.
+   */
+  async claimFirstDiscussion(repo, number, discId, type, identity, role, visible) {
+    const scoped = this.hub.as(identity, role);
+    const marker = mark(type, { agent: identity.name });
+    const body = visible ? `${marker}\n${visible}` : marker;
+    await scoped.discussionComment(discId, body);
+
+    const full = await this.hub.discussion(repo, number);
+    const first = full.comments?.find(function isClaim(c) { return has(c.body, type); });
+    return parse(first?.body, type)?.agent === identity.name;
   }
 }

@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
 import { resolve, env } from '../models.js';
@@ -185,7 +185,9 @@ export class CursorBackend extends CliAgent {
       return;
     }
 
-    const file = join(this.cwd, `.loreli-task-${Date.now()}.md`);
+    const dir = join(this.cwd, '.loreli');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `task-${Date.now()}.md`);
     await writeFile(file, message, 'utf8');
     log.info(`${this.identity?.name ?? '?'} prompt written to ${file}`);
 

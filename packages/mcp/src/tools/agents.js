@@ -114,8 +114,12 @@ export default {
       const model = models.resolve(modelAlias, backendName, vendor(provider), ctx.config);
       log.info(`add_agent: provider=${provider} role=${role} model=${model} backend=${backendName} theme=${theme}`);
 
+      // Seed taken names before first acquire — one-time cost, zero
+      // ongoing overhead because reactor ticks keep the set current.
+      await ctx.orchestrator.seed?.();
+
       // Acquire themed identity — tracked for rollback
-      const identity = ctx.identityRegistry.acquire(theme, provider, model);
+      const identity = ctx.identityRegistry.acquire(theme, provider, model, ctx.orchestrator.takenNames);
 
       /** @type {Array<{step: string, undo: function}>} Steps for rollback. */
       const steps = [{

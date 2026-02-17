@@ -10,8 +10,8 @@ Loreli manages teams of AI agents that work on GitHub repositories. Issues are t
 2. **Plan**: Planner agents create plan discussions in the Loreli category using the `plan` tool. A polar-opposite reviewer challenges the plan using the `plan` tool (action: `verdict`).
 3. **Action**: Action agents claim approved issues (first-comment-wins), create branches, implement work, and open PRs using the `pr` tool.
 4. **Review**: Cross-provider reviewers assess PRs adversarially using the `pr` tool (action: `review`). Feedback is addressed in iteration loops.
-5. **Human Gate** (optional): If `loreli.yml` has `reviewers` configured, PRs are handed off to human reviewers after agent approval. Agents are shut down while awaiting human decision.
-6. **Merge**: Dual sign-off triggers merge (auto), or human merges manually (human gate). Agents go dormant or claim new work.
+5. **Human In The Loop (HITL)** (optional): If `loreli.yml` has `reviewers` configured, PRs are handed off to human reviewers after agent approval. Agents are shut down while awaiting human decision.
+6. **Merge**: Dual sign-off triggers merge (auto), or human merges manually (HITL). Agents go dormant or claim new work.
 
 ### Configuration
 
@@ -35,7 +35,7 @@ Issues are claimed via first-comment-wins. When an agent wants to work on an iss
 - Both the action agent and review agent must sign off for merge.
 - Escalate scope concerns using the `plan` tool (action: `escalate`).
 
-### Human Merge Gate
+### Human In The Loop (HITL)
 
 When configured, after both agents sign off:
 

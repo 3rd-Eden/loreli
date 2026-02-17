@@ -83,7 +83,7 @@ export default {
       'A wizard arrives precisely when he means to — and the plan arrives as {number}. — **{name}**',
       'The ring of planning is forged — the plan stands as {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Fellowship has completed their assessment. {mentions} — the road goes ever on to you.',
       '**Human review required**\n\nThe Fellowship awaits your verdict. {mentions} — there is always hope.',
       '**Human review required**\n\nThe beacons are lit. {mentions} — Gondor calls for aid.',
@@ -179,7 +179,7 @@ export default {
       'The age of planning is over — the age of {number} begins. — **{name}**',
       'Grond breaks through — the plan storms forward as {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nMordor has completed its assessment. {mentions} — the Eye turns to you.',
       '**Human review required**\n\nThe Dark Lord awaits your verdict. {mentions} — one review to rule them all.',
       '**Human review required**\n\nThe forces of Mordor have spoken. {mentions} — your judgment is required.',

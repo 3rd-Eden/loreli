@@ -18,12 +18,51 @@ import { Registry } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
 import { Config } from 'loreli/config';
+import { mark } from 'loreli/marker';
 import {
   createHub, createAgent, skipWithoutBackends,
   resetTestSession, killTestSession, skipWithoutToken, TEST_REPO
 } from 'loreli/test-utils';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Enhance a hub stub with discussion comment tracking for optimistic
+ * review-claim tests. Posts via as().discussionComment() are stored
+ * keyed by discussion node ID; discussion() returns base data plus
+ * posted comments so claimFirstDiscussion verification succeeds.
+ *
+ * @param {object} base - Base hub stub with discussions(), discussion(), etc.
+ * @returns {object} Enhanced hub stub with as().discussionComment() support.
+ */
+function discussionClaimAware(base) {
+  const posted = new Map();
+  return {
+    ...base,
+    discussion: async function discussion(repo, number) {
+      const full = typeof base.discussion === 'function'
+        ? await base.discussion(repo, number)
+        : { id: `D_${number}`, number, title: 'Test', body: '', labels: [], closed: false };
+      const comments = full.comments ?? [];
+      const discId = full.id ?? `D_${number}`;
+      const posts = posted.get(discId) ?? [];
+      return {
+        ...full,
+        comments: [...comments, ...posts]
+      };
+    },
+    as: function as(identity, role) {
+      const baseScoped = typeof base.as === 'function' ? base.as(identity, role) : {};
+      return {
+        ...baseScoped,
+        discussionComment: async function discussionComment(discId, body) {
+          if (!posted.has(discId)) posted.set(discId, []);
+          posted.get(discId).push({ id: `c-${posted.get(discId).length}`, body, author: 'test' });
+        }
+      };
+    }
+  };
+}
 
 describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
   let tmpDir;
@@ -83,6 +122,38 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.ok(
         template.includes('action: `revise`'),
         'prompt must reference plan action=revise for revisions'
+      );
+    });
+
+    it('planner prompt enforces TDD in Discussion Format', async function promptEnforcesTdd() {
+      const template = await readFile(PlannerWorkflow.template, 'utf8');
+
+      assert.ok(
+        template.includes('Testing Strategy'),
+        'Discussion Format must include a Testing Strategy section'
+      );
+      assert.ok(
+        template.includes('test-driven') || template.includes('TDD') || template.includes('tests first'),
+        'Testing Strategy must reference test-driven development'
+      );
+      assert.ok(
+        template.includes('before implementation') || template.includes('tests first'),
+        'Testing Strategy must emphasize tests come before implementation'
+      );
+    });
+
+    it('plan-reviewer prompt includes Testing Strategy in review criteria', async function reviewerChecksTdd() {
+      const reviewer = await readFile(
+        resolve(__dirname, '..', 'prompts', 'plan-reviewer.md'), 'utf8'
+      );
+
+      assert.ok(
+        reviewer.includes('Testing Strategy'),
+        'reviewer criteria must include Testing Strategy evaluation'
+      );
+      assert.ok(
+        reviewer.includes('TDD') || reviewer.includes('test-driven') || reviewer.includes('tests first'),
+        'reviewer must check for TDD compliance in plans'
       );
     });
 
@@ -212,7 +283,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       // ticks so the lock releases and the next discussion becomes eligible.
       const labels = { 1: [], 2: [], 3: [] };
 
-      const hub = {
+      const hub = discussionClaimAware({
         discussions: async () => [
           { number: 1, closed: false, labels: labels[1] },
           { number: 2, closed: false, labels: labels[2] },
@@ -222,7 +293,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
           id: `D_${num}`, number: num, title: `Discussion ${num}`,
           body: 'Test body', comments: []
         })
-      };
+      });
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
         backendRegistry: backends, storage
@@ -274,7 +345,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       let renderedPrompt = '';
 
-      const hub = {
+      const hub = discussionClaimAware({
         discussions: async () => [
           { number: 42, closed: false, labels: [] }
         ],
@@ -282,7 +353,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
           id: 'D_42', number: 42, title: 'Tiebreaker plan',
           body: 'Plan content', comments: []
         })
-      };
+      });
       const config = new Config();
       config.merge({ watch: { maxRounds: 3 } });
       const orch = new Orchestrator({
@@ -329,13 +400,13 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         { number: 11, closed: false, labels: [] }
       ];
 
-      const hub = {
+      const hub = discussionClaimAware({
         discussions: async () => discussions,
         discussion: async (repo, num) => ({
           id: `D_${num}`, number: num, title: `Discussion ${num}`,
           body: 'Test body', comments: []
         })
-      };
+      });
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
         backendRegistry: backends, storage
@@ -394,7 +465,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       // current discussion to be resolved before dispatching the next one.
       const labels = { 10: [], 11: [] };
 
-      const hub = {
+      const hub = discussionClaimAware({
         discussions: async () => [
           { number: 10, closed: false, labels: labels[10] },
           { number: 11, closed: false, labels: labels[11] }
@@ -403,7 +474,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
           id: `D_${num}`, number: num, title: `Discussion ${num}`,
           body: 'Test body', comments: []
         })
-      };
+      });
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
         backendRegistry: backends, storage
@@ -569,11 +640,11 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await orch.kill(planner.identity.name);
     });
 
-    it('safety-net auto-approves after tiebreaker round fails', async function safetyNet(t) {
+    it('HITL escalation when tiebreaker round fails', async function hitlEscalation(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       let appliedLabels = [];
-      let removedLabels = [];
+      let removeDiscussionLabelsCalled = false;
       let postedComment = '';
 
       const hub = {
@@ -590,7 +661,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
           ]
         }),
         applyDiscussionLabels: async (repo, id, labels) => { appliedLabels = labels; },
-        removeDiscussionLabels: async (repo, id, labels) => { removedLabels = labels; },
+        removeDiscussionLabels: async () => { removeDiscussionLabelsCalled = true; },
         discussionComment: async (id, body) => { postedComment = body; },
         as: function scope() { return this; },
         issue: async () => { throw new Error('not found'); }
@@ -610,19 +681,22 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       workflow.categoryId = 'cat-123';
 
       // Simulate 3 prior rounds (= maxRounds) — tiebreaker was already attempted
-      // Next revise() will be round 4 (> maxRounds) — safety net triggers
+      // Next revise() will be round 4 (> maxRounds) — HITL escalation triggers
       workflow._revisionRounds.set(42, 3);
 
       const result = await workflow.revise('owner/repo');
 
-      assert.ok(appliedLabels.includes('loreli:approved'),
-        'safety net should apply loreli:approved');
-      assert.ok(removedLabels.includes('loreli:changes-requested'),
-        'safety net should remove loreli:changes-requested');
-      assert.ok(postedComment.includes('tiebreaker'),
-        'safety net should post an escalation comment mentioning tiebreaker');
+      assert.ok(appliedLabels.includes('loreli:needs-attention'),
+        'HITL escalation should apply loreli:needs-attention');
+      assert.ok(!appliedLabels.includes('loreli:approved'),
+        'HITL escalation must NOT apply loreli:approved');
+      assert.ok(!removeDiscussionLabelsCalled,
+        'HITL escalation must NOT remove loreli:changes-requested');
+      const { has } = await import('loreli/marker');
+      assert.ok(has(postedComment, 'hitl'),
+        'HITL escalation should post discussion comment with hitl marker');
       assert.deepEqual(result, [],
-        'should return empty — no revision dispatched, discussion was force-approved');
+        'should return empty — no revision dispatched, discussion escalated to human');
 
       await orch.kill(planner.identity.name);
     });
@@ -1001,7 +1075,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
     it('shuts down discussion reviewers when all discussions are resolved', async function shutdownReviewers(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
-      const hub = {
+      const hub = discussionClaimAware({
         discussions: async () => [
           { id: 'd1', number: 1, title: 'Plan', body: 'x', labels: ['loreli:approved'], closed: false }
         ],
@@ -1012,7 +1086,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
           };
         },
         closeDiscussion: async () => {}
-      };
+      });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
@@ -1026,6 +1100,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       const workflow = new PlannerWorkflow(orch, hub);
       workflow.categoryId = 'cat-123';
+      workflow._discussionReviewer = reviewer.identity.name;
       await workflow.promote('owner/repo');
 
       // After promotion of the ONLY discussion, reviewers should also shut down
@@ -1416,6 +1491,314 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await workflow.link('owner/repo');
 
       assert.equal(createdTitle, 'Planning objective', 'should use fallback title');
+    });
+  });
+
+  // ── Hydrate ──────────────────────────────────────────
+
+  describe('#hydrate', function hydrateSuite() {
+    it('populates _blocked from loreli:blocked label', async function hydrateBlocked() {
+      const hub = {
+        discussions: async () => [{
+          number: 5, closed: false, id: 'D_5',
+          labels: ['loreli:blocked', 'loreli:changes-requested']
+        }],
+        discussion: async () => ({
+          number: 5, id: 'D_5', comments: [
+            { body: 'Blocked by open items: #10, #20. Will resume review when resolved.' }
+          ]
+        })
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: new Config()
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-1';
+      await workflow.hydrate('owner/repo');
+
+      assert.ok(workflow._blocked.has(5), 'discussion #5 should be blocked');
+      assert.deepEqual(workflow._blocked.get(5).blockers, [10, 20]);
+    });
+
+    it('populates _inflight from review-claim markers', async function hydrateInflight() {
+      const hub = {
+        discussions: async () => [{
+          number: 7, closed: false, id: 'D_7',
+          labels: []
+        }],
+        discussion: async () => ({
+          number: 7, id: 'D_7', comments: [
+            { body: `${mark('review-claim', { agent: 'reviewer-0' })}` }
+          ]
+        })
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: new Config()
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-1';
+      await workflow.hydrate('owner/repo');
+
+      assert.ok(workflow._inflight.has(7), 'discussion #7 should be in-flight');
+    });
+
+    it('populates _revisionRounds from review-claim count', async function hydrateRounds() {
+      const hub = {
+        discussions: async () => [{
+          number: 3, closed: false, id: 'D_3',
+          labels: ['loreli:changes-requested']
+        }],
+        discussion: async () => ({
+          number: 3, id: 'D_3', comments: [
+            { body: `${mark('review-claim', { agent: 'rev-0' })}` },
+            { body: 'Some feedback' },
+            { body: `${mark('review-claim', { agent: 'rev-0' })}` },
+            { body: 'More feedback' },
+            { body: `${mark('review-claim', { agent: 'rev-0' })}` }
+          ]
+        })
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: new Config()
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-1';
+      await workflow.hydrate('owner/repo');
+
+      assert.equal(workflow._revisionRounds.get(3), 3,
+        'should derive round count from review-claim markers');
+    });
+
+    it('skips closed discussions', async function hydrateSkipsClosed() {
+      const hub = {
+        discussions: async () => [{
+          number: 99, closed: true, id: 'D_99',
+          labels: ['loreli:blocked']
+        }]
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: new Config()
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-1';
+      await workflow.hydrate('owner/repo');
+
+      assert.ok(!workflow._blocked.has(99), 'closed discussions should be skipped');
+    });
+
+    it('is a no-op when categoryId is null', async function hydrateNoCat() {
+      const hub = {
+        discussions: async () => { throw new Error('should not be called'); }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: new Config()
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      await workflow.hydrate('owner/repo');
+
+      assert.equal(workflow._blocked.size, 0);
+      assert.equal(workflow._inflight.size, 0);
+    });
+
+    it('includes hydrate in reactor handler map', function reactorHasHydrate() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config: new Config()
+      });
+      const workflow = new PlannerWorkflow(orch, null);
+      const handlers = workflow.reactor();
+      assert.ok(handlers['planner-hydrate'], 'should have planner-hydrate handler');
+      assert.equal(typeof handlers['planner-hydrate'], 'function');
+    });
+  });
+
+  // ── Reap (HITL Timeout) ────────────────────────────────
+
+  describe('#reap', function reapSuite() {
+    it('marks stale discussions when HITL timeout exceeded', async function reapStale() {
+      let appliedLabels = [];
+      let postedComment = '';
+      const { mark: mkr } = await import('loreli/marker');
+
+      const hub = {
+        discussions: async () => [{
+          number: 10,
+          closed: false,
+          labels: ['loreli:needs-attention']
+        }],
+        discussion: async () => ({
+          id: 'd1', number: 10, title: 'Stuck plan', body: 'x',
+          labels: ['loreli:needs-attention'], closed: false,
+          comments: [{
+            id: 'c1',
+            body: `${mkr('hitl')}\n**Needs human attention**`,
+            author: 'bot',
+            created_at: new Date(Date.now() - 4 * 86400000).toISOString()
+          }]
+        }),
+        applyDiscussionLabels: async (repo, id, labels) => { appliedLabels.push(...labels); },
+        discussionComment: async (id, body) => { postedComment = body; },
+        as: function scope() { return this; }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: 259200000 }, reviewers: ['alice'] });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      orch.clientIdentity = { name: 'test-client', provider: 'test' };
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      await workflow.reap('owner/repo');
+
+      assert.ok(appliedLabels.includes('loreli:stale'),
+        'reap must apply loreli:stale when HITL timeout exceeded');
+      assert.ok(postedComment.includes('HITL reminder'),
+        'reap must post a reminder comment');
+      assert.ok(postedComment.includes('@alice'),
+        'reap must mention configured reviewers');
+    });
+
+    it('skips discussions within HITL timeout', async function reapWithinTimeout() {
+      let appliedLabels = [];
+      const { mark: mkr } = await import('loreli/marker');
+
+      const hub = {
+        discussions: async () => [{
+          number: 10,
+          closed: false,
+          labels: ['loreli:needs-attention']
+        }],
+        discussion: async () => ({
+          id: 'd1', number: 10, title: 'Plan', body: 'x',
+          labels: ['loreli:needs-attention'], closed: false,
+          comments: [{
+            id: 'c1',
+            body: `${mkr('hitl')}\n**Needs human attention**`,
+            author: 'bot',
+            created_at: new Date(Date.now() - 60000).toISOString()
+          }]
+        }),
+        applyDiscussionLabels: async (repo, id, labels) => { appliedLabels.push(...labels); }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: 259200000 } });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      await workflow.reap('owner/repo');
+
+      assert.equal(appliedLabels.length, 0,
+        'reap must not label discussions within the timeout period');
+    });
+
+    it('skips discussions already marked loreli:stale', async function reapSkipsStale() {
+      let discussionFetched = false;
+
+      const hub = {
+        discussions: async () => [{
+          number: 10,
+          closed: false,
+          labels: ['loreli:needs-attention', 'loreli:stale']
+        }],
+        discussion: async () => { discussionFetched = true; return {}; }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: 259200000 } });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      await workflow.reap('owner/repo');
+
+      assert.ok(!discussionFetched,
+        'reap must skip discussions already labeled loreli:stale');
+    });
+
+    it('is a no-op when hitl.timeout is null', async function reapDisabled() {
+      let discussionsCalled = false;
+
+      const hub = {
+        discussions: async () => { discussionsCalled = true; return []; }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: null } });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      await workflow.reap('owner/repo');
+
+      assert.ok(!discussionsCalled,
+        'reap must be a no-op when hitl.timeout is null');
+    });
+
+    it('is a no-op when categoryId is not set', async function reapNoCategory() {
+      let discussionsCalled = false;
+
+      const hub = {
+        discussions: async () => { discussionsCalled = true; return []; }
+      };
+
+      const config = new Config();
+      config.merge({ hitl: { timeout: 259200000 } });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      // categoryId is null — not set yet
+      await workflow.reap('owner/repo');
+
+      assert.ok(!discussionsCalled,
+        'reap must be a no-op when categoryId is not set');
+    });
+
+    it('includes planner-reap handler in reactor', function reactorHasReap() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new PlannerWorkflow(orch, null);
+      const handlers = workflow.reactor();
+      assert.ok(handlers['planner-reap'], 'reactor should have planner-reap handler');
+      assert.equal(typeof handlers['planner-reap'], 'function');
     });
   });
 

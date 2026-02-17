@@ -15,10 +15,10 @@ const log = logger('agent');
 const AGENT_TRANSITIONS = {
   idle: new Set(['spawned', 'dormant']),
   spawned: new Set(['working', 'standby', 'dormant']),
-  working: new Set(['standby', 'reviewing', 'awaiting_human', 'dormant']),
-  standby: new Set(['working', 'reviewing', 'awaiting_human', 'dormant']),
-  reviewing: new Set(['working', 'standby', 'awaiting_human', 'dormant']),
-  awaiting_human: new Set(['working', 'standby', 'dormant']),
+  working: new Set(['standby', 'reviewing', 'awaiting_hitl', 'dormant']),
+  standby: new Set(['working', 'reviewing', 'awaiting_hitl', 'dormant']),
+  reviewing: new Set(['working', 'standby', 'awaiting_hitl', 'dormant']),
+  awaiting_hitl: new Set(['working', 'standby', 'dormant']),
   dormant: new Set(['spawned'])
 };
 

@@ -83,7 +83,7 @@ export default {
       'The Autobot mission advances to {number}. Freedom is the right of all sentient beings. — **{name}**',
       'A true Autobot sees beyond the plan — onward to {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Autobots have completed their assessment. {mentions} — deliver the final verdict.',
       '**Human review required**\n\nThe Allspark has spoken. {mentions} — the final judgment is yours.',
       '**Human review required**\n\nAutobot forces have rendered their verdict. {mentions} — deliver the final verdict.',
@@ -179,7 +179,7 @@ export default {
       'Victory through superior planning. The plan reigns as {number}. — **{name}**',
       'I have already won — {number} is merely the proof. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Decepticons have completed their assessment. {mentions} — deliver the final verdict.',
       '**Human review required**\n\nPeace through tyranny — but {mentions} must enforce it.',
       '**Human review required**\n\nDecepticon forces have rendered their verdict. {mentions} — the final judgment is yours.',

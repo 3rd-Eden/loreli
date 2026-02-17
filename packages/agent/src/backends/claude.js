@@ -1,4 +1,4 @@
-import { writeFile, unlink } from 'node:fs/promises';
+import { writeFile, unlink, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
@@ -150,7 +150,7 @@ export class ClaudeBackend extends CliAgent {
       // server writes this file in its oninitialized callback, which fires
       // after the client (Claude Code) completes the MCP handshake.
       if (banner) {
-        const ready = join(this.cwd, '.loreli-mcp-ready');
+        const ready = join(this.cwd, '.loreli', 'mcp-ready');
         if (existsSync(ready)) {
           log.info(`${name} MCP tools ready`);
           try { await unlink(ready); } catch { /* already cleaned */ }
@@ -185,7 +185,9 @@ export class ClaudeBackend extends CliAgent {
       return;
     }
 
-    const file = join(this.cwd, `.loreli-task-${Date.now()}.md`);
+    const dir = join(this.cwd, '.loreli');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `task-${Date.now()}.md`);
     await writeFile(file, message, 'utf8');
     log.info(`${this.identity?.name ?? '?'} prompt written to ${file}`);
 

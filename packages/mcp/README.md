@@ -70,12 +70,12 @@ All tools are visible at all times. No progressive disclosure — every tool is 
 | `team_status` | Dashboard: issues, PRs, agent states, review loops, PRs awaiting human review, and GitHub API rate limits. |
 | `escalate` | Signal a concern or feature idea to the planner queue. Creates a draft on the project board. |
 
-### Human Gate
+### Human In The Loop (HITL)
 
 | Tool | Description |
 |------|-------------|
-| `gate` | Hand off a PR to human reviewers. Requests review, assigns users, posts summary comment tagging reviewers. Kills agents to conserve resources. |
-| `watch` | Check a gated PR for new human feedback. Filters out agent comments. Returns comments posted after the gate timestamp. |
+| `hitl` | Hand off a PR to human reviewers (Human In The Loop). Requests review, assigns users, posts summary comment tagging reviewers. Kills agents to conserve resources. |
+| `watch` | Check an HITL PR for new human feedback. Filters out agent comments. Returns comments posted after the HITL timestamp. |
 
 ### Agent Lifecycle
 
@@ -127,8 +127,8 @@ The `Orchestrator` class manages the full lifecycle:
 2. **Promote** — Approved drafts become real issues
 3. **Action** — Agents claim issues, create PRs
 4. **Review** — Cross-provider adversarial review
-5. **Gate** (optional) — Hand off to human reviewers, kill agents
-6. **Merge** — Dual sign-off triggers merge (auto), or human merges (human gate)
+5. **HITL** (optional) — Hand off to human reviewers, kill agents
+6. **Merge** — Dual sign-off triggers merge (auto), or human merges (HITL)
 
 ### Orchestrator Lifecycle
 
@@ -142,7 +142,7 @@ stateDiagram-v2
     Reviewing --> Working: feedback
     Reviewing --> Gating: dual sign-off
     Gating --> Merged: auto-merge
-    Gating --> AwaitingHuman: human gate
+    Gating --> AwaitingHuman: HITL
     AwaitingHuman --> Merged: human merges
     AwaitingHuman --> Rework: human comments
     Rework --> Reviewing: fresh agent
@@ -188,7 +188,7 @@ The `requestId` prevents confusion between concurrent shutdown requests. If the 
 
 When `start_planning` dispatches to planner agents, a reviewer agent (if available) is automatically assigned to adversarially review the resulting drafts. This leverages the yin/yang pairing to get cross-provider plan review before drafts are promoted to issues.
 
-### Human Merge Gate
+### Human In The Loop (HITL)
 
 ```mermaid
 sequenceDiagram
@@ -203,14 +203,14 @@ sequenceDiagram
     Action->>GH: Addresses feedback
     Reviewer->>GH: Approves
     Action->>GH: Signs off
-    Orch->>Orch: config.get merge.gate
-    alt gate = auto
+    Orch->>Orch: config.get merge.hitl
+    alt hitl = false
         Orch->>GH: Merge PR
-    else gate = human
+    else hitl = true
         Orch->>GH: Request review + assign reviewers
         Orch->>GH: Post summary comment @tagging reviewers
         Orch->>Orch: Kill both agents
-        Note over GH: awaiting_human
+        Note over GH: awaiting_hitl
         Human->>GH: Merge OR comment
         alt human merges
             Note over GH: Done
@@ -223,7 +223,7 @@ sequenceDiagram
     end
 ```
 
-The gate is activated when `loreli.yml` has a non-empty `reviewers` list or `merge.gate` is set to `human`.
+HITL is activated when `loreli.yml` has a non-empty `reviewers` list or `merge.hitl` is set to `true`.
 
 ## CLI
 

@@ -52,6 +52,30 @@ export class ActionWorkflow extends Workflow {
   _relaying = new Set();
 
   /**
+   * Report action demand: how many unclaimed issues need an agent vs
+   * how many action agents are currently active. Caches the issue
+   * fetch per tick so _dispatch() doesn't duplicate the API call.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<{workload: number, supply: number, deficit: number}>}
+   */
+  async demand(repo) {
+    const openIssues = await this.hub.issues(repo, { state: 'open', labels: ['loreli'] });
+
+    let workload = 0;
+    for (const issue of openIssues) {
+      const claimer = await this.claimant(repo, issue.number);
+      if (!claimer) workload++;
+    }
+
+    const supply = this.agents().filter(function active(a) {
+      return a.state !== 'dormant';
+    }).length;
+
+    return { workload, supply, deficit: Math.max(0, workload - supply) };
+  }
+
+  /**
    * Register event listeners on the orchestrator.
    * Listens for `removed` events to release claimed issues.
    *
@@ -106,6 +130,8 @@ export class ActionWorkflow extends Workflow {
     this._dispatching = true;
 
     try {
+      // scale() is the sole spawn authority — dispatch only assigns
+      // work to agents that already exist (dormant or spawned).
       const available = this.agents().filter(function ready(a) {
         return a.state === 'dormant' || a.state === 'spawned';
       });
@@ -119,12 +145,20 @@ export class ActionWorkflow extends Workflow {
       }
       if (!unclaimed.length) return;
 
-      const reviewers = [...this.orchestrator.agents.values()]
-        .filter(function isReviewer(a) { return a.role === 'reviewer'; });
-
       for (let i = 0; i < Math.min(unclaimed.length, available.length); i++) {
         const issue = unclaimed[i];
         const agent = available[i];
+
+        // Optimistic claim: post first, verify we won, then set up.
+        // This eliminates the TOCTOU race where another participant
+        // claims between our check and our claim.
+        const visible = agent.identity.claim?.() ?? `Claimed by **${agent.identity.name}**`;
+        const won = await this.claimFirst(repo, issue.number, 'claim', agent.identity, agent.role, visible);
+        if (!won) {
+          log.info(`dispatch: lost claim race for #${issue.number} — skipping`);
+          continue;
+        }
+        log.info(`dispatch: ${agent.identity.name} claimed #${issue.number}: ${issue.title}`);
 
         // Both spawned and dormant agents need the per-issue branch.
         // reset() switches the workspace to `${name}/issue-${issue}` so
@@ -143,14 +177,6 @@ export class ActionWorkflow extends Workflow {
           await agent.spawn();
         }
 
-        // Cross-provider pairing
-        let reviewer = this.pair(agent.identity, reviewers);
-        if (!reviewer) {
-          const opposing = this.orchestrator.identityRegistry.opposite(agent.identity);
-          reviewer = await this.enlist(opposing.provider, 'reviewer');
-          reviewers.push(reviewer);
-        }
-
         const issueBranch = `${agent.identity.name}/issue-${issue.number}`;
 
         const prompt = await this.render({
@@ -163,9 +189,6 @@ export class ActionWorkflow extends Workflow {
           issue: `#${issue.number}: ${issue.title}\n\n${issue.body}`,
           labels: agent.identity.labels?.('action')
         });
-
-        await this.claim(repo, issue.number, agent.identity, agent.role);
-        log.info(`dispatch: ${agent.identity.name} claimed #${issue.number}: ${issue.title}`);
 
         await this.saveTask(agent.identity.name, { type: 'work_issue', issue: issue.number });
 
@@ -213,8 +236,7 @@ export class ActionWorkflow extends Workflow {
 
   /**
    * Determine who claimed an issue by parsing claim comments.
-   * Uses the machine-readable claim marker for detection, falling
-   * back to legacy "Claimed by" text for pre-migration comments.
+   * Detects the machine-readable `loreli:claim` marker.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} number - Issue number.
@@ -223,17 +245,21 @@ export class ActionWorkflow extends Workflow {
   async claimant(repo, number) {
     const allComments = await this.hub.comments(repo, number);
 
-    // Prefer marker-based detection
     const markerComment = allComments.find(function isClaim(c) {
       return has(c.body, 'claim');
     });
-    if (markerComment) return parse(markerComment.body, 'claim')?.agent ?? markerComment.author;
+    if (markerComment) {
+      const agent = parse(markerComment.body, 'claim')?.agent ?? markerComment.author;
 
-    // Legacy fallback
-    const legacyComment = allComments.find(function isLegacy(c) {
-      return c.body.includes('Claimed by');
-    });
-    return legacyComment?.author ?? null;
+      // Piggyback: record discovered name in the orchestrator's taken
+      // set so identity acquisition avoids collisions. Zero API cost —
+      // this data was already fetched for the claim check.
+      if (agent) this.orchestrator.takenNames?.add(agent);
+
+      return agent;
+    }
+
+    return null;
   }
 
   // ── Reassign ─────────────────────────────────────────
@@ -309,7 +335,11 @@ export class ActionWorkflow extends Workflow {
     log.info(`work cycle: ${repo}`);
     const self = this;
     const allActions = this.agents();
-    if (!allActions.length) throw new Error('No action agents available');
+    // Normal on early ticks before scale() has spawned agents
+    if (!allActions.length) {
+      log.debug('work: no action agents available — scale() will fill demand');
+      return [];
+    }
 
     // Filter out agents mid-relay — they cannot accept new work.
     // When all agents are busy relaying, return empty instead of
@@ -335,14 +365,9 @@ export class ActionWorkflow extends Workflow {
       const issue = unclaimed[i];
       const agent = actions[i];
 
-      // Cross-provider pairing: find a reviewer from the opposing provider,
-      // auto-enlisting the opposing side when none is available
-      let reviewer = this.pair(agent.identity, reviewers);
-      if (!reviewer) {
-        const opposing = this.orchestrator.identityRegistry.opposite(agent.identity);
-        reviewer = await this.enlist(opposing.provider, 'reviewer');
-        reviewers.push(reviewer);
-      }
+      // Pair with an opposing-provider reviewer if one exists already.
+      // scale() handles spawning reviewers — we do not enlist inline.
+      const reviewer = this.pair(agent.identity, reviewers);
 
       // Switch to per-issue branch before the agent starts working.
       // This ensures each issue gets its own remote branch for its PR.
@@ -368,8 +393,13 @@ export class ActionWorkflow extends Workflow {
         labels: agent.identity.labels?.('action')
       });
 
-      // Claim the issue on GitHub so other agents know it's taken
-      await this.claim(repo, issue.number, agent.identity, agent.role);
+      // Optimistic claim: post first, verify we won.
+      const visible = agent.identity.claim?.() ?? `Claimed by **${agent.identity.name}**`;
+      const won = await this.claimFirst(repo, issue.number, 'claim', agent.identity, agent.role, visible);
+      if (!won) {
+        log.info(`work: lost claim race for #${issue.number} — skipping`);
+        continue;
+      }
       log.info(`${agent.identity.name} claimed #${issue.number}: ${issue.title}`);
 
       // Write claimed issue to session so the agent's MCP tools can auto-reference it
@@ -513,7 +543,7 @@ export class ActionWorkflow extends Workflow {
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} pr - Pull request number.
    * @param {Array<{author: string, body: string}>} feedback - Human comments.
-   * @returns {Promise<{reworkAgent: string, gatedAt: string}>}
+   * @returns {Promise<{reworkAgent: string, hitlAt: string}>}
    */
   async rework(repo, pr, feedback) {
     log.info(`rework PR #${pr} on ${repo} with ${feedback.length} feedback items`);
@@ -546,7 +576,7 @@ export class ActionWorkflow extends Workflow {
       provider: agent.identity.provider,
       model: agent.identity.model,
       labels: agent.identity.labels?.('action'),
-      humanGate: {
+      hitl: {
         feedback: feedback.map(function mapFeedback(f) {
           return { author: f.author, body: f.body };
         }),
@@ -556,13 +586,13 @@ export class ActionWorkflow extends Workflow {
     this.orchestrator.activity(agent.identity.name);
 
     // Re-request review after rework
-    const gatedAt = new Date().toISOString();
+    const hitlAt = new Date().toISOString();
     if (reviewers.length) {
       await this.hub.request(repo, pr, reviewers);
       await this.hub.assign(repo, pr, reviewers);
     }
 
     log.info(`rework agent: ${agent.identity.name}`);
-    return { reworkAgent: agent.identity.name, gatedAt };
+    return { reworkAgent: agent.identity.name, hitlAt };
   }
 }

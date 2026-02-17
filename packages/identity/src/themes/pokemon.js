@@ -83,14 +83,14 @@ export default {
       'Blaze ability activated — {number} is ready for battle! — **{name}**',
       'Mega Evolution complete — the plan takes final form as {number}! — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe fire-type assessment is complete. {mentions} — it\'s your move, trainer.',
       '**Human review required**\n\nInferno review finished. {mentions}, the final call is yours.',
       '**Human review required**\n\nFlame seal applied. {mentions} — human eyes needed.',
       '**Human review required**\n\nBlaze assessment done. {mentions} — over to you.',
       '**Human review required**\n\nFire-type verdict rendered. {mentions} — your review requested.',
       '**Human review required**\n\nHeat Wave review complete. {mentions} — it\'s your turn.',
-      '**Human review required**\n\nInferno cleared. {mentions} — human gate awaits.',
+      '**Human review required**\n\nInferno cleared. {mentions} — HITL awaits.',
       '**Human review required**\n\nFire-type stamp applied. {mentions} — final approval needed.',
       '**Human review required**\n\nBlaze sealed. {mentions} — your review, please.',
       '**Human review required**\n\nInferno verdict in. {mentions} — human eyes required.'
@@ -179,14 +179,14 @@ export default {
       'The plan has evolved into {number}! — **{name}**',
       'Aqua Jet — swift passage to {number}! — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe water-type assessment is complete. {mentions} — it\'s your move, trainer.',
       '**Human review required**\n\nHydro review finished. {mentions}, the final call is yours.',
       '**Human review required**\n\nFlow seal applied. {mentions} — human eyes needed.',
       '**Human review required**\n\nSurf assessment done. {mentions} — over to you.',
       '**Human review required**\n\nWater-type verdict rendered. {mentions} — your review requested.',
       '**Human review required**\n\nTide review complete. {mentions} — it\'s your turn.',
-      '**Human review required**\n\nCurrent cleared. {mentions} — human gate awaits.',
+      '**Human review required**\n\nCurrent cleared. {mentions} — HITL awaits.',
       '**Human review required**\n\nWater-type stamp applied. {mentions} — final approval needed.',
       '**Human review required**\n\nFlow sealed. {mentions} — your review, please.',
       '**Human review required**\n\nHydro verdict in. {mentions} — human eyes required.'

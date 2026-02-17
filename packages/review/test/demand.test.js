@@ -1,0 +1,148 @@
+/**
+ * ReviewWorkflow.demand() tests.
+ *
+ * Verifies the reviewer demand signal calculation using hydrated state.
+ * Uses lightweight stubs — no real GitHub API calls.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { ReviewWorkflow } from '../src/index.js';
+import { Config } from 'loreli/config';
+
+/**
+ * Create a minimal orchestrator stub.
+ *
+ * @param {Array<{role: string, state: string}>} [agents] - Agent stubs.
+ * @param {object} [cfgOverrides] - Config overrides.
+ * @returns {object} Orchestrator stub.
+ */
+function stubOrch(agents = [], cfgOverrides = {}) {
+  const agentMap = new Map();
+  for (const a of agents) agentMap.set(a.identity?.name ?? a.name, a);
+
+  const config = new Config();
+  config.merge(cfgOverrides);
+
+  return {
+    agents: agentMap,
+    cfg: config,
+    identityRegistry: { pair() { return null; }, opposite() { return { provider: 'openai' }; } },
+    takenNames: new Set()
+  };
+}
+
+/**
+ * Create a minimal hub stub with configurable open PRs.
+ *
+ * @param {object[]} prs - Pull request stubs with number, labels, head.
+ * @returns {object} Hub stub.
+ */
+function stubHub(prs = []) {
+  return {
+    pulls: async function pulls() { return prs; },
+    comments: async function comments() { return []; }
+  };
+}
+
+describe('ReviewWorkflow', function reviewDemandSuite() {
+  describe('#demand()', function demandSuite() {
+    it('returns zero when no PRs exist', async function noPrs() {
+      const wf = new ReviewWorkflow(stubOrch(), stubHub([]));
+      const signal = await wf.demand('owner/repo');
+      assert.deepEqual(signal, { workload: 0, supply: 0, deficit: 0 });
+    });
+
+    it('counts risk-labeled PRs as workload', async function countsRiskLabeled() {
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:low-risk' }], head: 'agent/issue-1' },
+        { number: 2, labels: [{ name: 'loreli:medium-risk' }], head: 'agent/issue-2' },
+        { number: 3, labels: [], head: 'agent/issue-3' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(), stubHub(prs));
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 2, 'only risk-labeled PRs count');
+    });
+
+    it('excludes watched PRs from workload', async function excludesWatched() {
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:low-risk' }], head: 'agent/issue-1' },
+        { number: 2, labels: [{ name: 'loreli:low-risk' }], head: 'agent/issue-2' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(), stubHub(prs));
+      wf._watched.set(1, { reviewer: 'rev-1' });
+
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 1, 'watched PR should be excluded');
+    });
+
+    it('excludes completed PRs from workload', async function excludesCompleted() {
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:low-risk' }], head: 'agent/issue-1' },
+        { number: 2, labels: [{ name: 'loreli:low-risk' }], head: 'agent/issue-2' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(), stubHub(prs));
+      wf._completed.add(2);
+
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 1, 'completed PR should be excluded');
+    });
+
+    it('excludes critical-risk PRs from workload', async function excludesCritical() {
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:critical-risk' }], head: 'agent/issue-1' },
+        { number: 2, labels: [{ name: 'loreli:low-risk' }], head: 'agent/issue-2' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(), stubHub(prs));
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 1, 'critical-risk PRs go to HITL, not reviewers');
+    });
+
+    it('counts active reviewer agents as supply', async function countsSupply() {
+      const agents = [
+        { identity: { name: 'rev-1' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'rev-2' }, role: 'reviewer', state: 'dormant' },
+        { identity: { name: 'act-1' }, role: 'action', state: 'working' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(agents), stubHub([]));
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.supply, 1, 'only non-dormant reviewers count');
+    });
+
+    it('computes correct deficit', async function deficit() {
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:low-risk' }], head: 'a/1' },
+        { number: 2, labels: [{ name: 'loreli:low-risk' }], head: 'a/2' },
+        { number: 3, labels: [{ name: 'loreli:low-risk' }], head: 'a/3' }
+      ];
+      const agents = [
+        { identity: { name: 'rev-1' }, role: 'reviewer', state: 'working' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(agents), stubHub(prs));
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.deficit, 2, 'deficit = workload - supply');
+    });
+
+    it('skips risk gate when skipRiskAssessment is true', async function skipRisk() {
+      const prs = [
+        { number: 1, labels: [], head: 'a/1' },
+        { number: 2, labels: [], head: 'a/2' }
+      ];
+      const wf = new ReviewWorkflow(
+        stubOrch([], { review: { skipRiskAssessment: true } }),
+        stubHub(prs)
+      );
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 2, 'all PRs count when risk gate is skipped');
+    });
+
+    it('deficit is never negative', async function nonNegativeDeficit() {
+      const agents = [
+        { identity: { name: 'rev-1' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'rev-2' }, role: 'reviewer', state: 'working' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(agents), stubHub([]));
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.deficit, 0, 'clamped to zero');
+    });
+  });
+});

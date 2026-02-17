@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
 import { resolve, env } from '../models.js';
@@ -69,7 +69,9 @@ export class CodexBackend extends CliAgent {
    */
   async spawn() {
     const cmd = this._shell(`exec ${this.command}`, this._env);
-    const script = join(this.cwd, `.loreli-launch-${this.identity?.name ?? 'codex'}.sh`);
+    const dir = join(this.cwd, '.loreli');
+    await mkdir(dir, { recursive: true });
+    const script = join(dir, `launch-${this.identity?.name ?? 'codex'}.sh`);
     await writeFile(script, `#!/bin/sh\n${cmd}\n`, { mode: 0o755 });
 
     this.paneId = await this._launch('/bin/sh');
@@ -104,7 +106,9 @@ export class CodexBackend extends CliAgent {
     if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
     if (this.canTransition('working')) this.transition('working');
 
-    const file = join(this.cwd, `.loreli-prompt-${Date.now()}.md`);
+    const dir = join(this.cwd, '.loreli');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `prompt-${Date.now()}.md`);
     await writeFile(file, message, 'utf8');
 
     try { await this.tmux.killPane(this.paneId); } catch { /* may already be dead */ }
@@ -117,7 +121,7 @@ export class CodexBackend extends CliAgent {
     // Write full command to launcher script to avoid tmux send-keys
     // length limitations — the command with env exports and -c flags
     // easily exceeds terminal line buffers.
-    const script = join(this.cwd, `.loreli-launch-${this.identity?.name ?? 'codex'}.sh`);
+    const script = join(dir, `launch-${this.identity?.name ?? 'codex'}.sh`);
     await writeFile(script, `#!/bin/sh\n${cmd}\n`, { mode: 0o755 });
 
     // Safe oneshot pattern: bare shell, set remain-on-exit, then send.

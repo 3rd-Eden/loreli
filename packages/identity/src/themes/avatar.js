@@ -83,7 +83,7 @@ export default {
       'Water, earth, fire, air — all bend toward {number}. — **{name}**',
       'The spirit world approves — the plan is now {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\n**{name}** has balanced the elements. {mentions} — the spirits await your wisdom.',
       '**Human review required**\n\n**{name}** has achieved harmony with this code. {mentions} — the Avatar awaits your judgment.',
       '**Human review required**\n\n**{name}** has channeled the four elements. {mentions} — balance rests in your hands.',
@@ -179,7 +179,7 @@ export default {
       'The Fire Nation advances to {number}. — **{name}**',
       'Almost perfect is not enough — {number} is perfect. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\n**{name}** has delivered judgment. {mentions} — the Fire Lord awaits your decree.',
       '**Human review required**\n\n**{name}** has conquered this code. {mentions} — your authority is required.',
       '**Human review required**\n\n**{name}** has reduced this to ashes. {mentions} — the final verdict is yours.',

@@ -44,7 +44,7 @@ export default {
         },
         reviewers: {
           type: 'array', items: { type: 'string' },
-          description: 'GitHub usernames for human merge gate. Empty = auto-merge.'
+          description: 'GitHub usernames for Human In The Loop. Empty = auto-merge.'
         }
       },
       required: ['repo']
@@ -163,6 +163,11 @@ export default {
       // are preserved.
       await ensureMcpConfigs(ctx.hub, repo, scaffolded);
 
+      // Ensure .gitignore contains Loreli artifact entries so agent-
+      // generated files (.loreli/, .claude/, .cursor/hooks.json) never
+      // leak into PRs. Creates the file if absent, appends if present.
+      await ensureGitignore(ctx.hub, repo, scaffolded);
+
       // 4. Load config from loreli.yml (guaranteed to exist after scaffolding)
       const config = new Config();
       await config.load(ctx.hub, repo);
@@ -228,11 +233,21 @@ export default {
       // Wire workflow instances with the now-available hub
       if (ctx.planner) ctx.planner.hub = ctx.hub;
       if (ctx.action) ctx.action.hub = ctx.hub;
+      if (ctx.risk) ctx.risk.hub = ctx.hub;
       if (ctx.review) ctx.review.hub = ctx.hub;
 
       // Wire MCP server for internal LLM sampling (blocker classification)
       if (ctx.orchestrator && ctx.server?.server) {
         ctx.orchestrator._server = ctx.server.server;
+      }
+
+      // Register risk workflow reactor handlers BEFORE review so
+      // labels are applied before scan() checks for them.
+      if (ctx.risk && ctx.orchestrator) {
+        const handlers = ctx.risk.reactor();
+        for (const [name, handler] of Object.entries(handlers)) {
+          ctx.orchestrator.register(name, handler);
+        }
       }
 
       // Register review workflow reactor handlers with the orchestrator
@@ -259,6 +274,23 @@ export default {
         }
       }
 
+      // Register workflows with orchestrator for demand-driven scaling.
+      // Each workflow reports its demand signal so scale() can spawn
+      // agents proportional to current workload.
+      if (ctx.orchestrator) {
+        const roleMap = { risk: ctx.risk, review: ctx.review, planner: ctx.planner, action: ctx.action };
+        for (const [role, workflow] of Object.entries(roleMap)) {
+          if (workflow) ctx.orchestrator.workflows.set(role, workflow);
+        }
+
+        // Demand-driven scaling — runs after all workflow handlers so
+        // demand signals reflect the latest hydrated state. Spawns agents
+        // to fill deficits respecting global/per-role caps and cooldowns.
+        ctx.orchestrator.register('scale', async function scale(repo) {
+          await ctx.orchestrator.scale(repo);
+        });
+      }
+
       // Global reap safety net — catches dormant agents that the
       // event-driven handlers (promote, land) missed. Runs last
       // in the reactor chain.
@@ -269,11 +301,20 @@ export default {
       }
 
       // Wire workflow event listeners to orchestrator events
-      for (const workflow of [ctx.planner, ctx.action, ctx.review].filter(Boolean)) {
+      for (const workflow of [ctx.planner, ctx.action, ctx.risk, ctx.review].filter(Boolean)) {
         const listeners = workflow.events();
         for (const [event, handler] of Object.entries(listeners)) {
           ctx.orchestrator?.on(event, handler);
         }
+      }
+
+      // Start the reactor loop — every bootstrapped MCP instance joins
+      // the distributed system. The reactor polls for unclaimed issues,
+      // PRs needing review, and plans needing verdict. Agents are spawned
+      // on demand and reaped when idle.
+      if (ctx.orchestrator) {
+        ctx.orchestrator.watch(repo);
+        ctx.orchestrator.monitor();
       }
 
       // Dynamically update the add_agent tool description with discovered
@@ -308,7 +349,7 @@ export default {
             `Theme: ${theme}`,
             `Backends: ${backends.map(function name(b) { return `${b.name} (${b.provider})`; }).join(', ') || 'none (MCP sampling available)'}`,
             `Review strategy: ${strategy}`,
-            `Merge gate: ${config.get('merge.gate')}`,
+            `Merge HITL: ${config.get('merge.hitl')}`,
             found.length ? `Found: ${found.join(', ')}` : '',
             scaffolded.length ? `Scaffolded: ${scaffolded.join(', ')}` : '',
             ensuredLabels.length ? `Labels ensured: ${ensuredLabels.join(', ')}` : ''
@@ -468,4 +509,62 @@ async function ensureDependency(hub, repo, scaffolded) {
   });
   scaffolded.push('package.json (added loreli to devDependencies)');
   log.info('added loreli to existing package.json devDependencies');
+}
+
+/**
+ * Marker string used to detect whether the Loreli gitignore block is
+ * already present. Checked via `String.includes()`.
+ * @type {string}
+ */
+const GITIGNORE_MARKER = '.loreli/';
+
+/**
+ * Ensure `.gitignore` contains Loreli artifact ignore rules.
+ *
+ * Prevents agent-generated files (`.loreli/`, `.claude/`, `.codex/`,
+ * `.cursor/hooks.json`) from leaking into PRs. This is the primary
+ * defense — committed to the repo, it survives clones and works
+ * regardless of how agents run git.
+ *
+ * - If `.gitignore` doesn't exist, creates it from the scaffolding template.
+ * - If it exists but doesn't contain the marker, appends the Loreli block.
+ * - If the marker is already present, does nothing.
+ *
+ * @param {object} hub - GitHub hub instance.
+ * @param {string} repo - "owner/name" repository.
+ * @param {string[]} scaffolded - Mutable list of scaffolded file descriptions.
+ * @returns {Promise<void>}
+ */
+async function ensureGitignore(hub, repo, scaffolded) {
+  let existing;
+  try {
+    existing = await hub.read(repo, '.gitignore');
+  } catch { /* file doesn't exist */ }
+
+  if (!existing) {
+    const content = await readFile(join(SCAFFOLDING, '.gitignore'), 'utf8');
+    await hub.write(repo, '.gitignore', {
+      content,
+      message: 'chore: scaffold .gitignore with loreli artifact rules'
+    });
+    scaffolded.push('.gitignore');
+    log.info('created .gitignore with loreli artifact rules');
+    return;
+  }
+
+  if (existing.content.includes(GITIGNORE_MARKER)) {
+    log.info('loreli already in .gitignore — skipping');
+    return;
+  }
+
+  // Append the Loreli block to the existing .gitignore, separated by
+  // a blank line so it's visually distinct from existing entries.
+  const block = await readFile(join(SCAFFOLDING, '.gitignore'), 'utf8');
+  const updated = existing.content.trimEnd() + '\n\n' + block;
+  await hub.write(repo, '.gitignore', {
+    content: updated,
+    message: 'chore: add loreli artifact rules to .gitignore'
+  });
+  scaffolded.push('.gitignore (added loreli rules)');
+  log.info('added loreli artifact rules to existing .gitignore');
 }

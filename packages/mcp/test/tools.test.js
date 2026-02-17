@@ -247,25 +247,39 @@ describe('tool handlers (direct exec)', function directToolExec() {
       await orch.kill(agent.identity.name);
     });
 
-    it('shows awaiting_human PRs from real storage', async function teamStatusGated() {
+    it('shows HITL PRs from GitHub labels and markers', async function teamStatusGated() {
+      const { mark } = await import('loreli/marker');
+      const hitlMarker = mark('hitl');
+
+      const hub = {
+        pulls: async () => [{
+          number: 99,
+          head: 'opt-0/issue-5',
+          base: 'main',
+          title: 'Fix the widget',
+          labels: [{ name: 'loreli:needs-attention' }],
+          requested_reviewers: [{ login: 'alice' }]
+        }],
+        comments: async () => [{
+          body: `${hitlMarker}\nHuman review required`,
+          created: new Date(Date.now() - 120000).toISOString()
+        }],
+        issues: async () => [],
+        reviews: async () => [],
+        rates: () => ({ remaining: null, limit: null, ratio: null, reset: null })
+      };
+
       const orch = new Orchestrator({
-        hub: null, identityRegistry: registry,
+        hub, identityRegistry: registry,
         backendRegistry: backends, storage
       });
 
-      await storage.init('test-gated');
-      await storage.save('test-gated', 'opt-0', {
-        identity: { name: 'opt-0' },
-        state: 'awaiting_human',
-        reviewers: ['alice'],
-        gatedAt: new Date(Date.now() - 120000).toISOString()
-      });
-
-      const ctx = { orchestrator: orch, hub: null, storage, repo: 'owner/repo' };
+      const ctx = { orchestrator: orch, hub, storage, repo: 'owner/repo' };
       const result = await tools.team_status.exec({}, ctx);
-      assert.ok(result.content[0].text.includes('Awaiting human review'));
-      assert.ok(result.content[0].text.includes('opt-0'));
-      assert.ok(result.content[0].text.includes('alice'));
+      const text = result.content[0].text;
+      assert.ok(text.includes('Awaiting human review'), 'should show HITL section');
+      assert.ok(text.includes('PR #99'), 'should show PR number');
+      assert.ok(text.includes('alice'), 'should show reviewer name');
     });
 
     it('shows GitHub issue and PR counts (real GitHub)', async function showsGithubData(t) {
@@ -315,7 +329,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
   // ── Gate tool ──────────────────────────────────────────
 
-  describe('#gate', function gateTool() {
+  describe('#hitl', function hitlTool() {
     let tmpDir;
     let storage;
 
@@ -337,7 +351,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       });
 
       const ctx = { orchestrator: orch, review: new ReviewWorkflow(orch, hub), config: null, hub, storage, sessionId: null };
-      const result = await tools.gate.exec({ repo: TEST_REPO, pr: 1 }, ctx);
+      const result = await tools.hitl.exec({ repo: TEST_REPO, pr: 1 }, ctx);
       const text = result.content[0].text;
       assert.ok(text.includes('auto') || text.includes('No reviewers'));
     });
@@ -387,18 +401,18 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
       const ctx = { orchestrator: orch, review: new ReviewWorkflow(orch, rawHub), config, hub: rawHub, storage, sessionId: sid };
       try {
-        const result = await tools.gate.exec({ repo: TEST_REPO, pr: pr.number }, ctx);
-        assert.ok(result.content[0].text.includes('gated'));
+        const result = await tools.hitl.exec({ repo: TEST_REPO, pr: pr.number }, ctx);
+        assert.ok(result.content[0].text.includes('Human In The Loop') || result.content[0].text.includes('Reviewers'));
 
         const loaded = await storage.load(sid, agent.identity.name);
-        assert.equal(loaded.state, 'awaiting_human');
-        assert.ok(loaded.gatedAt);
+        assert.equal(loaded.state, 'awaiting_hitl');
+        assert.ok(loaded.hitlAt);
       } catch (err) {
         assert.ok(
           err.message.includes('Review cannot be requested') ||
           err.message.includes('client identity') ||
           err.message.includes('Not Found'),
-          `Unexpected gate error: ${err.message}`
+          `Unexpected HITL error: ${err.message}`
         );
       }
 
@@ -1574,9 +1588,9 @@ describe('tool handlers (direct exec)', function directToolExec() {
       );
     });
 
-    it('gate rejects non-positive PR number', async function gateBadPr() {
+    it('hitl rejects non-positive PR number', async function hitlBadPr() {
       await assert.rejects(
-        () => tools.gate.exec({ repo: 'owner/repo', pr: 0 }, {}),
+        () => tools.hitl.exec({ repo: 'owner/repo', pr: 0 }, {}),
         { message: /positive number/ }
       );
     });

@@ -7,7 +7,7 @@ import {
   ListResourcesRequestSchema,
   ReadResourceRequestSchema
 } from '@modelcontextprotocol/sdk/types.js';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -18,6 +18,7 @@ import { Storage } from 'loreli/session';
 import { Orchestrator } from 'loreli/orchestrator';
 import { PlannerWorkflow } from 'loreli/planner';
 import { ActionWorkflow } from 'loreli/action';
+import { RiskWorkflow } from 'loreli/risk';
 import { ReviewWorkflow } from 'loreli/review';
 import { logger } from 'loreli/log';
 
@@ -293,6 +294,7 @@ export class Loreli {
       orchestrator,
       planner: new PlannerWorkflow(orchestrator, null),
       action: new ActionWorkflow(orchestrator, null),
+      risk: new RiskWorkflow(orchestrator, null),
       review: new ReviewWorkflow(orchestrator, null),
       samplingAvailable: false,
       clientIdentity: null,
@@ -404,6 +406,7 @@ export class Loreli {
       // Wire hub to workflows so agent tools that delegate work
       if (this.ctx.planner) this.ctx.planner.hub = this.ctx.hub;
       if (this.ctx.action) this.ctx.action.hub = this.ctx.hub;
+      if (this.ctx.risk) this.ctx.risk.hub = this.ctx.hub;
       if (this.ctx.review) this.ctx.review.hub = this.ctx.hub;
 
       log.info('agent hub created from GITHUB_TOKEN');
@@ -473,7 +476,9 @@ export class Loreli {
       // sends the prompt before Claude Code finishes its MCP handshake,
       // and the agent starts working without access to MCP tools.
       try {
-        writeFileSync(join(process.cwd(), '.loreli-mcp-ready'), String(Date.now()));
+        const dir = join(process.cwd(), '.loreli');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'mcp-ready'), String(Date.now()));
       } catch { /* cwd may not be writable — best-effort */ }
     };
   }

@@ -1068,19 +1068,17 @@ describe('loreli/hub', function loreliHub() {
     it('reviews() patches COMMENTED state to APPROVED when loreli marker is present', function patchesApproveMarker() {
       const { normalize } = GitHubHub;
       const raw = {
-        id: 500, body: '<!-- loreli:review-event=APPROVE -->\nLGTM',
+        id: 500, body: '<!-- loreli:review-event event="APPROVE" -->\nLGTM',
         state: 'COMMENTED', user: { login: 'bot' }, submitted_at: '2026-01-01'
       };
-      // Simulate what reviews() does: normalize then patch
       const result = normalize.review(raw);
-      // patchMarker is internal — we verify through the normalized shape
       assert.equal(result.state, 'COMMENTED', 'normalize alone should not patch');
     });
 
     it('reviews() patches COMMENTED state to CHANGES_REQUESTED when loreli marker is present', function patchesChangesMarker() {
       const { normalize } = GitHubHub;
       const raw = {
-        id: 501, body: '<!-- loreli:review-event=REQUEST_CHANGES -->\nNeeds work',
+        id: 501, body: '<!-- loreli:review-event event="REQUEST_CHANGES" -->\nNeeds work',
         state: 'COMMENTED', user: { login: 'bot' }, submitted_at: '2026-01-01'
       };
       const result = normalize.review(raw);

@@ -15,6 +15,7 @@
     "./orchestrator": "./packages/orchestrator/src/index.js",
     "./planner": "./packages/planner/src/index.js",
     "./action": "./packages/action/src/index.js",
+    "./risk": "./packages/risk/src/index.js",
     "./review": "./packages/review/src/index.js",
     "./session": "./packages/session/src/index.js",
     "./marker": "./packages/marker/src/index.js",
@@ -31,6 +32,7 @@
   },
   "dependencies": {
     "@mcp-layer/cli": "^1.0.0",
+    "ms": "^2.1.3",
     "mustache": "^4.2.0"
   },
   "engines": {

@@ -34,19 +34,19 @@ stateDiagram-v2
     spawned --> dormant
     working --> standby
     working --> reviewing
-    working --> awaiting_human
+    working --> awaiting_hitl
     working --> dormant
     standby --> working
     standby --> reviewing
-    standby --> awaiting_human
+    standby --> awaiting_hitl
     standby --> dormant
     reviewing --> working
     reviewing --> standby
-    reviewing --> awaiting_human
+    reviewing --> awaiting_hitl
     reviewing --> dormant
-    awaiting_human --> working
-    awaiting_human --> standby
-    awaiting_human --> dormant
+    awaiting_hitl --> working
+    awaiting_hitl --> standby
+    awaiting_hitl --> dormant
     dormant --> [*]
 ```
 
@@ -212,7 +212,7 @@ session.toJSON();
 await session.save('/path/to/file.json');
 ```
 
-**States**: `spawned` -> `working` -> `standby` -> `reviewing` -> `awaiting_human` -> `dormant`
+**States**: `spawned` -> `working` -> `standby` -> `reviewing` -> `awaiting_hitl` -> `dormant`
 
 #### Session State Machine
 
@@ -224,22 +224,22 @@ stateDiagram-v2
     working --> reviewing
     standby --> working
     reviewing --> working: feedback
-    reviewing --> awaiting_human: human gate
-    awaiting_human --> working: rework
-    awaiting_human --> dormant: human merges
+    reviewing --> awaiting_hitl: HITL
+    awaiting_hitl --> working: rework
+    awaiting_hitl --> dormant: human merges
     working --> dormant
     reviewing --> dormant
 ```
 
-#### Merge Gate Fields
+#### HITL Fields
 
-When the human merge gate is active, sessions track additional state:
+When HITL (human in the loop) is active, sessions track additional state:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `reviewers` | `string[]` | `[]` | GitHub usernames assigned as human reviewers |
 | `agentApprovals` | `Array<{name, provider, timestamp}>` | `[]` | Agent approval records |
-| `gatedAt` | `string\|null` | `null` | ISO timestamp when human gate was activated |
+| `hitlAt` | `string\|null` | `null` | ISO timestamp when HITL was activated |
 
 ### Role
 

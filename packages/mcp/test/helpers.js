@@ -1,6 +1,5 @@
 /**
- * Re-export from the canonical test-utils package.
- * Kept for backwards compatibility with existing mcp tests.
+ * Re-export from the canonical test-utils package for shorter imports.
  */
 export {
   TEST_REPO, TEST_SESSION,

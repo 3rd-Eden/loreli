@@ -68,6 +68,25 @@ Filter the orchestrator's agent map to only those matching this workflow's role.
 
 **Returns**: `Agent[]` — Agents whose `role` matches `static role`.
 
+#### `workflow.demand(repo)` → Promise\<{workload, supply, deficit}\>
+
+Report the current demand signal for this workflow's role. Returns a structured object with three fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `workload` | `number` | Items that need an agent (unclaimed issues, unreviewed PRs, etc.) |
+| `supply` | `number` | Active (non-dormant) agents of this role |
+| `deficit` | `number` | `max(0, workload - supply)` — how many agents are needed |
+
+The base class returns `{ workload: 0, supply: 0, deficit: 0 }`. Each workflow overrides this using data from its hydrated state — no extra API calls. The orchestrator's `scale()` handler collects these signals and spawns agents proportional to deficit, respecting configurable caps and cooldowns.
+
+The following example shows how the demand signal drives scaling decisions — `scale()` calls `demand()` on each registered workflow and spawns agents for roles with a positive deficit:
+
+```js
+const signal = await reviewWorkflow.demand('owner/repo');
+// { workload: 3, supply: 1, deficit: 2 } — needs 2 more reviewers
+```
+
 #### `workflow.pair(identity)` → object | null
 
 Find the opposing-provider agent for yin/yang review pairing. Delegates to the orchestrator's identity registry.
@@ -121,6 +140,6 @@ Send a rendered prompt to an agent. Renders this workflow's template and dispatc
 
 ## Scope Boundary
 
-**In scope**: Role-based agent filtering, prompt template rendering, reactor/event registration contracts.
+**In scope**: Role-based agent filtering, prompt template rendering, reactor/event registration contracts, demand signals for scaling, optimistic claim protocol.
 
-**Out of scope**: Agent lifecycle (orchestrator), GitHub API calls (hub), process management (tmux).
+**Out of scope**: Agent lifecycle (orchestrator), GitHub API calls (hub), process management (tmux), agent spawning (handled centrally by `orchestrator.scale()`).

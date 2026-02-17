@@ -91,7 +91,7 @@ export class Config {
 
   /**
    * Resolve a config value through all layers.
-   * Supports dot-notation for nested keys (e.g. 'merge.gate').
+   * Supports dot-notation for nested keys (e.g. 'merge.hitl').
    *
    * Resolution: overrides > file > env > defaults.
    *

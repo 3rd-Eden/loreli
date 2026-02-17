@@ -156,10 +156,19 @@ export class PlannerWorkflow extends Workflow {
   _revising = new Set();
 
   /**
+   * Name of the reviewer agent dispatched for discussion review.
+   * Tracked so promote() only kills this agent — not PR reviewers
+   * managed by ReviewWorkflow sharing the same role.
+   *
+   * @type {string|null}
+   */
+  _discussionReviewer = null;
+
+  /**
    * Revision round counter per discussion. Incremented each time
    * revise() processes a non-blocked `loreli:changes-requested` discussion.
    * At maxRounds, a tiebreaker revision is dispatched. Beyond maxRounds,
-   * the safety net auto-approves to break the stalemate.
+   * HITL escalation blocks until a human intervenes.
    *
    * @type {Map<number, number>}
    */
@@ -191,10 +200,34 @@ export class PlannerWorkflow extends Workflow {
   objective = null;
 
   /**
+   * Report planner demand: how many open discussions need a planner
+   * agent. Planner demand is typically low — one planner handles the
+   * entire discussion lifecycle. Uses hydrated state.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<{workload: number, supply: number, deficit: number}>}
+   */
+  async demand(repo) {
+    if (!this.categoryId) return { workload: 0, supply: 0, deficit: 0 };
+
+    const all = await this.hub.discussions(repo, this.categoryId);
+    const open = all.filter(function isOpen(d) { return !d.closed; });
+
+    // Workload is 1 if any open discussions exist (planner manages them all)
+    const workload = open.length > 0 ? 1 : 0;
+    const supply = this.agents().filter(function active(a) {
+      return a.state !== 'dormant';
+    }).length;
+
+    return { workload, supply, deficit: Math.max(0, workload - supply) };
+  }
+
+  /**
    * Register reactor handlers for the orchestrator's tick loop.
    *
-   * Tick order: unblock → revise → review → promote → link
-   * unblock runs first so freshly unblocked discussions can enter
+   * Tick order: hydrate → unblock → revise → review → promote → link
+   * Hydrate runs first to recover distributed state from GitHub.
+   * unblock runs next so freshly unblocked discussions can enter
    * review on the same tick. revise runs before review so a just-revised
    * discussion can be reviewed immediately. link runs last to create
    * parent tracking issues and wire sub-issue relationships after
@@ -205,12 +238,83 @@ export class PlannerWorkflow extends Workflow {
   reactor() {
     const self = this;
     return {
+      async 'planner-hydrate'(repo) { await self.hydrate(repo); },
       async unblock(repo) { await self.unblock(repo); },
       async revise(repo) { await self.revise(repo); },
       async review(repo) { await self.review(repo); },
       async promote(repo) { await self.promote(repo); },
-      async link(repo) { await self.link(repo); }
+      async link(repo) { await self.link(repo); },
+      async 'planner-reap'(repo) { await self.reap(repo); }
     };
+  }
+
+  /**
+   * Rehydrate in-memory planner state from GitHub artifacts.
+   *
+   * Called at the start of each reactor tick so that discussions
+   * tracked by other participants (or lost to a process restart)
+   * are visible to revise(), review(), and promote().
+   *
+   * Derives state from:
+   * - `loreli:blocked` label → blocked discussions
+   * - `review-claim` marker comments → discussions in-flight for review
+   * - `loreli:changes-requested` label → discussions needing revision
+   * - Comment history → revision round counts
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<void>}
+   */
+  async hydrate(repo) {
+    if (!this.hub || !this.categoryId) return;
+
+    const all = await this.hub.discussions(repo, this.categoryId);
+
+    for (const d of all) {
+      if (d.closed) continue;
+
+      // Blocked: derive from loreli:blocked label
+      if (d.labels.includes('loreli:blocked') && !this._blocked.has(d.number)) {
+        const full = await this.hub.discussion(repo, d.number);
+        const blockComment = full.comments?.find(function isBlock(c) {
+          return c.body.includes('Blocked by open items');
+        });
+        const blockers = [];
+        if (blockComment) {
+          for (const m of blockComment.body.matchAll(/#(\d+)/g)) {
+            blockers.push(Number(m[1]));
+          }
+        }
+        this._blocked.set(d.number, { id: d.id, blockers });
+        continue;
+      }
+
+      // Already tracked locally
+      if (this._inflight.has(d.number)) continue;
+
+      // In-flight for review: has review-claim marker, no terminal label
+      if (!d.labels.includes('loreli:approved') &&
+          !d.labels.includes('loreli:changes-requested') &&
+          !d.labels.includes('loreli:blocked')) {
+        const full = await this.hub.discussion(repo, d.number);
+        const claimed = full.comments?.some(function isClaim(c) {
+          return has(c.body, 'review-claim');
+        });
+        if (claimed) this._inflight.add(d.number);
+      }
+
+      // Revision rounds: count loreli:changes-requested → revision cycles.
+      // Each cycle is a reviewer requesting changes + planner revising.
+      // The count is derived from the number of review-claim markers
+      // (each review cycle starts with a new claim or re-claim).
+      if (d.labels.includes('loreli:changes-requested') &&
+          !this._revisionRounds.has(d.number)) {
+        const full = await this.hub.discussion(repo, d.number);
+        const claimCount = full.comments?.filter(function isClaim(c) {
+          return has(c.body, 'review-claim');
+        }).length ?? 0;
+        if (claimCount > 0) this._revisionRounds.set(d.number, claimCount);
+      }
+    }
   }
 
   /**
@@ -317,7 +421,7 @@ export class PlannerWorkflow extends Workflow {
    * 1. Blocker detection: parse comments for issue refs, classify via LLM,
    *    park if open blockers found
    * 2. Round tracking: increment `_revisionRounds`
-   * 3. Safety net: if rounds > maxRounds, auto-approve (tiebreaker failed)
+   * 3. HITL escalation: if rounds > maxRounds, escalate to human (no auto-approve)
    * 4. Tiebreaker: if rounds === maxRounds, dispatch with tiebreaker prompt
    * 5. Normal: dispatch planner for standard revision
    *
@@ -359,7 +463,7 @@ export class PlannerWorkflow extends Workflow {
       return [];
     }
 
-    const maxRounds = this.orchestrator.cfg?.get?.('watch.maxRounds') ?? 3;
+    const maxRounds = this.orchestrator.cfg?.get?.('watch.maxRounds') ?? 7;
     const sampleFn = this.orchestrator.sample?.bind(this.orchestrator) ?? null;
     const revised = [];
 
@@ -405,24 +509,31 @@ export class PlannerWorkflow extends Workflow {
       this._revisionRounds.set(disc.number, rounds);
 
       if (rounds > maxRounds) {
-        // Safety net: tiebreaker revision was already attempted and rejected
+        // HITL escalation: do NOT auto-approve. Tag humans and block.
         try {
-          await this.hub.applyDiscussionLabels(repo, disc.id, ['loreli:approved']);
-          await this.hub.removeDiscussionLabels(repo, disc.id, ['loreli:changes-requested']);
+          await this.hub.applyDiscussionLabels(repo, disc.id, ['loreli:needs-attention']);
 
-          // discussionComment requires scoping — use planner identity or client fallback
+          const reviewers = this.orchestrator.cfg?.get?.('reviewers') ?? [];
+          const mentions = reviewers.length
+            ? reviewers.map(function mention(r) { return `@${r}`; }).join(', ')
+            : '';
+
           const signer = planner?.identity ?? this.orchestrator?.clientIdentity;
           if (signer) {
             const scoped = this.hub.as(signer, planner?.role ?? 'planner');
-            await scoped.discussionComment(disc.id,
-              `Approved via tiebreaker escalation after ${rounds} revision rounds. ` +
-              'The plan received a focused tiebreaker revision and pragmatic review. ' +
-              'Moving to implementation — the PR review process will catch remaining issues.');
+            const msg = mentions
+              ? `**Needs human attention** — ${mentions}\n\n` +
+                `This discussion exceeded ${rounds} revision rounds without convergence. ` +
+                'A human must review and decide how to proceed.'
+              : `**Needs human attention**\n\n` +
+                `This discussion exceeded ${rounds} revision rounds without convergence. ` +
+                'A human must review and decide how to proceed.';
+            await scoped.discussionComment(disc.id, `${mark('hitl')}\n${msg}`);
           }
-        } catch (err) { log.warn(`revise: safety-net labeling failed for #${disc.number}: ${err.message}`); }
+        } catch (err) { log.warn(`revise: HITL escalation failed for #${disc.number}: ${err.message}`); }
 
         this._inflight.delete(disc.number);
-        log.warn(`revise: safety-net approved discussion #${disc.number} after ${rounds} rounds`);
+        log.warn(`revise: HITL escalation for discussion #${disc.number} after ${rounds} rounds`);
         continue;
       }
 
@@ -486,7 +597,9 @@ export class PlannerWorkflow extends Workflow {
     const active = [...this.orchestrator.agents.values()]
       .filter(function isReviewer(a) { return a.role === 'reviewer'; });
 
+    let clearedNumbers = new Set();
     if (!active.length && this._inflight.size) {
+      clearedNumbers = new Set(this._inflight);
       log.info(`review: clearing ${this._inflight.size} stale in-flight entries — no active reviewer`);
       this._inflight.clear();
       this._reviewing = null;
@@ -519,8 +632,11 @@ export class PlannerWorkflow extends Workflow {
       // else: no label, not in _inflight → revised and needs re-review
     }
 
-    const needsReview = all.filter(function unlabeled(d) {
-      // When committed, only the committed discussion is eligible
+    // Pre-check: fetch discussion details for review-claim markers
+    // to avoid dispatching reviewers for discussions already claimed
+    // by another participant. Only fetch for discussions that pass
+    // the basic label filter to minimize API calls.
+    const candidates = all.filter(function unlabeled(d) {
       if (self._reviewing !== null && d.number !== self._reviewing) return false;
       return !d.closed &&
         !d.labels.includes('loreli:approved') &&
@@ -528,6 +644,15 @@ export class PlannerWorkflow extends Workflow {
         !d.labels.includes('loreli:blocked') &&
         !self._inflight.has(d.number);
     });
+
+    const needsReview = [];
+    for (const d of candidates) {
+      const full = await this.hub.discussion(repo, d.number);
+      const claimed = full.comments?.some(function isClaimed(c) { return has(c.body, 'review-claim'); });
+      // Re-review: when committed to this discussion, our prior claim is from us — allow re-dispatch
+      // Stale clear: discussions we just cleared from _inflight (reviewer died) need re-dispatch
+      if (!claimed || self._reviewing === d.number || clearedNumbers.has(d.number)) needsReview.push(d);
+    }
 
     log.debug(`review: ${all.length} total, ${needsReview.length} need review, ${this._inflight.size} in-flight`);
 
@@ -564,10 +689,26 @@ export class PlannerWorkflow extends Workflow {
     // prompt is processed. Remaining discussions are picked up on the
     // next tick when this method runs again.
     const disc = needsReview[0];
-    this._inflight.add(disc.number);
-    this._reviewing = disc.number;
 
     const full = await this.hub.discussion(repo, disc.number);
+
+    // Optimistic claim: post a review-claim marker on the discussion,
+    // then verify this agent was first. Prevents two reactors from
+    // both dispatching reviewers for the same discussion.
+    // Skip claim when re-dispatching for a cleared discussion — the prior
+    // claim was from a dead reviewer; we are forcibly re-assigning.
+    const claimIdentity = reviewer?.identity ?? planner?.identity ?? this.orchestrator.clientIdentity;
+    if (claimIdentity && !clearedNumbers.has(disc.number)) {
+      const visible = reviewer?.identity?.claim?.() ?? claimIdentity.claim?.() ?? `Claimed by **${claimIdentity.name}**`;
+      const won = await this.claimFirstDiscussion(repo, disc.number, full.id, 'review-claim', claimIdentity, 'reviewer', visible);
+      if (!won) {
+        log.info(`review: lost review-claim race for discussion #${disc.number} — skipping`);
+        return { reviewer: null, discussions: 0 };
+      }
+    }
+
+    this._inflight.add(disc.number);
+    this._reviewing = disc.number;
 
     await this.saveTask(reviewer.identity.name, {
       type: 'review_discussion',
@@ -576,7 +717,7 @@ export class PlannerWorkflow extends Workflow {
     });
 
     // Select reviewer template based on revision history
-    const maxRounds = this.orchestrator.cfg?.get?.('watch.maxRounds') ?? 3;
+    const maxRounds = this.orchestrator.cfg?.get?.('watch.maxRounds') ?? 7;
     const rounds = this._revisionRounds.get(disc.number) ?? 0;
     const template = rounds >= maxRounds ? TIEBREAKER_TEMPLATE : PLAN_REVIEWER_TEMPLATE;
 
@@ -600,6 +741,7 @@ export class PlannerWorkflow extends Workflow {
 
     await reviewer.send(prompt);
     this.orchestrator.activity(reviewer.identity.name);
+    this._discussionReviewer = reviewer.identity.name;
 
     const mode = rounds >= maxRounds ? 'TIEBREAKER' : 'normal';
     log.info(`review: dispatched ${reviewer.identity.name} for 1 discussion (#${disc.number}, ${mode})`);
@@ -693,17 +835,16 @@ export class PlannerWorkflow extends Workflow {
         }
       }
 
-      // Kill discussion reviewers — no more discussions to review.
-      const reviewers = [...this.orchestrator.agents.values()]
-        .filter(function isReviewer(a) { return a.role === 'reviewer'; });
-
-      for (const r of reviewers) {
+      // Kill only the discussion reviewer — PR reviewers share the same
+      // role but are managed by ReviewWorkflow and must not be disrupted.
+      if (this._discussionReviewer) {
         try {
-          await this.orchestrator.kill(r.identity.name);
-          log.info(`promote: killed reviewer ${r.identity.name} — all discussions resolved`);
+          await this.orchestrator.kill(this._discussionReviewer);
+          log.info(`promote: killed reviewer ${this._discussionReviewer} — all discussions resolved`);
         } catch (err) {
-          log.warn(`promote: failed to kill ${r.identity.name}: ${err.message}`);
+          log.warn(`promote: failed to kill ${this._discussionReviewer}: ${err.message}`);
         }
+        this._discussionReviewer = null;
       }
     } else {
       log.info(`promote: ${remaining.length} discussion(s) still open — planners stay alive`);
@@ -840,6 +981,67 @@ export class PlannerWorkflow extends Workflow {
       } catch (err) {
         log.warn(`link: failed to link #${child.number} to #${parent.number}: ${err.message}`);
       }
+    }
+  }
+
+  /**
+   * Scan for stale HITL discussions that have timed out without human response.
+   * Applies loreli:stale label and re-pings configured reviewers.
+   * Idempotent — discussions already labeled loreli:stale are skipped.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<void>}
+   */
+  async reap(repo) {
+    const timeout = this.orchestrator.cfg?.get?.('hitl.timeout');
+    if (timeout == null) return;
+
+    if (!this.categoryId) return;
+
+    const all = await this.hub.discussions(repo, this.categoryId);
+    const needsAttention = all.filter(function hasNeedsAttention(d) {
+      return !d.closed &&
+        d.labels.includes('loreli:needs-attention') &&
+        !d.labels.includes('loreli:stale');
+    });
+
+    if (!needsAttention.length) return;
+
+    const now = Date.now();
+    const reviewers = this.orchestrator.cfg?.get?.('reviewers') ?? [];
+
+    for (const disc of needsAttention) {
+      const full = await this.hub.discussion(repo, disc.number);
+      const hitlComment = full.comments?.find(function isHitl(c) { return has(c.body, 'hitl'); });
+      if (!hitlComment) continue;
+
+      const elapsed = now - new Date(hitlComment.created ?? hitlComment.created_at).getTime();
+      if (elapsed < timeout) continue;
+
+      const mentions = reviewers.length
+        ? reviewers.map(function mention(r) { return `@${r}`; }).join(', ')
+        : '';
+
+      const signer = this.agents()[0]?.identity ?? this.orchestrator.clientIdentity;
+      if (signer) {
+        try {
+          const scoped = this.hub.as(signer, 'planner');
+          const msg = mentions
+            ? `**HITL reminder** — ${mentions}\n\nThis discussion has been awaiting human attention for over ${Math.round(elapsed / 3600000)} hours.`
+            : `**HITL reminder**\n\nThis discussion has been awaiting human attention for over ${Math.round(elapsed / 3600000)} hours.`;
+          await scoped.discussionComment(disc.id, `${mark('hitl')}\n${msg}`);
+        } catch (err) {
+          log.warn(`reap: failed to post reminder on discussion #${disc.number}: ${err.message}`);
+        }
+      }
+
+      try {
+        await this.hub.applyDiscussionLabels(repo, disc.id, ['loreli:stale']);
+      } catch (err) {
+        log.warn(`reap: failed to label discussion #${disc.number} as stale: ${err.message}`);
+      }
+
+      log.warn(`reap: discussion #${disc.number} marked stale — HITL timeout exceeded (${Math.round(elapsed / 3600000)}h)`);
     }
   }
 

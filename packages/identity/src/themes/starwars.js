@@ -83,7 +83,7 @@ export default {
       'A new hope — the plan shines as {number}. — **{name}**',
       'The beacons are lit — the plan calls from {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Jedi Council has completed their assessment. {mentions} — the Force now guides your decision.',
       '**Human review required**\n\nThe light side has spoken. {mentions}, your wisdom is needed.',
       '**Human review required**\n\nOur review is complete. {mentions} — the final judgment is yours.',
@@ -179,7 +179,7 @@ export default {
       'The dark side is a pathway to many abilities — including {number}. — **{name}**',
       'I have foreseen it — the plan emerges as {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Sith have completed their assessment. {mentions} — your judgment is required.',
       '**Human review required**\n\nThe dark side has spoken. {mentions}, unlimited power awaits your decision.',
       '**Human review required**\n\nOur review is complete. {mentions} — everything proceeds as you decide.',

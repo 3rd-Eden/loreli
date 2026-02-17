@@ -165,7 +165,7 @@ sequenceDiagram
     Hub->>GH: closeDiscussion
 ```
 
-#### Human Merge Gate
+#### Human In The Loop (HITL)
 
 | Method | Signature | Description |
 |--------|-----------|-------------|

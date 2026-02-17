@@ -38,9 +38,9 @@ const assignments = await action.work('owner/repo');
 
 One-shot relay for non-interactive agents (codex). Polls until the agent exits, captures output, strips ANSI, and posts as a GitHub comment.
 
-#### `action.rework(repo, pr, feedback)` → Promise\<{reworkAgent, gatedAt}\>
+#### `action.rework(repo, pr, feedback)` → Promise\<{reworkAgent, hitlAt}\>
 
-Handle human feedback on a gated PR by dispatching to an existing action agent or spawning a fresh one. Renders the human gate section of the action prompt.
+Handle human feedback on an HITL PR by dispatching to an existing action agent or spawning a fresh one. Renders the HITL section of the action prompt.
 
 #### `action.claim(repo, number)` → Promise\<void\>
 
@@ -52,13 +52,15 @@ Determine who claimed an issue by parsing claim comments.
 
 ### Reactor Handlers
 
-The action workflow does not register reactor handlers. Work dispatch is triggered explicitly by the MCP tools layer via `start_work`.
+The action workflow registers a `dispatch` handler that runs on every reactor tick. It checks for unclaimed `loreli`-labeled issues and dispatches available agents. When no agents are available and unclaimed issues exist, `dispatch` auto-spawns a single action agent via `enlist()`, mirroring the `rework()` auto-spawn pattern. Humans or agents can call `add_agent` for additional capacity beyond this default.
+
+The reactive cycle is: spawn on demand, do work, get reaped when idle. On the next tick, if more work exists, another agent spawns.
 
 ## Errors
 
 | Error | When | Resolution |
 |-------|------|------------|
-| `No action agents available` | work() called with no action agents | Add an action agent first |
+| `No action agents available` | work() called with no action agents and no backends discovered | Ensure at least one backend CLI is on PATH |
 
 ## Scope Boundary
 

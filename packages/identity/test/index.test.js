@@ -1,6 +1,7 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Identity, Registry, side, display, infer, vendor, pick } from '../src/index.js';
+import { mark } from 'loreli/marker';
 import transformers from '../src/themes/transformers.js';
 
 describe('loreli/identity', function loreliIdentity() {
@@ -230,6 +231,8 @@ describe('loreli/identity', function loreliIdentity() {
           '',
           'Some content here.',
           '',
+          mark('signature'),
+          '',
           '***',
           '',
           'Power flows to the one who knows how. — **megatron-0**',
@@ -256,6 +259,8 @@ describe('loreli/identity', function loreliIdentity() {
       it('removes only the last signature when multiple exist', function doublyStamped() {
         const sig = [
           '',
+          mark('signature'),
+          '',
           '***',
           '',
           'No sacrifice, no victory. — **optimus-0**',
@@ -267,9 +272,7 @@ describe('loreli/identity', function loreliIdentity() {
 
         const body = `## Content${sig}${sig}`;
         const once = Identity.strip(body);
-        // First strip removes the second signature
         assert.ok(once.includes('| Agent | Model |'), 'Should still have one signature');
-        // Second strip removes the remaining one
         const clean = Identity.strip(once);
         assert.ok(!clean.includes('| Agent | Model |'), 'Should have no signatures');
         assert.equal(clean, '## Content');
@@ -343,6 +346,61 @@ describe('loreli/identity', function loreliIdentity() {
         assert.strictEqual(id.provider, 'google');
         // 'google' char-code sum = 103+111+111+103+108+101 = 637, odd → yin
         assert.strictEqual(id.faction, transformers.yin.faction);
+      });
+
+      it('skips names in the taken set', function skipsTaken() {
+        const taken = new Set([`${transformers.yang.names[0]}-0`]);
+        const id = registry.acquire('transformers', 'openai', undefined, taken);
+        assert.notEqual(id.character, transformers.yang.names[0],
+          'Should skip the first character because it is taken');
+        assert.equal(id.character, transformers.yang.names[1],
+          'Should advance to the second character');
+      });
+
+      it('skips multiple taken names across characters', function skipsMultiple() {
+        const taken = new Set([
+          `${transformers.yang.names[0]}-0`,
+          `${transformers.yang.names[1]}-0`
+        ]);
+        const id = registry.acquire('transformers', 'openai', undefined, taken);
+        assert.equal(id.character, transformers.yang.names[2],
+          'Should skip first two taken characters');
+      });
+
+      it('bumps instance when the taken name at that character is skipped', function bumpsInstance() {
+        const char = transformers.yang.names[0];
+        const taken = new Set([`${char}-0`]);
+        // First acquire: cursor starts at char[0] (optimus), sees optimus-0
+        // is taken, bumps optimus usage to 1, advances cursor, assigns char[1].
+        registry.acquire('transformers', 'openai', undefined, taken);
+        // Consume characters [2]–[9] (8 more acquires)
+        for (let i = 0; i < 8; i++) registry.acquire('transformers', 'openai');
+        // The cursor now wraps to char[0] again. Usage was bumped to 1
+        // during the skip, so this acquire produces char[0]-1 (not -0).
+        const id = registry.acquire('transformers', 'openai');
+        assert.equal(id.character, char);
+        assert.equal(id.instance, 1, 'Should use instance 1 since instance 0 was taken');
+      });
+
+      it('works normally when taken set is null', function nullTaken() {
+        const id = registry.acquire('transformers', 'openai', undefined, null);
+        assert.ok(id instanceof Identity);
+        assert.equal(id.character, transformers.yang.names[0]);
+      });
+
+      it('works normally when taken set is empty', function emptyTaken() {
+        const id = registry.acquire('transformers', 'openai', undefined, new Set());
+        assert.ok(id instanceof Identity);
+        assert.equal(id.character, transformers.yang.names[0]);
+      });
+
+      it('handles all characters at instance 0 being taken', function allTakenInstance0() {
+        const taken = new Set(
+          transformers.yang.names.map(function inst0(n) { return `${n}-0`; })
+        );
+        const id = registry.acquire('transformers', 'openai', undefined, taken);
+        assert.equal(id.instance, 1,
+          'Should advance to instance 1 when all instance-0 names are taken');
       });
     });
 
@@ -863,21 +921,21 @@ describe('loreli/identity', function loreliIdentity() {
       });
     });
 
-    describe('#gate', function gateMethod() {
+    describe('#hitl', function hitlMethod() {
       it('returns a string', function returnsString() {
         const id = new Identity({ name: 'optimus', instance: 0, faction: 'autobots', provider: 'openai', model: 'gpt-4o', theme: 'transformers' });
-        assert.equal(typeof id.gate('@reviewer1'), 'string');
+        assert.equal(typeof id.hitl('@reviewer1'), 'string');
       });
 
       it('preserves the reviewer mentions', function preservesMentions() {
         const id = new Identity({ name: 'optimus', instance: 0, faction: 'autobots', provider: 'openai', model: 'gpt-4o', theme: 'transformers' });
-        assert.ok(id.gate('@alice, @bob').includes('@alice'));
-        assert.ok(id.gate('@alice, @bob').includes('@bob'));
+        assert.ok(id.hitl('@alice, @bob').includes('@alice'));
+        assert.ok(id.hitl('@alice, @bob').includes('@bob'));
       });
 
       it('includes the Human review required header', function hasHeader() {
         const id = new Identity({ name: 'optimus', instance: 0, faction: 'autobots', provider: 'openai', model: 'gpt-4o', theme: 'transformers' });
-        assert.ok(id.gate('@reviewer').includes('**Human review required**'));
+        assert.ok(id.hitl('@reviewer').includes('**Human review required**'));
       });
 
       it('works for all themes', function allThemes() {
@@ -885,14 +943,14 @@ describe('loreli/identity', function loreliIdentity() {
         for (const theme of ALL_THEMES) {
           const yang = reg.acquire(theme, 'openai');
           const yin = reg.acquire(theme, 'anthropic');
-          assert.ok(yang.gate('@r').length > 0, `${theme} yang gate should be non-empty`);
-          assert.ok(yin.gate('@r').length > 0, `${theme} yin gate should be non-empty`);
+          assert.ok(yang.hitl('@r').length > 0, `${theme} yang hitl should be non-empty`);
+          assert.ok(yin.hitl('@r').length > 0, `${theme} yin hitl should be non-empty`);
         }
       });
 
       it('returns fallback for unknown theme', function fallback() {
         const id = new Identity({ name: 'test', instance: 0, faction: 'x', provider: 'openai', model: '', theme: 'nosuchtheme' });
-        const result = id.gate('@reviewer');
+        const result = id.hitl('@reviewer');
         assert.ok(result.includes('**Human review required**'));
         assert.ok(result.includes('@reviewer'));
       });
@@ -949,14 +1007,14 @@ describe('loreli/identity', function loreliIdentity() {
         }
       });
 
-      it('each faction has at least 10 gate messages', function gateMessages() {
+      it('each faction has at least 10 hitl messages', function hitlMessages() {
         const reg = new Registry();
         for (const theme of ALL_THEMES) {
           const yang = reg.acquire(theme, 'openai');
           const yin = reg.acquire(theme, 'anthropic');
           for (let i = 0; i < 10; i++) {
-            assert.equal(typeof yang.gate('@r'), 'string');
-            assert.equal(typeof yin.gate('@r'), 'string');
+            assert.equal(typeof yang.hitl('@r'), 'string');
+            assert.equal(typeof yin.hitl('@r'), 'string');
           }
         }
       });

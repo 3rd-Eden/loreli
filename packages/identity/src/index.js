@@ -49,7 +49,7 @@ export function display(model) {
  * @property {string[]} claims - Themed claim messages (use `{name}` placeholder).
  * @property {string[]} approvals - Themed approval messages (use `{name}` placeholder).
  * @property {string[]} releases - Themed release messages (use `{name}` placeholder).
- * @property {string[]} gates - Themed human gate messages (use `{mentions}` placeholder).
+ * @property {string[]} hitl - Themed Human In The Loop messages (use `{mentions}` placeholder).
  * @property {string[]} promotions - Themed promotion messages (use `{name}` and `{number}` placeholders).
  */
 
@@ -305,18 +305,18 @@ export class Identity {
   }
 
   /**
-   * Pick a random themed human gate message for this identity's faction.
+   * Pick a random themed Human In The Loop message for this identity's faction.
    * The `{mentions}` placeholder is replaced with the provided reviewer
    * mentions string. The `**Human review required**` header is always
    * preserved for human readability.
    *
    * @param {string} mentions - Reviewer mentions (e.g. '@alice, @bob').
-   * @returns {string} A themed gate message with header and mentions.
+   * @returns {string} A themed HITL message with header and mentions.
    */
-  gate(mentions) {
+  hitl(mentions) {
     const data = themes[this.theme];
     const faction = data?.[side(this.provider)];
-    const arr = faction?.gates;
+    const arr = faction?.hitl;
 
     if (!arr?.length) {
       return `**Human review required**\n\nAgent review is complete. ${mentions} — please review and merge when satisfied.`;
@@ -347,28 +347,13 @@ export class Identity {
 
   /**
    * Remove the trailing Loreli signature block from a body string.
-   *
-   * Uses the machine-readable `loreli:signature` marker when present.
-   * Falls back to the legacy `***` + table-header heuristic for
-   * content created before the marker migration.
+   * Detects the machine-readable `loreli:signature` marker.
    *
    * @param {string} body - Content that may end with a signature.
    * @returns {string} Content with trailing signature removed.
    */
   static strip(body) {
-    // Prefer marker-based detection
     if (has(body, 'signature')) return stripMarker(body, 'signature');
-
-    // Legacy fallback for pre-marker signatures
-    const parts = body.split('\n***\n');
-    if (parts.length < 2) return body;
-
-    const tail = parts.at(-1);
-    if (tail.includes('| Agent | Model | Provider | Faction | Role | Version |')) {
-      parts.pop();
-      return parts.join('\n***\n').trimEnd();
-    }
-
     return body;
   }
 
@@ -446,30 +431,55 @@ export class Registry {
    * been used once, the instance counter increments and the cycle
    * starts again (e.g. optimus-0, then optimus-1).
    *
+   * When a `taken` set is provided, names already claimed by other
+   * participants (discovered from GitHub claim comments and PR
+   * branches) are skipped. This prevents identity collisions in a
+   * distributed multi-participant setup at zero API cost — the
+   * taken set is populated as a side effect of data the reactor
+   * already fetches.
+   *
    * @param {string} theme - Theme name ('transformers', 'pokemon', etc.).
    * @param {string} provider - AI provider ('openai' | 'anthropic').
    * @param {string} [model] - Model identifier.
+   * @param {Set<string>} [taken] - Names already in use by other participants.
    * @returns {Identity} The assigned identity.
    * @throws {Error} If theme or provider is unknown.
    */
-  acquire(theme, provider, model) {
+  acquire(theme, provider, model, taken) {
     const data = themes[theme];
     if (!data) throw new Error(`Unknown theme: "${theme}". Valid: ${Object.keys(themes).join(', ')}`);
 
     const resolved = side(provider);
     const { faction, names } = data[resolved];
     const cursorKey = `${theme}:${resolved}`;
-    const cursor = this.cursors.get(cursorKey) ?? 0;
-    const charIndex = cursor % names.length;
-    const character = names[charIndex];
+    let cursor = this.cursors.get(cursorKey) ?? 0;
 
-    // Track usage for instance numbering
-    const usageKey = `${theme}:${resolved}:${character}`;
-    const instance = this.usage.get(usageKey) ?? 0;
-    this.usage.set(usageKey, instance + 1);
+    // Try characters round-robin, skipping names taken by other
+    // participants. Each skip advances the cursor and bumps the
+    // character's usage so its next candidate gets a higher instance.
+    const maxAttempts = names.length * 10;
+    let character, instance;
 
-    // Advance cursor
-    this.cursors.set(cursorKey, cursor + 1);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const charIndex = cursor % names.length;
+      character = names[charIndex];
+
+      const usageKey = `${theme}:${resolved}:${character}`;
+      instance = this.usage.get(usageKey) ?? 0;
+      const candidate = `${character}-${instance}`;
+
+      if (!taken?.has(candidate)) {
+        this.usage.set(usageKey, instance + 1);
+        this.cursors.set(cursorKey, cursor + 1);
+        break;
+      }
+
+      // Name taken externally — bump usage so next attempt at this
+      // character gets a higher instance, and advance cursor to try
+      // a different character first.
+      this.usage.set(usageKey, instance + 1);
+      cursor++;
+    }
 
     const identity = new Identity({
       name: character,

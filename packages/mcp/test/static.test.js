@@ -61,7 +61,7 @@ describe('tool aggregation', function toolAggregation() {
     assert.ok(Object.hasOwn(tools, 'environment'));
     assert.ok(Object.hasOwn(tools, 'add_agent'));
     assert.ok(Object.hasOwn(tools, 'team_status'));
-    assert.ok(Object.hasOwn(tools, 'gate'));
+    assert.ok(Object.hasOwn(tools, 'hitl'));
     assert.ok(Object.hasOwn(tools, 'watch'));
     // Agent tools (consolidated)
     assert.ok(Object.hasOwn(tools, 'plan'));

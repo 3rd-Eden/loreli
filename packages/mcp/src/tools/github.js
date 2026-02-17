@@ -363,6 +363,18 @@ export default {
           labels
         });
 
+        // Persist the PR number in the agent's task so subsequent
+        // comment tool calls target the PR instead of the issue.
+        if (ctx.sessionId && ctx.storage && ctx.agentName) {
+          try {
+            const session = await ctx.storage.load(ctx.sessionId, ctx.agentName);
+            if (session?.task) {
+              session.task.pr = pr.number;
+              await ctx.storage.save(ctx.sessionId, ctx.agentName, session);
+            }
+          } catch (err) { log.debug(`pr/create: task update failed: ${err.message}`); }
+        }
+
         log.info(`pr/create: "${args.title}" → PR #${pr.number}`);
         return {
           content: [{ type: 'text', text: `Created PR #${pr.number}: ${args.title}\nURL: ${pr.url}` }]
@@ -425,13 +437,17 @@ export default {
       'agent stamp is applied automatically.',
       '',
       'Set claim=true to claim the current issue. When claim is true, the body is ignored —',
-      'a themed claim message with a machine-readable marker is posted on the issue.'
+      'a themed claim message with a machine-readable marker is posted on the issue.',
+      '',
+      'Set risk=true for a risk assessment verdict. Requires level: LOW, MEDIUM, or CRITICAL.'
     ].join('\n'),
     schema: {
       type: 'object',
       properties: {
         body: { type: 'string', description: 'Comment body text (ignored when claim=true).' },
-        claim: { type: 'boolean', description: 'Post a claim comment instead of a freeform comment.' }
+        claim: { type: 'boolean', description: 'Post a claim comment instead of a freeform comment.' },
+        risk: { type: 'boolean', description: 'If true, this is a risk assessment verdict. Requires level.' },
+        level: { type: 'string', enum: ['LOW', 'MEDIUM', 'CRITICAL'], description: 'Risk level (required when risk is true).' }
       },
       required: []
     },
@@ -444,6 +460,13 @@ export default {
     async exec(args, ctx) {
       if (!args.claim && !args.body) {
         return { content: [{ type: 'text', text: 'body is required (or set claim=true).' }], isError: true };
+      }
+
+      if (args.risk) {
+        const level = args.level?.toUpperCase();
+        if (!['LOW', 'MEDIUM', 'CRITICAL'].includes(level)) {
+          return { content: [{ type: 'text', text: 'risk requires level: LOW, MEDIUM, or CRITICAL.' }], isError: true };
+        }
       }
 
       if (!ctx.hub) {
@@ -483,7 +506,26 @@ export default {
         };
       }
 
-      await scoped.comment(agent.repo, number, args.body);
+      let body = args.body;
+      if (args.risk) {
+        const level = args.level?.toUpperCase();
+        body = `${mark('risk', { level })}\n${body}`;
+      }
+
+      await scoped.comment(agent.repo, number, body);
+
+      // Apply a filterable risk label when posting a risk verdict
+      if (args.risk) {
+        const level = args.level?.toUpperCase();
+        const label = `loreli:${level.toLowerCase()}-risk`;
+        const color = { LOW: '0e8a16', MEDIUM: 'fbca04', CRITICAL: 'e11d48' }[level];
+        try {
+          await ctx.hub.ensure(agent.repo, [{ name: label, color, description: `Risk: ${level}` }]);
+          await ctx.hub.label(agent.repo, number, [label]);
+        } catch (err) {
+          log.warn(`comment: failed to apply risk label ${label}: ${err.message}`);
+        }
+      }
 
       log.info(`comment: #${number} on ${agent.repo}`);
       return {

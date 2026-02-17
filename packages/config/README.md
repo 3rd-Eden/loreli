@@ -118,11 +118,11 @@ theme: transformers          # string or list: transformers | pokemon | marvel |
 #   - pokemon
 #   - marvel
 
-# --- Merge gate ---
+# --- Merge / HITL ---
 reviewers: []                # GitHub usernames; empty = auto-merge
 merge:
   method: squash             # squash | merge | rebase
-  gate: auto                 # auto | human (inferred from reviewers if omitted)
+  hitl: false                # false = auto-merge, true = human reviewers (inferred from reviewers if omitted)
   base: main                 # default PR base branch
 
 # --- Agent defaults ---
@@ -157,6 +157,17 @@ agents:
 #         openai: gpt-5.2-pro
 #     env:
 #       OPENAI_BASE_URL: https://your-proxy.example.com/v1
+
+# --- Scaling ---
+scaling:
+  maxAgents: 8               # global cap across all roles
+  maxPerRole:
+    action: 3
+    reviewer: 2
+    risk: 3
+    planner: 1
+  maxPerTick: 2              # max new agents per reactor tick
+  cooldown: 30s              # minimum time between spawns for the same role
 
 # --- Timeouts (ms) ---
 timeouts:
@@ -196,8 +207,15 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `backends.cursor.models.powerful.anthropic` | `opus-4.6-thinking` | Cursor powerful anthropic |
 | `backends.{name}.env` | *(none)* | Backend-specific env var overrides (flat string map) |
 | `agents.disallowedTools` | `['gh', 'curl']` | Commands agents cannot execute |
+| `scaling.maxAgents` | `8` | Global cap — max agents across all roles |
+| `scaling.maxPerRole.action` | `3` | Max action agents |
+| `scaling.maxPerRole.reviewer` | `2` | Max reviewer agents |
+| `scaling.maxPerRole.risk` | `3` | Max risk agents |
+| `scaling.maxPerRole.planner` | `1` | Max planner agents |
+| `scaling.maxPerTick` | `2` | Max new agents spawned per reactor tick |
+| `scaling.cooldown` | `30000` | Min time between spawns for same role (ms) |
 | `merge.method` | `squash` | PR merge method |
-| `merge.gate` | `auto` | Merge gate mode |
+| `merge.hitl` | `false` | HITL mode: `false` = auto-merge, `true` = human reviewers |
 | `merge.base` | `main` | Default PR base branch |
 | `timeouts.stall` | `600000` | Agent stall detection (ms) |
 | `timeouts.shutdown` | `60000` | Graceful shutdown timeout (ms) |

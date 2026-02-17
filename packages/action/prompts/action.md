@@ -69,8 +69,8 @@ Address each item:
 3. Use the **comment** tool to post: "@{{reviewer}} Changes addressed, ready for re-review."
 {{/reviewFeedback}}
 
-{{#humanGate}}
-## Human Review Feedback
+{{#hitl}}
+## Human In The Loop Feedback
 
 A human reviewer has provided feedback on your PR. Their comments are below:
 
@@ -84,4 +84,4 @@ Address each comment carefully:
 2. Push your commits.
 3. Use the **comment** tool to post: "@{{reviewer}} Changes addressed, ready for re-review."
 4. Do **not** merge — the human reviewer will merge when satisfied.
-{{/humanGate}}
+{{/hitl}}

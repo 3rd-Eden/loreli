@@ -355,8 +355,7 @@ export async function prepare(cwd, context) {
   // Without this, MCP configs, prompts, and deny scripts would pollute
   // the target repository's git history.
   const gitignore = [
-    '.mcp.json', '.codex/', '.cursor/', '.claude/',
-    '.loreli/', '.loreli-prompt-*', '.loreli-task-*', '.loreli-mcp-ready'
+    '.mcp.json', '.codex/', '.cursor/', '.claude/', '.loreli/'
   ].join('\n') + '\n';
 
   const writes = [
@@ -572,6 +571,25 @@ export async function reset(cwd, name, issue) {
 }
 
 /**
+ * Checkout a remote branch in a workspace.
+ *
+ * Fetches origin, discards local changes, and checks out the given
+ * remote branch. Used by the review workflow to place reviewer agents
+ * on the PR's head branch so they can browse the actual code.
+ *
+ * @param {string} cwd - Workspace directory path.
+ * @param {string} branch - Remote branch name (e.g. 'megatron-0/issue-42').
+ * @returns {Promise<void>}
+ */
+export async function checkout(cwd, branch) {
+  await run('git', ['-C', cwd, 'fetch', 'origin']);
+  await run('git', ['-C', cwd, 'checkout', '--', '.']);
+  try { await run('git', ['-C', cwd, 'clean', '-fd']); } catch { /* ok */ }
+  await run('git', ['-C', cwd, 'checkout', '-B', branch, `origin/${branch}`]);
+  await run('git', ['-C', cwd, 'branch', '-f', 'main', 'origin/main']);
+}
+
+/**
  * Check if a workspace has uncommitted or untracked changes.
  *
  * Uses `git status --porcelain` — any output means there are changes.
@@ -595,7 +613,14 @@ export async function commitAndPush(cwd, message) {
   // them so the commit diff ONLY contains agent-authored work — no
   // deletions, no modifications to config files. This avoids reviewer
   // agents flagging scaffolding changes as "scope violations."
-  const scaffolding = ['.mcp.json', '.codex', '.cursor', '.claude', '.loreli', '.gitignore', '.loreli-prompt-*', '.loreli-task-*', '.loreli-mcp-ready'];
+  // Legacy root-level patterns (.loreli-prompt-*, .loreli-task-*,
+  // .loreli-mcp-ready) kept for repos where a previous run leaked
+  // these into main. git reset HEAD -- .loreli only covers the
+  // directory, not root-level files with a .loreli- prefix.
+  const scaffolding = [
+    '.mcp.json', '.codex', '.cursor', '.claude', '.loreli', '.gitignore',
+    '.loreli-prompt-*', '.loreli-task-*', '.loreli-mcp-ready'
+  ];
   for (const pattern of scaffolding) {
     try {
       await run('git', ['-C', cwd, 'reset', 'HEAD', '--', pattern]);

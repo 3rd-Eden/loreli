@@ -1,4 +1,5 @@
 import { check } from 'loreli/config';
+import { has } from 'loreli/marker';
 
 export default {
   team_status: {
@@ -78,37 +79,41 @@ export default {
         }
       }
 
-      // --- Awaiting human review (from storage) ---
-      const sessions = ctx.storage?.sessions ? await ctx.storage.sessions() : [];
-      const gated = [];
-
-      for (const sid of sessions) {
-        const agentNames = ctx.storage?.agents ? await ctx.storage.agents(sid) : [];
-        for (const name of agentNames) {
-          let data;
-          try {
-            data = await ctx.storage.load(sid, name);
-          } catch { continue; }
-
-          if (data?.state === 'awaiting_human') {
-            const elapsed = data.gatedAt
-              ? Math.round((Date.now() - new Date(data.gatedAt).getTime()) / 60000)
-              : 0;
-            gated.push({
-              session: sid,
-              name: data.identity?.name ?? name,
-              reviewers: data.reviewers ?? [],
-              waiting: `${elapsed}m`
+      // --- Awaiting human review (from GitHub) ---
+      // Derive HITL state from GitHub labels and markers instead of local
+      // session storage. Any participant can see PRs awaiting human
+      // attention via the loreli:needs-attention label and hitl marker.
+      if (ctx.hub && repo) {
+        try {
+          const needsAttention = (await ctx.hub.pulls(repo, { state: 'open' }))
+            .filter(function isGated(pr) {
+              return pr.labels?.some(function isNA(l) {
+                return (l.name ?? l) === 'loreli:needs-attention';
+              });
             });
-          }
-        }
-      }
 
-      if (gated.length) {
-        lines.push('', `Awaiting human review: ${gated.length}`);
-        for (const g of gated) {
-          lines.push(`  ${g.name} — reviewers: ${g.reviewers.join(', ')} — waiting: ${g.waiting}`);
-        }
+          if (needsAttention.length) {
+            lines.push('', `Awaiting human review: ${needsAttention.length}`);
+            for (const pr of needsAttention) {
+              let elapsed = 0;
+              try {
+                const comments = await ctx.hub.comments(repo, pr.number);
+                const hitlComment = comments.find(function isHitl(c) {
+                  return has(c.body, 'hitl');
+                });
+                if (hitlComment) {
+                  const ts = hitlComment.created ?? hitlComment.created_at;
+                  elapsed = Math.round((Date.now() - new Date(ts).getTime()) / 60000);
+                }
+              } catch { /* best-effort */ }
+
+              // Extract reviewers from PR requested_reviewers if available
+              const reviewers = pr.requested_reviewers?.map(function name(r) { return r.login ?? r; }) ?? [];
+
+              lines.push(`  PR #${pr.number}: ${pr.title} — reviewers: ${reviewers.join(', ') || 'none'} — waiting: ${elapsed}m`);
+            }
+          }
+        } catch { /* best-effort — fall through */ }
       }
 
       // --- Rate Limit ---

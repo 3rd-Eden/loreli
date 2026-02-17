@@ -4,7 +4,7 @@
  * @type {Set<string>}
  */
 export const STATES = new Set([
-  'spawned', 'working', 'standby', 'reviewing', 'awaiting_human', 'dormant'
+  'spawned', 'working', 'standby', 'reviewing', 'awaiting_hitl', 'dormant'
 ]);
 
 /**
@@ -15,17 +15,17 @@ export const STATES = new Set([
  *
  * Inspired by claude-code-teams-mcp's `_STATUS_ORDER` pattern, but
  * using an explicit graph instead of linear ordering because agent
- * states have branching paths (e.g. working -> awaiting_human vs
+ * states have branching paths (e.g. working -> awaiting_hitl vs
  * working -> dormant).
  *
  * @type {Record<string, Set<string>>}
  */
 export const TRANSITIONS = {
   spawned: new Set(['working', 'standby', 'dormant']),
-  working: new Set(['standby', 'reviewing', 'awaiting_human', 'dormant']),
-  standby: new Set(['working', 'reviewing', 'awaiting_human', 'dormant']),
-  reviewing: new Set(['working', 'standby', 'awaiting_human', 'dormant']),
-  awaiting_human: new Set(['working', 'standby', 'dormant']),
+  working: new Set(['standby', 'reviewing', 'awaiting_hitl', 'dormant']),
+  standby: new Set(['working', 'reviewing', 'awaiting_hitl', 'dormant']),
+  reviewing: new Set(['working', 'standby', 'awaiting_hitl', 'dormant']),
+  awaiting_hitl: new Set(['working', 'standby', 'dormant']),
   dormant: new Set([])
 };
 
@@ -80,14 +80,14 @@ export class Session {
     /** @type {object|null} Dynamic task context from latest dispatch. */
     this.task = null;
 
-    /** @type {string[]} Human reviewers assigned during the merge gate. */
+    /** @type {string[]} Human reviewers assigned during HITL. */
     this.reviewers = [];
 
     /** @type {Array<{name: string, provider: string, timestamp: string}>} Agent approval records. */
     this.agentApprovals = [];
 
-    /** @type {string|null} ISO timestamp when human gate was activated. */
-    this.gatedAt = null;
+    /** @type {string|null} ISO timestamp when HITL was activated. */
+    this.hitlAt = null;
   }
 
   /**
@@ -97,7 +97,7 @@ export class Session {
    * transitions throw an error to catch bugs where agents are moved
    * to impossible states (e.g. dormant -> working without re-spawn).
    *
-   * @param {string} next - New state (spawned | working | standby | reviewing | awaiting_human | dormant).
+   * @param {string} next - New state (spawned | working | standby | reviewing | awaiting_hitl | dormant).
    * @throws {Error} If the transition is invalid.
    */
   transition(next) {
@@ -147,7 +147,7 @@ export class Session {
       task: this.task,
       reviewers: this.reviewers,
       agentApprovals: this.agentApprovals,
-      gatedAt: this.gatedAt
+      hitlAt: this.hitlAt
     };
   }
 

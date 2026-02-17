@@ -1,6 +1,11 @@
+import ms from 'ms';
+
 /**
  * Built-in defaults for every configurable value in Loreli.
  * This is the lowest-priority layer in the resolution chain.
+ *
+ * Duration values use human-readable strings converted via `ms()`
+ * at module load time. All exported values are milliseconds.
  *
  * @type {object}
  */
@@ -10,13 +15,16 @@ export default {
   model: 'balanced',
   merge: {
     method: 'squash',
-    gate: 'auto',
+    hitl: false,
     base: 'main'
   },
+  hitl: {
+    timeout: ms('3d')
+  },
   timeouts: {
-    stall: 600000,
-    shutdown: 60000,
-    poll: 2000
+    stall: ms('10m'),
+    shutdown: ms('1m'),
+    poll: ms('2s')
   },
   log: {
     level: 'info',
@@ -28,8 +36,22 @@ export default {
     extra: []
   },
   watch: {
-    interval: 60000,
-    maxRounds: 3
+    interval: ms('1m'),
+    maxRounds: 7
+  },
+  review: {
+    skipRiskAssessment: false
+  },
+  scaling: {
+    maxAgents: 8,
+    maxPerRole: {
+      action: 3,
+      reviewer: 2,
+      risk: 3,
+      planner: 1
+    },
+    maxPerTick: 2,
+    cooldown: ms('30s')
   },
   tmux: {
     session: 'loreli',

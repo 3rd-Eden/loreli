@@ -2,7 +2,7 @@ import bootstrap from './bootstrap.js';
 import agents from './agents.js';
 import work from './work.js';
 import status from './status.js';
-import gate from './gate.js';
+import hitl from './hitl.js';
 import github from './github.js';
 
 /**
@@ -11,6 +11,6 @@ import github from './github.js';
  * @returns {Record<string, object>} Map of tool name to tool definition.
  */
 export function allTools() {
-  return { ...bootstrap, ...agents, ...work, ...status, ...gate, ...github };
+  return { ...bootstrap, ...agents, ...work, ...status, ...hitl, ...github };
 }
 

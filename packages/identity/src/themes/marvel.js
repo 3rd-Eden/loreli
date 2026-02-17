@@ -83,14 +83,14 @@ export default {
       'A hero is born — the plan takes form as {number}. — **{name}**',
       'We are Groot — and this plan grows into {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Avengers have completed their assessment. {mentions} — assemble and deliver the final verdict.',
       '**Human review required**\n\nEarth\'s mightiest developers have done their part. {mentions}, the final call is yours.',
       '**Human review required**\n\nAvengers protocol complete. {mentions} — your review is requested.',
       '**Human review required**\n\nWhatever we could do, we did. {mentions}, deliver the human verdict.',
       '**Human review required**\n\nThe team has assembled and reviewed. {mentions} — the final judgment awaits.',
       '**Human review required**\n\nWe don\'t trade lives, but we do trade reviews. {mentions}, your turn.',
-      '**Human review required**\n\nAvengers have signed off. {mentions} — assemble for the human gate.',
+      '**Human review required**\n\nAvengers have signed off. {mentions} — assemble for the HITL.',
       '**Human review required**\n\nMission assessment complete. {mentions} — the final approval is yours.',
       '**Human review required**\n\nWe\'ve done our part. {mentions} — the sun will shine on your verdict.',
       '**Human review required**\n\nHigher, further, faster — we\'ve reached the gate. {mentions}, deliver the final word.'
@@ -179,16 +179,16 @@ export default {
       'The school has spoken — the plan graduates to {number}. — **{name}**',
       'Hope springs eternal — the plan takes shape as {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe X-Men have completed their assessment. {mentions} — deliver the final verdict.',
-      '**Human review required**\n\nMutant protocol complete. {mentions}, the human gate awaits your judgment.',
+      '**Human review required**\n\nMutant protocol complete. {mentions}, the HITL awaits your judgment.',
       '**Human review required**\n\nThe danger room has spoken. {mentions} — your review is requested.',
       '**Human review required**\n\nThe dream of clean code needs your seal. {mentions}, assemble.',
       '**Human review required**\n\nCerebro has processed our review. {mentions} — the final call is yours.',
       '**Human review required**\n\nThe school has done its part. {mentions} — the human verdict awaits.',
       '**Human review required**\n\nWe are not the next step — we\'ve reached the gate. {mentions}, deliver the final word.',
       '**Human review required**\n\nX-Men have signed off. {mentions} — the brotherhood awaits your judgment.',
-      '**Human review required**\n\nMutation has done its work. {mentions} — the human gate is yours.',
+      '**Human review required**\n\nMutation has done its work. {mentions} — the HITL is yours.',
       '**Human review required**\n\nThe phoenix has risen. {mentions} — deliver the final verdict.'
     ]
   }

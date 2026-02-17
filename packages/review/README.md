@@ -1,10 +1,21 @@
 # loreli/review
 
-Review workflow for Loreli's orchestration pipeline. Extends the `Workflow` base class to manage reviewer agents — PR scanning, review feedback forwarding, merge/gate landing, stalemate escalation, and the signoff protocol.
+Review workflow for Loreli's orchestration pipeline. Extends the `Workflow` base class to manage reviewer agents — PR scanning, review feedback forwarding, merge/HITL landing, stalemate escalation, and the signoff protocol.
 
 ## Research Findings
 
 No existing npm packages cover adversarial cross-provider PR review with automated merge gating. This is domain-specific to Loreli's yin/yang agent model.
+
+## Risk Gate
+
+ReviewWorkflow's `scan()` uses a **label gate** to wait for risk assessment before dispatching reviewers. The `loreli/risk` package runs first in the reactor chain, applying `loreli:low-risk`, `loreli:medium-risk`, or `loreli:critical-risk` labels to each PR. Only PRs with a risk label pass through to reviewer dispatch.
+
+- **No risk label** — PR is skipped (still awaiting risk assessment).
+- **`loreli:low-risk`** — Normal reviewer dispatch.
+- **`loreli:medium-risk`** — Reviewer dispatched with risk context attached to the prompt.
+- **`loreli:critical-risk`** — PR added to `_completed` immediately; HITL escalation is handled by `loreli/risk`.
+
+Setting `review.skipRiskAssessment: true` in `loreli.yml` disables the label gate entirely.
 
 ## API Reference
 
@@ -27,7 +38,7 @@ const review = new ReviewWorkflow(orchestrator, hub);
 
 #### `review.scan(repo)` → Promise\<Array\<{pr, reviewer}\>\>
 
-Scan for new PRs created by action agents and dispatch opposing-provider reviewers. Uses branch naming convention (`{agentName}/issue-{number}`) to match PRs to agents.
+Scan for new PRs created by action agents and dispatch opposing-provider reviewers. Uses branch naming convention (`{agentName}/issue-{number}`) to match PRs to agents. Requires a risk label on the PR unless `skipRiskAssessment` is true.
 
 #### `review.forward(repo)` → Promise\<Array\<{pr, action}\>\>
 
@@ -35,11 +46,11 @@ Poll for `REQUEST_CHANGES` reviews on tracked PRs and relay feedback to the acti
 
 #### `review.land(repo)` → Promise\<Array\<{pr, merged, gated}\>\>
 
-Detect approved reviews and auto-merge or trigger human gate. Requires cross-provider approval — same-provider approval is not sufficient.
+Detect approved reviews and auto-merge or trigger HITL. Requires cross-provider approval — same-provider approval is not sufficient.
 
-#### `review.gate(repo, pr)` → Promise\<{gatedAt, reviewers}\>
+#### `review.hitl(repo, pr)` → Promise\<{hitlAt, reviewers}\>
 
-Activate the human merge gate for a PR. Requests review from configured humans, kills active agents, and records the gate timestamp.
+Activate Human In The Loop (HITL) for a PR. Requests review from configured humans, kills active agents, and records the HITL timestamp.
 
 #### `review.signoff(repo, number, identity, role)` → Promise\<void\>
 
@@ -47,23 +58,23 @@ Post an approval comment using the hub's scoped identity.
 
 ### Reactor Handlers
 
-The review workflow registers three handlers with the orchestrator's tick loop:
+The review workflow registers four handlers with the orchestrator's tick loop:
 
 ```js
 review.reactor()
-// → { scan: fn, forward: fn, land: fn }
+// → { scan: fn, forward: fn, land: fn, 'review-reap': fn }
 ```
 
-These are called sequentially on every tick to drive the PR lifecycle.
+These are called sequentially on every tick to drive the PR lifecycle. Risk handlers (`loreli/risk`) must be registered **before** review handlers so labels are applied before `scan()` checks for them.
 
 ## Errors
 
 | Error | When | Resolution |
 |-------|------|------------|
-| `No reviewers configured for human gate` | gate() called without human reviewers | Configure reviewers in loreli.yml |
+| `No reviewers configured for HITL` | hitl() called without human reviewers | Configure reviewers in loreli.yml |
 
 ## Scope Boundary
 
-**In scope**: PR scanning, review dispatch, feedback forwarding, merge landing, human gate, stalemate escalation, signoff protocol, reviewer prompt rendering.
+**In scope**: PR scanning (with risk label gate), review dispatch, feedback forwarding, merge landing, HITL, stalemate escalation, signoff protocol, reviewer prompt rendering.
 
-**Out of scope**: Issue claiming (action package), planning (planner package), agent lifecycle (orchestrator).
+**Out of scope**: Risk assessment (risk package), issue claiming (action package), planning (planner package), agent lifecycle (orchestrator).

@@ -62,6 +62,29 @@ Create and spawn a new agent via the Factory.
 
 Record a heartbeat timestamp for an agent. Resets the stall timer.
 
+### Scaling
+
+#### `orchestrator.scale(repo)` → Promise\<Array\<{role, agent}\>\>
+
+Demand-driven scaling: collect demand signals from all registered workflows, then spawn agents to fill deficits — respecting global caps, per-role caps, rate limits, and cooldowns.
+
+Runs after all workflow handlers in the reactor chain so demand signals reflect the latest hydrated state. Spawns are capped by `maxPerTick` to avoid resource spikes.
+
+**Priority order**: reviewer > risk > action > planner. Reviewers unblock merges, risk unblocks reviewers, so they are filled first when at the global cap.
+
+**Provider alternation**: When spawning multiple agents for a role, providers are alternated (yin/yang) to maintain adversarial diversity.
+
+**Interactive preference**: For reviewer roles, `preferInteractive()` is used to select long-lived backends (Claude, Cursor) over one-shot backends (Codex), avoiding the spawn/exit/re-dispatch cycle.
+
+```js
+const spawned = await orchestrator.scale('owner/repo');
+// [{ role: 'reviewer', agent: 'jazz-0' }, { role: 'action', agent: 'optimus-1' }]
+```
+
+#### `orchestrator.workflows` → Map\<string, Workflow\>
+
+Map of role name to workflow instance. Populated during bootstrap. Used by `scale()` to collect demand signals.
+
 ### Reactor (Polling Loop)
 
 #### `orchestrator.register(name, handler)` → void
@@ -115,6 +138,6 @@ Role packages subscribe to these events via their `events()` method on the Workf
 
 ## Scope Boundary
 
-**In scope**: Agent lifecycle (spawn, shutdown, kill), reactor polling, stall detection, activity tracking, event emission.
+**In scope**: Agent lifecycle (spawn, shutdown, kill), reactor polling, stall detection, activity tracking, event emission, demand-driven scaling.
 
 **Out of scope**: Role-specific logic (claiming, reviewing, planning), GitHub comments, prompt rendering, workspace preparation.

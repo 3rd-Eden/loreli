@@ -50,6 +50,19 @@ Simulates a human creating an issue directly (bypassing the planner). The issue 
 1. **Create issue** — the test creates an issue via the hub (simulating a human)
 2. **Claim** through **Cleanup** — same autonomous cycle as Test 1
 
+### Patrol Test: Reactive Auto-Spawn
+
+Validates that bootstrap alone is sufficient to start the full work cycle — no `add_agent` or `start_work` calls. A `loreli`-labeled issue is created (simulating a human on github.com), and the reactor auto-spawns an agent to claim it:
+
+1. **Bootstrap** — initialize the test repo (reactor starts automatically)
+2. **Create issue** — a `loreli`-labeled issue is created via the hub
+3. **Auto-spawn** — reactor detects unclaimed issue, spawns an action agent
+4. **Claim** through **Cleanup** — same autonomous cycle as the workflow tests
+
+```sh
+node --test e2e/patrol.test.js
+```
+
 ## Architecture
 
 The tests exercise the full MCP tool chain via `InMemoryTransport`. The test acts as an MCP client, calling tools exactly as Cursor or Claude Code would. After initiating workflows, the test **only observes** via GitHub polling — it never makes API calls that simulate agent behavior.
@@ -75,7 +88,7 @@ The system runs on **default configuration only** (`packages/config/src/defaults
 
 - `watch.interval`: 60s (reactor tick)
 - `timeouts.stall`: 10min (idle agent detection)
-- `merge.gate`: auto (no human gate)
+- `merge.hitl`: false (no HITL)
 
 No config tuning is applied. If the defaults cannot sustain the workflow, that is a bug.
 

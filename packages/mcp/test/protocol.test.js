@@ -75,7 +75,7 @@ describe('MCP protocol integration', function mcpProtocol() {
       for (const expected of [
         'bootstrap', 'environment', 'add_agent', 'agents',
         'start_planning', 'start_work', 'team_status',
-        'gate', 'watch', 'stop',
+        'hitl', 'watch', 'stop',
         'plan', 'pr', 'comment'
       ]) {
         assert.ok(names.includes(expected), `should include ${expected}`);

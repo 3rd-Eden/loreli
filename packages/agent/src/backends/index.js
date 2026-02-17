@@ -220,6 +220,36 @@ export class BackendRegistry {
   }
 
   /**
+   * Select an interactive backend for a given provider when available.
+   *
+   * Used by the scaling handler to avoid one-shot backends for roles
+   * that benefit from long-lived sessions (e.g. reviewers processing
+   * multiple PRs without the spawn/exit/re-dispatch cycle).
+   *
+   * Resolution order:
+   *  1. Discovered interactive backend matching the exact provider
+   *  2. Discovered multi-provider interactive backend (cursor)
+   *  3. Fallback to standard provider resolution (may be one-shot)
+   *
+   * @param {string} provider - AI provider ('anthropic', 'openai', etc.).
+   * @returns {string} Backend name — interactive if available.
+   */
+  preferInteractive(provider) {
+    // Exact provider match among interactive discovered backends
+    for (const [name, info] of this.discovered) {
+      if (info.type === 'interactive' && info.provider === provider) return name;
+    }
+
+    // Multi-provider interactive backend (cursor serves any provider)
+    for (const [name, info] of this.discovered) {
+      if (info.type === 'interactive' && info.provider === 'multi') return name;
+    }
+
+    // No interactive option — fall back to default resolution
+    return this.forProvider(provider);
+  }
+
+  /**
    * Create a backend instance.
    *
    * @param {string} name - Backend name.

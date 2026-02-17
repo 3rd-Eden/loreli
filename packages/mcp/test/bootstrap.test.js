@@ -59,6 +59,15 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
     assert.ok(names.includes('loreli:changes-requested'), 'Should have loreli:changes-requested label');
   });
 
+  it('ensures .gitignore contains loreli artifact rules', async function ensuresGitignore() {
+    const file = await loreli.ctx.hub.read(TEST_REPO, '.gitignore');
+    assert.ok(file, '.gitignore should exist after bootstrap');
+    assert.ok(file.content.includes('.loreli/'), '.gitignore should ignore .loreli/ directory');
+    assert.ok(file.content.includes('.claude/'), '.gitignore should ignore .claude/ directory');
+    assert.ok(file.content.includes('.cursor/hooks.json'), '.gitignore should ignore .cursor/hooks.json');
+    assert.ok(file.content.includes('.codex/'), '.gitignore should ignore .codex/ directory');
+  });
+
   it('is idempotent on re-run', async function idempotent() {
     const result = await client.callTool({
       name: 'bootstrap',
@@ -92,11 +101,16 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
     loreli.ctx.agentName = null;
   });
 
-  it('gate returns auto-merge when no reviewers configured', async function gateAutoMerge() {
+  it('hitl returns auto-merge when no reviewers configured', async function hitlAutoMerge() {
+    // Ensure orchestrator mode (previous test may leave agent state)
+    loreli.ctx.sessionId = null;
+    loreli.ctx.agentName = null;
+
     const result = await client.callTool({
-      name: 'gate',
+      name: 'hitl',
       arguments: { repo: TEST_REPO, pr: 1 }
     });
+    assert.ok(!result.isError, `HITL failed: ${result.content?.[0]?.text}`);
     const text = result.content[0].text;
     assert.ok(text.includes('auto') || text.includes('No reviewers'));
   });

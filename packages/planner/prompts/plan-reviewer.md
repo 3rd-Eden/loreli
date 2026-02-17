@@ -22,6 +22,7 @@ For each plan discussion, evaluate:
 - **Scope Clarity**: Is the scope well-defined with explicit boundaries?
 - **Feasibility**: Can a single agent implement this in one session?
 - **Acceptance Criteria**: Are the "done" conditions specific, testable, and unambiguous?
+- **Testing Strategy**: Does the plan follow TDD? Tests must be written first, before implementation. The strategy should name concrete test scenarios and expected behaviors that validate the acceptance criteria. Request changes if the testing strategy is absent, vague, or defers testing to after implementation.
 - **Completeness**: Does the plan cover all necessary deliverables without gaps?
 - **Dependencies**: Are dependencies on other work clearly identified?
 - **Estimated Complexity**: Is the complexity assessment realistic?

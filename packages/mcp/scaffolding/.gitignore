@@ -1,0 +1,8 @@
+# Loreli orchestration artifacts — auto-generated per agent workspace.
+.loreli/
+
+# IDE scaffolding — generated per workspace, not per repo.
+# Authors can force-commit with `git add -f` if intentional.
+.claude/
+.codex/
+.cursor/hooks.json

@@ -1,6 +1,5 @@
 /**
- * Re-export from the canonical test-utils package.
- * Kept for backwards compatibility with existing hub tests.
+ * Re-export from the canonical test-utils package for shorter imports.
  */
 export {
   testIdentity, ensureTestLabels, Cleanup

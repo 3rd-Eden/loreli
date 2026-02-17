@@ -133,7 +133,10 @@ When tests are slow, diagnose immediately using these sources — do not guess o
 - Follow the Open Source Mindset guidance above when deciding to build vs reuse.
 - All the code that is written should be commented in full JSDoc.
   - When making important logical decisions, explain using comment **why** the decision was made, never use comments to comments to explain what the code is doing.
-- We are in a prototyping phase, we are allowed to make breaking API changes, and do not need to worry about backwards compatibility. Do create this techdebt while iterating on code.
+- Breaking changes are encouraged when they produce cleaner, simpler, or more correct code. Loreli releases under semver — a breaking change just means a major version bump, which is cheap and expected during active development.
+  - Never add backwards-compatibility shims, migration layers, deprecated codepaths, or legacy fallbacks. There are no external consumers to protect.
+  - If an internal refactor changes an API surface, update all call sites in the same change. Do not leave the old path "just in case."
+  - When you spot existing compat code for unreleased features, remove it.
 - Our code should be clean and easy to read, that means you should always default to using single word function and variable names where possible, only use multiword when conflicts or clashes are happening.
 - Never write anonymous functions, everything should be named.
 - When developing take a test driven development approach, focusing on the tests and the expected outcome and then working your way back to creating the implementation that matches the desired outcome.

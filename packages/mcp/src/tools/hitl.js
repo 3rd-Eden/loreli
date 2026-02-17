@@ -2,18 +2,18 @@ import { logger } from 'loreli/log';
 import { check } from 'loreli/config';
 import { has } from 'loreli/marker';
 
-const log = logger('gate');
+const log = logger('hitl');
 
 /**
- * Human merge gate tools.
+ * Human In The Loop (HITL) tools.
  *
- * `gate` hands off a PR to human reviewers after agent approval.
+ * `hitl` hands off a PR to human reviewers after agent approval.
  * `watch` checks for new human feedback using timestamp filtering.
  */
 export default {
-  gate: {
-    title: 'Gate',
-    description: 'Hand off a PR to human reviewers. Requests review, assigns users, posts a summary comment tagging reviewers. Only meaningful when merge.gate is "human".',
+  hitl: {
+    title: 'HITL',
+    description: 'Hand off a PR to human reviewers. Requests review, assigns users, posts a summary comment tagging reviewers. Only meaningful when merge.hitl is true.',
     schema: {
       type: 'object',
       properties: {
@@ -25,7 +25,7 @@ export default {
     /**
      * @param {object} args - Tool arguments.
      * @param {object} ctx - Execution context.
-     * @returns {Promise<object>} Gate result with reviewer list.
+     * @returns {Promise<object>} HITL result with reviewer list.
      */
     async exec(args, ctx) {
       check.repo(args.repo);
@@ -37,26 +37,26 @@ export default {
         return {
           content: [{
             type: 'text',
-            text: `No reviewers configured — merge.gate is "auto". PR #${pr} can be merged directly.`
+            text: `No reviewers configured — merge.hitl is false. PR #${pr} can be merged directly.`
           }]
         };
       }
 
-      log.info(`gating PR #${pr} for human review: ${reviewers.join(', ')}`);
+      log.info(`hitl PR #${pr} for human review: ${reviewers.join(', ')}`);
 
       // Delegate to review workflow which handles request, assign, comment, and agent cleanup
-      const result = await ctx.review.gate(repo, pr);
+      const result = await ctx.review.hitl(repo, pr);
 
-      // Persist gate state for watch polling
+      // Persist HITL state for watch polling
       if (ctx.sessionId && ctx.storage) {
         try {
           const agents = ctx.storage.agents ? await ctx.storage.agents(ctx.sessionId) : [];
           for (const name of agents) {
             const data = await ctx.storage.load(ctx.sessionId, name);
             if (data) {
-              data.state = 'awaiting_human';
+              data.state = 'awaiting_hitl';
               data.reviewers = result.reviewers;
-              data.gatedAt = result.gatedAt;
+              data.hitlAt = result.hitlAt;
               await ctx.storage.save(ctx.sessionId, name, data);
             }
           }
@@ -67,9 +67,9 @@ export default {
         content: [{
           type: 'text',
           text: [
-            `PR #${pr} gated for human review`,
+            `PR #${pr} handed to Human In The Loop`,
             `Reviewers: ${result.reviewers.join(', ')}`,
-            `Gated at: ${result.gatedAt}`,
+            `HITL at: ${result.hitlAt}`,
             'All active agents have been shut down.'
           ].join('\n')
         }]
@@ -79,13 +79,13 @@ export default {
 
   watch: {
     title: 'Watch',
-    description: 'Check a gated PR for new human feedback. Returns comments posted after the gate timestamp, filtering out known agent comments.',
+    description: 'Check an HITL PR for new human feedback. Returns comments posted after the HITL timestamp, filtering out known agent comments.',
     schema: {
       type: 'object',
       properties: {
         repo: { type: 'string', description: 'Target repository (owner/name).' },
         pr: { type: 'number', description: 'Pull request number.' },
-        since: { type: 'string', description: 'ISO timestamp to filter comments after (gatedAt).' }
+        since: { type: 'string', description: 'ISO timestamp to filter comments after (hitlAt).' }
       },
       required: ['repo', 'pr', 'since']
     },
@@ -101,7 +101,7 @@ export default {
 
       // Inline: pending() was a 3-line hub method — timestamp filter on comments()
       const allComments = await ctx.hub.comments(repo, pr);
-      const comments = allComments.filter(function afterGate(c) { return c.created > since; });
+      const comments = allComments.filter(function afterHitl(c) { return c.created > since; });
 
       // Filter out comments that carry a loreli:agent marker in the body.
       // All agent comments are posted via hub.as(identity, role).comment()

@@ -145,3 +145,4 @@ vite.config.ts.timestamp-*
 
 # Loreli runtime artifacts
 .loreli-mcp-ready
+.loreli/

@@ -57,14 +57,6 @@ const EVENT_TO_STATE = {
 };
 
 /**
- * @deprecated Replaced by loreli/marker — kept only for backward compat
- * with markers emitted before the migration to key-value format.
- *
- * @type {RegExp}
- */
-const LEGACY_RE = /<!-- loreli:review-event=(APPROVE|REQUEST_CHANGES) -->/;
-
-/**
  * Detect whether an Octokit error is a GitHub self-review rejection.
  * GitHub returns 422 when a user tries to APPROVE or REQUEST_CHANGES
  * on their own pull request.
@@ -85,26 +77,15 @@ function isSelfReview(err, event) {
  * If the review is COMMENTED and contains a marker, patches the state
  * to the intended verdict so downstream consumers see the correct state.
  *
- * Supports both the new key-value marker format and the legacy `=` format
- * for backward compatibility with markers emitted before the migration.
- *
  * @param {object} review - Normalized review object.
  * @returns {object} Review with potentially patched state.
  */
 function patchMarker(review) {
   if (review.state !== 'COMMENTED') return review;
 
-  // New format: <!-- loreli:review-event event="APPROVE" -->
   const data = parse(review.body, 'review-event');
   if (data?.event) {
     review.state = EVENT_TO_STATE[data.event] ?? review.state;
-    return review;
-  }
-
-  // Legacy format: <!-- loreli:review-event=APPROVE -->
-  const legacy = LEGACY_RE.exec(review.body);
-  if (legacy) {
-    review.state = EVENT_TO_STATE[legacy[1]] ?? review.state;
   }
 
   return review;
@@ -670,8 +651,30 @@ export class GitHubHub extends BaseHub {
       owner, repo: name, pull_number: number, per_page: 100
     });
     return data.map(function normalizeFile(f) {
-      return { filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions };
+      return { filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, patch: f.patch };
     });
+  }
+
+  /**
+   * Fetch the unified diff for a pull request.
+   * Uses GitHub's content negotiation to return the diff as a string.
+   * Truncates to maxBytes to avoid blowing up LLM context windows.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Pull request number.
+   * @param {number} [maxBytes=102400] - Maximum diff size in bytes (default 100KB).
+   * @returns {Promise<string>} Unified diff content.
+   */
+  async diff(repo, number, maxBytes = 102400) {
+    const [owner, name] = this.parse(repo);
+    const { data } = await this.client.pulls.get({
+      owner, repo: name, pull_number: number,
+      mediaType: { format: 'diff' }
+    });
+    if (typeof data === 'string' && data.length > maxBytes) {
+      return data.slice(0, maxBytes) + '\n\n... [diff truncated at ' + maxBytes + ' bytes]';
+    }
+    return data;
   }
 
   // --- Reviews ---
@@ -1442,7 +1445,7 @@ export class GitHubHub extends BaseHub {
     });
   }
 
-  // --- Human Merge Gate ---
+  // --- Human In The Loop (HITL) ---
 
   /**
    * Assign users to an issue or PR.

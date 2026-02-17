@@ -46,6 +46,9 @@ export class BaseHub {
   /** @param {string} _repo @param {number} _number */
   async files(_repo, _number) { throw new Error('files: not implemented'); }
 
+  /** @param {string} _repo @param {number} _number @param {number} [_maxBytes] */
+  async diff(_repo, _number, _maxBytes) { throw new Error('diff: not implemented'); }
+
   // Reviews
   /** @param {string} _repo @param {number} _number @param {object} _opts */
   async review(_repo, _number, _opts) { throw new Error('review: not implemented'); }
@@ -129,7 +132,7 @@ export class BaseHub {
   /** @param {string} _repo @param {number} _number */
   async subs(_repo, _number) { throw new Error('subs: not implemented'); }
 
-  // Human merge gate
+  // Human In The Loop (HITL)
   /** @param {string} _repo @param {number} _number @param {string[]} _usernames */
   async assign(_repo, _number, _usernames) { throw new Error('assign: not implemented'); }
 

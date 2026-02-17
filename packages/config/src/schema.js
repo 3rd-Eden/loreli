@@ -1,6 +1,11 @@
+import ms from 'ms';
+
 /**
  * Validates and normalizes a raw config object parsed from loreli.yml.
  * Ensures types are correct and unknown keys are stripped.
+ *
+ * Duration fields accept both human-readable strings ('10m', '3d')
+ * and raw millisecond numbers. All are normalized to milliseconds.
  *
  * @param {object} raw - Parsed YAML content.
  * @returns {object} Normalized config object with only known keys.
@@ -28,15 +33,34 @@ export function validate(raw) {
   if (raw.merge && typeof raw.merge === 'object') {
     out.merge = {};
     if (typeof raw.merge.method === 'string') out.merge.method = raw.merge.method;
-    if (typeof raw.merge.gate === 'string') out.merge.gate = raw.merge.gate;
     if (typeof raw.merge.base === 'string') out.merge.base = raw.merge.base;
+
+    if (typeof raw.merge.hitl === 'boolean') {
+      out.merge.hitl = raw.merge.hitl;
+    } else if (raw.merge.gate === 'human') {
+      out.merge.hitl = true;
+    } else if (typeof raw.merge.gate === 'string') {
+      out.merge.hitl = false;
+    }
+  }
+
+  if (raw.hitl && typeof raw.hitl === 'object') {
+    out.hitl = {};
+    if (raw.hitl.timeout === null) {
+      out.hitl.timeout = null;
+    } else {
+      const v = raw.hitl.timeout;
+      try { out.hitl.timeout = typeof v === 'number' ? v : ms(v); } catch { /* invalid — falls to default */ }
+    }
   }
 
   if (raw.timeouts && typeof raw.timeouts === 'object') {
     out.timeouts = {};
-    if (typeof raw.timeouts.stall === 'number') out.timeouts.stall = raw.timeouts.stall;
-    if (typeof raw.timeouts.shutdown === 'number') out.timeouts.shutdown = raw.timeouts.shutdown;
-    if (typeof raw.timeouts.poll === 'number') out.timeouts.poll = raw.timeouts.poll;
+    for (const key of ['stall', 'shutdown', 'poll']) {
+      const v = raw.timeouts[key];
+      if (v == null) continue;
+      try { out.timeouts[key] = typeof v === 'number' ? v : ms(v); } catch { /* invalid — falls to default */ }
+    }
   }
 
   if (raw.log && typeof raw.log === 'object') {
@@ -58,8 +82,41 @@ export function validate(raw) {
 
   if (raw.watch && typeof raw.watch === 'object') {
     out.watch = {};
-    if (typeof raw.watch.interval === 'number') out.watch.interval = raw.watch.interval;
+    const v = raw.watch.interval;
+    if (v != null) {
+      try { out.watch.interval = typeof v === 'number' ? v : ms(v); } catch { /* invalid — falls to default */ }
+    }
     if (typeof raw.watch.maxRounds === 'number') out.watch.maxRounds = raw.watch.maxRounds;
+  }
+
+  if (raw.review && typeof raw.review === 'object') {
+    out.review = {};
+    if (typeof raw.review.skipRiskAssessment === 'boolean') {
+      out.review.skipRiskAssessment = raw.review.skipRiskAssessment;
+    }
+  }
+
+  if (raw.scaling && typeof raw.scaling === 'object') {
+    out.scaling = {};
+    if (typeof raw.scaling.maxAgents === 'number') out.scaling.maxAgents = raw.scaling.maxAgents;
+    if (typeof raw.scaling.maxPerTick === 'number') out.scaling.maxPerTick = raw.scaling.maxPerTick;
+
+    const cd = raw.scaling.cooldown;
+    if (cd != null) {
+      try { out.scaling.cooldown = typeof cd === 'number' ? cd : ms(cd); } catch { /* invalid — falls to default */ }
+    }
+
+    if (raw.scaling.maxPerRole && typeof raw.scaling.maxPerRole === 'object') {
+      const mpr = {};
+      for (const role of ['action', 'reviewer', 'risk', 'planner']) {
+        if (typeof raw.scaling.maxPerRole[role] === 'number') {
+          mpr[role] = raw.scaling.maxPerRole[role];
+        }
+      }
+      if (Object.keys(mpr).length) out.scaling.maxPerRole = mpr;
+    }
+
+    if (!Object.keys(out.scaling).length) delete out.scaling;
   }
 
   if (raw.tmux && typeof raw.tmux === 'object') {

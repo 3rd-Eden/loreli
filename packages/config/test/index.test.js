@@ -21,7 +21,7 @@ describe('loreli/config', function loreliConfig() {
       assert.deepEqual(defaults.reviewers, []);
       assert.equal(defaults.model, 'balanced');
       assert.equal(defaults.merge.method, 'squash');
-      assert.equal(defaults.merge.gate, 'auto');
+      assert.equal(defaults.merge.hitl, false);
       assert.equal(defaults.merge.base, 'main');
       assert.equal(defaults.timeouts.stall, 600000);
       assert.equal(defaults.timeouts.shutdown, 60000);
@@ -42,6 +42,19 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.backends.codex.models.powerful.openai, 'gpt-5.2-pro');
       assert.equal(defaults.backends.cursor.models.fast.anthropic, 'sonnet-4.5');
       assert.equal(defaults.backends.cursor.models.balanced.openai, 'gpt-5.3-codex');
+    });
+
+    it('scaling defaults are set', function scalingDefaults() {
+      assert.ok(defaults.scaling, 'should have scaling key');
+      assert.equal(defaults.scaling.maxAgents, 8);
+      assert.equal(defaults.scaling.maxPerTick, 2);
+      assert.equal(defaults.scaling.cooldown, 30000);
+      assert.deepEqual(defaults.scaling.maxPerRole, {
+        action: 3,
+        reviewer: 2,
+        risk: 3,
+        planner: 1
+      });
     });
 
     it('agents.disallowedTools defaults to [gh, curl]', function agentsDisallowedDefaults() {
@@ -104,7 +117,7 @@ describe('loreli/config', function loreliConfig() {
     it('validates nested merge object', function validatesMerge() {
       const result = validate({ merge: { method: 'rebase', gate: 'human', base: 'develop' } });
       assert.equal(result.merge.method, 'rebase');
-      assert.equal(result.merge.gate, 'human');
+      assert.equal(result.merge.hitl, true);
       assert.equal(result.merge.base, 'develop');
     });
 
@@ -141,6 +154,36 @@ describe('loreli/config', function loreliConfig() {
     it('ignores labels.track when not a boolean', function ignoresNonBoolTrack() {
       const result = validate({ labels: { track: 'yes' } });
       assert.equal(result.labels.track, undefined);
+    });
+
+    it('validates scaling config block', function validatesScaling() {
+      const result = validate({
+        scaling: {
+          maxAgents: 10,
+          maxPerTick: 3,
+          cooldown: '1m',
+          maxPerRole: { action: 4, reviewer: 2, risk: 3, planner: 1 }
+        }
+      });
+      assert.equal(result.scaling.maxAgents, 10);
+      assert.equal(result.scaling.maxPerTick, 3);
+      assert.equal(result.scaling.cooldown, 60000, 'cooldown string converted to ms');
+      assert.deepEqual(result.scaling.maxPerRole, { action: 4, reviewer: 2, risk: 3, planner: 1 });
+    });
+
+    it('validates scaling cooldown as numeric ms', function scalingCooldownNumeric() {
+      const result = validate({ scaling: { cooldown: 5000 } });
+      assert.equal(result.scaling.cooldown, 5000);
+    });
+
+    it('strips invalid scaling fields', function scalingStripsInvalid() {
+      const result = validate({ scaling: { maxAgents: 'not-a-number' } });
+      assert.equal(result.scaling, undefined, 'empty scaling removed');
+    });
+
+    it('validates scaling maxPerRole ignores unknown roles', function scalingUnknownRoles() {
+      const result = validate({ scaling: { maxPerRole: { action: 2, hacker: 5 } } });
+      assert.deepEqual(result.scaling.maxPerRole, { action: 2 });
     });
 
     it('validates backends as nested backend/models/tier/provider objects', function validatesBackends() {
@@ -303,7 +346,7 @@ describe('loreli/config', function loreliConfig() {
         const config = new Config();
         config.file = { merge: { method: 'rebase' } };
         assert.equal(config.get('merge.method'), 'rebase');
-        assert.equal(config.get('merge.gate'), 'auto');
+        assert.equal(config.get('merge.hitl'), false);
       });
 
       it('returns undefined for completely unknown paths', function unknownPath() {
@@ -524,7 +567,7 @@ describe('loreli/config', function loreliConfig() {
         assert.equal(json.theme, 'pokemon');
         assert.equal(json.model, 'fast');
         assert.equal(json.merge.method, 'squash');
-        assert.equal(json.merge.gate, 'auto');
+        assert.equal(json.merge.hitl, false);
         assert.equal(json.timeouts.stall, 600000);
         assert.equal(json.log.level, 'info');
         assert.equal(json.tmux.session, 'loreli');
@@ -574,7 +617,7 @@ describe('loreli/config', function loreliConfig() {
         assert.equal(json.model, 'fast');
         assert.deepEqual(json.reviewers, ['alice', 'bob']);
         assert.equal(json.merge.method, 'rebase');
-        assert.equal(json.merge.gate, 'human');
+        assert.equal(json.merge.hitl, true);
         assert.equal(json.merge.base, 'develop');
       });
     });

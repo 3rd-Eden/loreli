@@ -83,7 +83,7 @@ export default {
       'The digivice glows — the plan takes form as {number}. — **{name}**',
       'Together we digivolve — the plan rises as {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe DigiDestined have completed their analysis. {mentions} — the Digital World awaits your decision.',
       '**Human review required**\n\nCourage and friendship have prevailed. {mentions}, your wisdom is needed to seal this merge.',
       '**Human review required**\n\nThe crests have aligned. {mentions} — human judgment required to open the gate.',
@@ -179,7 +179,7 @@ export default {
       'The virus evolves — the plan transforms into {number}. — **{name}**',
       'Touch of Evil — the plan is reborn as {number}. — **{name}**'
     ],
-    gates: [
+    hitl: [
       '**Human review required**\n\nThe Dark Masters have finished their analysis. {mentions} — the darkness awaits your verdict.',
       '**Human review required**\n\nEven viruses need human oversight. {mentions}, your judgment is required.',
       '**Human review required**\n\nThe network has been scanned. {mentions} — the final corruption is yours to approve.',

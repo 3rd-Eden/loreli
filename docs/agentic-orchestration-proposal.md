@@ -26,7 +26,7 @@ Where the Fully Agentic Development Process document describes the *methodology*
 | **Agentic task assignment** — agents own the entire cycle from requirements to PR | Planner agents create structured plans in GitHub Discussions. Approved plans are promoted to issues. Action agents claim issues, create branches, implement work, and open PRs autonomously. |
 | **Agent-as-colleague** — provide feedback and let agents iterate | Review agents post structured PR feedback. Action agents address comments and re-request review. Feedback loops iterate until dual sign-off. Coaching happens through GitHub's native review interface. |
 | **Agent-assisted review** as the primary layer before humans | Cross-provider adversarial review is built in. An OpenAI agent reviews Anthropic agent work (and vice versa). Human review only engages after agent review passes. |
-| **Review-optional workflows** for well-tested changes | Configurable merge gate: `auto` (agents merge after dual sign-off) or `human` (agents hand off to human reviewers and shut down). Teams choose their confidence level. |
+| **Review-optional workflows** for well-tested changes | Configurable HITL: `hitl: false` (agents merge after dual sign-off) or `hitl: true` (agents hand off to human reviewers and shut down). Teams choose their confidence level. |
 | **Self-verification tooling** — agents execute tests independently | Each agent runs in an isolated git worktree with its own MCP configuration. Agents run tests, linters, and builds as part of their implementation cycle. |
 | **Cognitive load management** — agents include PR summaries explaining approach | Every agent-created PR includes a summary explaining the approach, key decisions, and how it addresses the issue. Machine-readable markers provide structured metadata without cluttering the visible content. |
 | **Cost optimization** — right-size models to tasks | Configurable model tiers (`fast`, `balanced`, `powerful`) mapped to each backend. Simpler review tasks can use cheaper models while complex implementation uses more capable ones. |
@@ -51,7 +51,7 @@ The workflow follows a structured pipeline:
 2. **Plan** — A planner agent creates a plan discussion. An opposing-provider reviewer challenges it. The planner revises; a tiebreaker resolves stalemates. Approved plans become issues.
 3. **Action** — An action agent claims an issue, creates a branch, implements the work, and opens a PR.
 4. **Adversarial Review** — A reviewer from an opposing AI provider (OpenAI vs. Anthropic) reviews the PR. Feedback loops iterate until dual sign-off.
-5. **Human Gate** (optional, configurable) — After agent approval, PRs can be handed off to human reviewers. Agents shut down while awaiting human decision.
+5. **Human In The Loop (HITL)** (optional, configurable) — After agent approval, PRs can be handed off to human reviewers. Agents shut down while awaiting human decision.
 6. **Merge** — Dual sign-off triggers auto-merge, or humans merge manually.
 
 ### What Blessed Tooling Does It Use?
@@ -78,7 +78,7 @@ All LLM traffic flows through the same GoCode/GoCaaS infrastructure that individ
 | **No secrets in code** | `GITHUB_TOKEN` is passed via environment variables, never committed. Agents inherit the token from the orchestrator process. |
 | **No custom protocols** | Uses standard MCP (stdio transport) for IDE integration and standard GitHub REST/GraphQL APIs for all operations. |
 | **Agent attribution** | Every artifact is labeled with `loreli`, `loreli:<provider>`, `model:<name>`, and `loreli:<role>` labels. You can always tell what was produced by an agent and which model produced it. |
-| **Human override** | Configurable human merge gate. When enabled, no code merges without human approval. Agents are killed while awaiting human review to prevent resource waste. |
+| **Human override** | Configurable Human In The Loop (HITL). When enabled, no code merges without human approval. Agents are killed while awaiting human review to prevent resource waste. |
 
 ### What Makes This Different from Single-Agent Coding
 
@@ -86,7 +86,7 @@ All LLM traffic flows through the same GoCode/GoCaaS infrastructure that individ
 |---|---|
 | One developer + one AI assistant | Multiple AI agents working in parallel |
 | Human reviews AI output | AI agents review each other (cross-provider) |
-| Developer drives the workflow | System drives the workflow; humans set objectives and gate merges |
+| Developer drives the workflow | System drives the workflow; humans set objectives and HITL merges |
 | No coordination between agents | Structured claim protocol, planning discussions, signoff requirements |
 | Ad-hoc, session-based | Persistent sessions, detachable, resumable |
 
@@ -102,7 +102,7 @@ The Fully Agentic Development Process document provides excellent methodology gu
 
 4. **Code Attribution & IP** — The [Acceptable Use of Generative AI Tools](https://godaddy.service-now.com/gdep?id=gdep_kb_article&sysparm_article=KB0017786) policy covers individual AI tool usage. Does it extend to systems that orchestrate multiple agents producing code autonomously? Label tracking provides attribution, but the policy may need explicit language for orchestrated workflows.
 
-5. **Merge Authority** — The Fully Agentic Process document discusses "review-optional workflows" for well-tested changes. When `merge.gate: auto` is configured, Loreli allows agents to merge code after dual agent sign-off without human approval. Should there be a policy position on whether fully autonomous merge is acceptable, or should human gate always be required for production branches?
+5. **Merge Authority** — The Fully Agentic Process document discusses "review-optional workflows" for well-tested changes. When `merge.hitl: false` is configured, Loreli allows agents to merge code after dual agent sign-off without human approval. Should there be a policy position on whether fully autonomous merge is acceptable, or should HITL always be required for production branches?
 
 6. **Tech Radar Positioning** — Agentic Coding is ADOPT. The Fully Agentic Development Process is being added to TDL. Agentic *orchestration infrastructure* (the tooling that automates the process) doesn't have a Tech Radar entry yet. We'd recommend submitting one at EXPERIMENT stage.
 
