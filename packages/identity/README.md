@@ -31,6 +31,21 @@ infer('gemini-pro');               // 'unknown'
 infer(null);                       // 'unknown'
 ```
 
+### `pick(themes)` → string
+
+Select a single theme from a config value that may be a string or an array of theme names. When given an array, picks one element at random. When given a string, returns it directly. Falls back to `'transformers'` for nullish input.
+
+This is the randomization entry point for multi-theme configs. Callers invoke `pick()` once at the work-item boundary (first agent added), then thread the resolved theme to all subsequent agents in the same work item so antagonist pairs always share the same theme universe.
+
+```js
+import { pick } from 'loreli/identity';
+
+pick('pokemon');                        // 'pokemon'
+pick(['pokemon', 'marvel', 'zelda']);   // random: 'pokemon', 'marvel', or 'zelda'
+pick(null);                             // 'transformers'
+pick(undefined);                        // 'transformers'
+```
+
 ### `Identity`
 
 Represents a unique, themed agent identity.

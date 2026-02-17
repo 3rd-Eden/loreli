@@ -19,9 +19,34 @@ describe('loreli/marker', function loreliMarker() {
       assert.equal(result, '<!-- loreli:agent name="optimus-0" role="action" -->');
     });
 
-    it('handles values with special characters', function specialChars() {
+    it('handles values with spaces', function spaces() {
       const result = mark('test', { msg: 'hello world' });
       assert.equal(result, '<!-- loreli:test msg="hello world" -->');
+    });
+
+    it('encodes double quotes in values', function encodesQuotes() {
+      const result = mark('parent', { objective: 'Fix the "login" bug' });
+      assert.equal(result, '<!-- loreli:parent objective="Fix the &quot;login&quot; bug" -->');
+    });
+
+    it('encodes ampersands in values', function encodesAmpersands() {
+      const result = mark('test', { val: 'A & B' });
+      assert.equal(result, '<!-- loreli:test val="A &amp; B" -->');
+    });
+
+    it('encodes angle brackets in values', function encodesAngleBrackets() {
+      const result = mark('test', { val: '<script>' });
+      assert.equal(result, '<!-- loreli:test val="&lt;script&gt;" -->');
+    });
+
+    it('encodes --> sequences to prevent HTML comment breakout', function encodesCommentClose() {
+      const result = mark('test', { val: 'a --> b' });
+      assert.equal(result, '<!-- loreli:test val="a --&gt; b" -->');
+    });
+
+    it('encodes all special chars in a single value', function encodesAll() {
+      const result = mark('test', { val: '"A" & <B> --> C' });
+      assert.equal(result, '<!-- loreli:test val="&quot;A&quot; &amp; &lt;B&gt; --&gt; C" -->');
     });
 
     it('treats empty data object same as no data', function emptyData() {
@@ -69,6 +94,11 @@ describe('loreli/marker', function loreliMarker() {
       const body = 'line1\nline2\n<!-- loreli:gate -->\nline3\nline4';
       assert.equal(has(body, 'gate'), true);
     });
+
+    it('detects markers with encoded values', function encodedValues() {
+      const marker = mark('parent', { objective: 'Fix the "login" bug' });
+      assert.equal(has(marker, 'parent'), true);
+    });
   });
 
   describe('#parse', function parseMethod() {
@@ -105,6 +135,38 @@ describe('loreli/marker', function loreliMarker() {
       const body = '<!-- loreli:test msg="hello world" -->';
       const result = parse(body, 'test');
       assert.deepEqual(result, { msg: 'hello world' });
+    });
+
+    it('decodes double quotes in values', function decodesQuotes() {
+      const body = '<!-- loreli:parent objective="Fix the &quot;login&quot; bug" -->';
+      const result = parse(body, 'parent');
+      assert.deepEqual(result, { objective: 'Fix the "login" bug' });
+    });
+
+    it('decodes ampersands in values', function decodesAmpersands() {
+      const body = '<!-- loreli:test val="A &amp; B" -->';
+      const result = parse(body, 'test');
+      assert.deepEqual(result, { val: 'A & B' });
+    });
+
+    it('decodes angle brackets in values', function decodesAngleBrackets() {
+      const body = '<!-- loreli:test val="&lt;script&gt;" -->';
+      const result = parse(body, 'test');
+      assert.deepEqual(result, { val: '<script>' });
+    });
+
+    it('roundtrips encoded values through mark then parse', function roundtrip() {
+      const original = { objective: 'Fix the "login" bug & redirect --> home' };
+      const marked = mark('parent', original);
+      const parsed = parse(marked, 'parent');
+      assert.deepEqual(parsed, original);
+    });
+
+    it('roundtrips all entity types in a single value', function roundtripAll() {
+      const original = { val: '"A" & <B> --> C' };
+      const marked = mark('test', original);
+      const parsed = parse(marked, 'test');
+      assert.deepEqual(parsed, original);
     });
 
     it('extracts from the first matching marker when duplicates exist', function firstMatch() {

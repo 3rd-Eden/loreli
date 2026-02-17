@@ -1,6 +1,7 @@
 import { Session, models } from 'loreli/agent';
 import { prepare, pathFor, mirror, create as createWorktree } from 'loreli/workspace';
 import { definitions } from 'loreli/hub';
+import { vendor, side, pick } from 'loreli/identity';
 import { logger } from 'loreli/log';
 import { check } from 'loreli/config';
 
@@ -54,12 +55,12 @@ export default {
     schema: {
       type: 'object',
       properties: {
-        provider: { type: 'string', description: 'AI provider: openai, anthropic, or multi (for cursor-agent).' },
+        provider: { type: 'string', description: 'AI provider: openai, anthropic, cursor-openai, or cursor-anthropic. Omit to randomly select from available providers.' },
         role: { type: 'string', description: 'Agent role: planner, action, or reviewer.' },
         model: { type: 'string', description: 'Model alias (fast/balanced/powerful) or exact model string.' },
-        theme: { type: 'string', description: 'Override theme for this agent.' }
+        theme: { type: 'string', description: 'Override theme for this agent (single theme name).' }
       },
-      required: ['provider', 'role']
+      required: ['role']
     },
 
     /**
@@ -69,20 +70,48 @@ export default {
      */
     async exec(args, ctx) {
       // Validate inputs before any side effects
-      check.provider(args.provider);
       check.role(args.role);
       if (args.theme) check.theme(args.theme);
 
-      const { provider, role } = args;
+      // Resolve provider: use explicit value, or pick randomly from
+      // discovered backends. Randomization ensures different models
+      // get exposure to all roles across runs — no single provider
+      // monopolizes planning or coding.
+      let provider = args.provider;
+      if (provider) {
+        check.provider(provider);
+      } else {
+        const available = ctx.backendRegistry.providers();
+        if (!available.length) throw new Error('No providers available. Ensure at least one CLI backend (claude, codex, cursor-agent) is on PATH.');
+        provider = available[Math.floor(Math.random() * available.length)];
+        log.info(`add_agent: no provider specified — randomly selected "${provider}" from [${available.join(', ')}]`);
+      }
+
+      const { role } = args;
       const modelAlias = args.model ?? ctx.config?.get?.('model') ?? 'balanced';
-      const theme = args.theme ?? ctx.config?.get?.('theme') ?? 'transformers';
+
+      // Theme coherence: explicit override > peer inheritance > random pick from config.
+      // When multiple themes are configured, the first agent picks randomly
+      // and all subsequent agents inherit from the existing peer so
+      // antagonist pairs always share the same theme universe.
+      let theme;
+      if (args.theme) {
+        theme = args.theme;
+      } else {
+        const existing = [...(ctx.orchestrator?.agents?.values?.() ?? [])];
+        const peer = existing.find(function hasIdentity(a) { return a.identity?.theme; });
+        theme = peer?.identity?.theme ?? pick(ctx.config?.get?.('theme') ?? 'transformers');
+      }
+
       const repo = ctx.repo;
 
       // Resolve backend first — model resolution needs the backend name
       const backendName = ctx.backendRegistry.resolve(provider, args.backend);
 
-      // Resolve model alias to concrete identifier via backend-specific config
-      const model = models.resolve(modelAlias, backendName, provider, ctx.config);
+      // Resolve model alias to concrete identifier via backend-specific config.
+      // Virtual providers (cursor-openai, cursor-anthropic) normalize to the
+      // canonical vendor for config lookup (backends.cursor.models.balanced.openai).
+      const model = models.resolve(modelAlias, backendName, vendor(provider), ctx.config);
       log.info(`add_agent: provider=${provider} role=${role} model=${model} backend=${backendName} theme=${theme}`);
 
       // Acquire themed identity — tracked for rollback
@@ -164,22 +193,22 @@ export default {
         // Spawn via orchestrator (has its own internal rollback)
         await ctx.orchestrator.spawn(agent);
 
-        // Cross-provider validation: warn when yin/yang adversarial pairing is incomplete
+        // Cross-side validation: warn when yin/yang adversarial pairing is incomplete.
+        // Uses side-based matching so cursor-openai (yang) is satisfied by any yin agent.
+        const mySide = side(provider);
         if (role === 'reviewer') {
-          const opposing = ctx.identityRegistry.opposite(identity);
           const hasAction = [...ctx.orchestrator.agents.values()]
-            .some(function has(a) { return a.role === 'action' && a.identity.provider === opposing.provider; });
+            .some(function has(a) { return a.role === 'action' && side(a.identity.provider) !== mySide; });
           if (!hasAction) {
-            log.warn(`reviewer ${identity.name} (${provider}) has no opposing-provider action agent — cross-provider review unavailable`);
+            log.warn(`reviewer ${identity.name} (${provider}) has no opposing-side action agent — adversarial review unavailable`);
           }
         }
 
         if (role === 'action') {
-          const opposing = ctx.identityRegistry.opposite(identity);
           const hasReviewer = [...ctx.orchestrator.agents.values()]
-            .some(function has(a) { return a.role === 'reviewer' && a.identity.provider === opposing.provider; });
+            .some(function has(a) { return a.role === 'reviewer' && side(a.identity.provider) !== mySide; });
           if (!hasReviewer) {
-            log.warn(`action ${identity.name} (${provider}) has no opposing-provider reviewer — cross-provider review unavailable`);
+            log.warn(`action ${identity.name} (${provider}) has no opposing-side reviewer — adversarial review unavailable`);
           }
         }
 

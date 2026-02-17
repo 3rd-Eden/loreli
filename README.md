@@ -183,7 +183,11 @@ Each target repository can have a `loreli.yml` in its root. If absent, bootstrap
 
 ```yaml
 # loreli.yml — key settings
-theme: transformers        # agent naming theme (9 themes available)
+theme: transformers        # string or list of themes (randomized per work item)
+# theme:                   # use a list to randomize:
+#   - transformers
+#   - pokemon
+#   - marvel
 reviewers: []              # GitHub usernames; empty = auto-merge
 merge:
   method: squash           # squash | merge | rebase
@@ -258,6 +262,8 @@ Loreli pairs agents from opposing AI providers for adversarial review. OpenAI ag
 | Dragon Ball | Z Fighters | Villains |
 | Avatar | Benders | Fire Nation |
 | Zelda | Hyrule | Shadow |
+
+When `theme` is set to a list of themes in `loreli.yml`, Loreli picks one at random for each work item. All agents within that work item (action + reviewer, planner + reviewer) share the same theme so antagonist pairs remain coherent -- Autobots always face Decepticons, never Team Rocket.
 
 When cross-provider review isn't possible, the system falls back to cross-model, then fresh-instance review.
 

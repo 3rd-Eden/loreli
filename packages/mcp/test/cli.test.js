@@ -39,7 +39,12 @@ describe('loreli CLI', function loreliCli() {
 
     it('shows the project description', async function showsDescription() {
       const { stdout } = await run(['--help']);
-      assert.ok(stdout.includes('Agentic team orchestration via GitHub'));
+      // The MCP CLI framework renders the server instructions as help text.
+      // The instructions contain the canonical description of Loreli.
+      assert.ok(
+        stdout.includes('agentic team orchestration') || stdout.includes('Agentic team orchestration'),
+        'help should contain loreli description'
+      );
     });
 
     it('lists the mcp custom command', async function listsMcpCommand() {

@@ -56,20 +56,29 @@ export class CodexBackend extends CliAgent {
   }
 
   /**
-   * Spawn the Codex CLI with the initial command.
+   * Spawn the Codex CLI in a tmux pane.
    *
-   * Builds an inline shell command with env exports and passes it
-   * directly to tmux — no launcher scripts on disk.
+   * Writes the full command to a launcher script to avoid `tmux send-keys`
+   * length limitations — Codex commands include inline MCP config flags
+   * that easily exceed terminal line buffers.
+   *
+   * Uses the safe oneshot pattern: launch a bare `/bin/sh`, set
+   * `remain-on-exit`, then send a short `sh script.sh` command.
    *
    * @returns {Promise<void>}
    */
   async spawn() {
     const cmd = this._shell(`exec ${this.command}`, this._env);
-    this.paneId = await this._launch(cmd);
+    const script = join(this.cwd, `.loreli-launch-${this.identity?.name ?? 'codex'}.sh`);
+    await writeFile(script, `#!/bin/sh\n${cmd}\n`, { mode: 0o755 });
 
-    if (this.oneshot) {
-      await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
-    }
+    this.paneId = await this._launch('/bin/sh');
+    await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
+    // `exec` replaces the parent shell so the pane's PID becomes the
+    // script's process. When codex exits, pane_dead=1 and relay()
+    // detects completion. Without exec, the parent shell survives
+    // and alive() never returns false.
+    await this.tmux.send(this.paneId, `exec sh '${script}'`);
 
     log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
     this.transition('spawned');
@@ -102,14 +111,23 @@ export class CodexBackend extends CliAgent {
 
     // Stdin piping: `codex exec ... - < file` reads prompt from stdin.
     // Safe from shell injection — file content is never interpolated.
-    const cmd = this._shell(`${this.command} - < '${file}'`, this._env);
+    const cmd = this._shell(`exec ${this.command} - < '${file}'`, this._env);
     log.info(`${this.identity?.name ?? '?'} re-sending via ${file}`);
 
-    this.paneId = await this.tmux.window(this.session, {
-      cwd: this.cwd,
-      command: cmd
-    });
+    // Write full command to launcher script to avoid tmux send-keys
+    // length limitations — the command with env exports and -c flags
+    // easily exceeds terminal line buffers.
+    const script = join(this.cwd, `.loreli-launch-${this.identity?.name ?? 'codex'}.sh`);
+    await writeFile(script, `#!/bin/sh\n${cmd}\n`, { mode: 0o755 });
+
+    // Safe oneshot pattern: bare shell, set remain-on-exit, then send.
+    // Uses _launch() instead of tmux.window() because killing the old
+    // pane may have destroyed the last window in the session — _launch
+    // recreates the session when needed.
+    this.paneId = await this._launch('/bin/sh');
     await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
+    // exec replaces parent shell — pane dies when codex exits
+    await this.tmux.send(this.paneId, `exec sh '${script}'`);
   }
 }
 

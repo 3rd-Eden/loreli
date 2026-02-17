@@ -31,6 +31,8 @@ All methods accept `repo` as an `"owner/name"` string.
 | `open` | `(repo, { title, body, labels? })` | Create issue |
 | `comment` | `(repo, number, body)` | Add comment |
 | `comments` | `(repo, number)` | List comments |
+| `sub` | `(repo, parent, childId)` | Add sub-issue (childId is database `id`, not `number`) |
+| `subs` | `(repo, number)` | List sub-issues of a parent |
 
 #### Pull Requests
 
@@ -73,6 +75,7 @@ All methods accept `repo` as an `"owner/name"` string.
 | `labels` | `(repo)` | List all labels in a repository |
 | `ensure` | `(repo, definitions[])` | Idempotent: create labels that don't exist, skip existing |
 | `label` | `(repo, number, labels[])` | Add labels to an issue or PR |
+| `unlabel` | `(repo, number, name)` | Remove a label from an issue or PR (idempotent — 404 swallowed) |
 
 The `ensure` method is the primary label management API. It accepts an array of `{ name, color, description }` objects and creates only the labels that are missing. Existing labels are left unchanged.
 
@@ -322,7 +325,7 @@ This prevents leftover test data from causing false claims, stale label collisio
 
 All responses are normalized to provider-agnostic objects:
 
-- **Issue**: `{ number, title, body, state, author, url, labels, created, updated }`
+- **Issue**: `{ id, number, title, body, state, author, url, labels, created, updated }` (`id` is the GitHub database ID, needed for the sub-issues API)
 - **Pull**: `{ number, title, body, state, head, base, author, url, labels, merged, created, updated }`
 - **Comment**: `{ id, body, author, created }`
 - **Review**: `{ id, body, state, author, submitted }`

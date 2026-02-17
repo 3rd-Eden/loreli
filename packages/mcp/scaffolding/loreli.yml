@@ -2,7 +2,11 @@
 # See https://www.npmjs.com/package/loreli for full documentation.
 
 # --- Identity ---
-theme: transformers          # transformers | pokemon | marvel | digimon | starwars | lotr | dragonball | avatar | zelda
+theme: transformers          # string or list: transformers | pokemon | marvel | digimon | starwars | lotr | dragonball | avatar | zelda
+# theme:                     # use a list to randomize per work item:
+#   - transformers
+#   - pokemon
+#   - marvel
 
 # --- Merge gate ---
 reviewers: []                # GitHub usernames; empty = auto-merge

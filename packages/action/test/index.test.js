@@ -164,9 +164,12 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       const sh = hub.as(testIdentity(), 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
 
+      await ensureTestLabels(hub, TEST_REPO);
+
       const issue = await sh.open(TEST_REPO, {
         title: `action-claimed-test-${Date.now()}`,
-        body: 'Pre-claimed by test'
+        body: 'Pre-claimed by test',
+        labels: ['loreli']
       });
       cleanup.issues.push(issue.number);
 

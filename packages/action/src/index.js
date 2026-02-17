@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
 import { output } from 'loreli/agent';
 import { commitAndPush, hasChanges, pathFor, reset } from 'loreli/workspace';
+import { pick } from 'loreli/identity';
 import { logger } from 'loreli/log';
 import { mark, has, parse } from 'loreli/marker';
 
@@ -110,7 +111,7 @@ export class ActionWorkflow extends Workflow {
       });
       if (!available.length) return;
 
-      const openIssues = await this.hub.issues(repo, { state: 'open' });
+      const openIssues = await this.hub.issues(repo, { state: 'open', labels: ['loreli'] });
       const unclaimed = [];
       for (const issue of openIssues) {
         const claimer = await this.claimant(repo, issue.number);
@@ -307,16 +308,22 @@ export class ActionWorkflow extends Workflow {
   async work(repo) {
     log.info(`work cycle: ${repo}`);
     const self = this;
-    const actions = this.agents()
-      .filter(function available(a) { return !self._relaying.has(a.identity.name); });
+    const allActions = this.agents();
+    if (!allActions.length) throw new Error('No action agents available');
 
-    if (!actions.length) throw new Error('No action agents available');
+    // Filter out agents mid-relay — they cannot accept new work.
+    // When all agents are busy relaying, return empty instead of
+    // throwing so the tick cycle can try again later.
+    const actions = allActions
+      .filter(function available(a) { return !self._relaying.has(a.identity.name); });
+    if (!actions.length) return [];
 
     const reviewers = [...this.orchestrator.agents.values()]
       .filter(function isReviewer(a) { return a.role === 'reviewer'; });
 
-    // Fetch unclaimed issues
-    const openIssues = await this.hub.issues(repo, { state: 'open' });
+    // Fetch unclaimed loreli issues — filtering by label avoids
+    // fetching comments for every open issue in the repository.
+    const openIssues = await this.hub.issues(repo, { state: 'open', labels: ['loreli'] });
     const unclaimed = [];
     for (const issue of openIssues) {
       const claimer = await this.claimant(repo, issue.number);
@@ -525,7 +532,7 @@ export class ActionWorkflow extends Workflow {
       const provider = this.orchestrator.backendRegistry.providers()[0] ?? 'anthropic';
 
       agent = await this.enlist(provider, 'action', {
-        theme: cfg?.get?.('theme'),
+        theme: pick(cfg?.get?.('theme')),
         model: cfg?.get?.('model'),
         config: cfg
       });

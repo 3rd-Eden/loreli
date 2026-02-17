@@ -25,9 +25,13 @@ export const TEST_REPO = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/lore
  * Tmux session name used by all test agents. Isolated from the
  * production `loreli` session to prevent cross-contamination.
  *
+ * Appends process.pid so parallel test processes get their own
+ * tmux sessions — prevents "can't find pane" and "duplicate session"
+ * errors when multiple test files share the same name.
+ *
  * @type {string}
  */
-export const TEST_SESSION = 'loreli-test';
+export const TEST_SESSION = `loreli-test-${process.pid}`;
 
 // ── Identity & Labels ───────────────────────────────────
 
@@ -121,8 +125,9 @@ export async function createConfig(hub, overrides) {
  * and role. Uses BackendRegistry.discover() to find what's on PATH,
  * then creates a real agent via backendRegistry.create().
  *
- * Agents are assigned to the `loreli-test` tmux session to keep
- * test panes isolated from production sessions.
+ * Agents are assigned to the per-PID `loreli-test-<pid>` tmux
+ * session to keep test panes isolated from both production
+ * sessions and other parallel test processes.
  *
  * By default, `readyTimeout` is set to 0, which skips the CLI
  * readiness poll (60s for Claude/Cursor). State-management tests

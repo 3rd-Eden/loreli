@@ -392,18 +392,16 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
       });
 
       it('executes a launcher script like claude/codex backends do', async function launcherScript() {
-        // This replicates what both ClaudeBackend.spawn() and CodexBackend.spawn() do:
-        // 1. Write a shell script
-        // 2. tmux.window(session, { cwd, command: script })
+        // Mirrors the CliAgent.spawn() oneshot pattern: launch /bin/sh
+        // directly as the window command (instant startup, no rc files),
+        // set remain-on-exit, then send the actual script command.
 
         const script = join(tmpDir, 'launcher.sh');
         await writeFile(script, `#!/bin/sh\necho "LAUNCHER_OUTPUT"\n`, { mode: 0o755 });
 
-        const paneId = await tmux.window(SESSION, {
-          cwd: tmpDir,
-          command: script
-        });
+        const paneId = await tmux.window(SESSION, { cwd: tmpDir, command: '/bin/sh' });
         await tmux.set(paneId, 'remain-on-exit', 'on');
+        await tmux.send(paneId, `sh ${script}`);
 
         await new Promise(function wait(r) { setTimeout(r, 500); });
 
@@ -414,7 +412,7 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
 
       it('exports environment variables from launcher script', async function launcherEnv() {
         // Backends export env vars (ANTHROPIC_BASE_URL, OPENAI_BASE_URL) before exec.
-        // Verify the env export pattern works in a tmux window.
+        // Mirrors CliAgent.spawn() oneshot pattern for remain-on-exit safety.
 
         const script = join(tmpDir, 'env-launcher.sh');
         await writeFile(script,
@@ -422,11 +420,9 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
           { mode: 0o755 }
         );
 
-        const paneId = await tmux.window(SESSION, {
-          cwd: tmpDir,
-          command: script
-        });
+        const paneId = await tmux.window(SESSION, { cwd: tmpDir, command: '/bin/sh' });
         await tmux.set(paneId, 'remain-on-exit', 'on');
+        await tmux.send(paneId, `sh ${script}`);
 
         await new Promise(function wait(r) { setTimeout(r, 500); });
 

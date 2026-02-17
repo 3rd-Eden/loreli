@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { Identity, Registry, side, display, infer, vendor } from '../src/index.js';
+import { Identity, Registry, side, display, infer, vendor, pick } from '../src/index.js';
 import transformers from '../src/themes/transformers.js';
 
 describe('loreli/identity', function loreliIdentity() {
@@ -514,6 +514,39 @@ describe('loreli/identity', function loreliIdentity() {
     it('handles null and undefined', function nullish() {
       assert.equal(vendor(null), null);
       assert.equal(vendor(undefined), undefined);
+    });
+  });
+
+  describe('pick()', function pickSuite() {
+    it('returns the string when given a string', function passthrough() {
+      assert.equal(pick('pokemon'), 'pokemon');
+    });
+
+    it('returns an element from the array when given an array', function fromArray() {
+      const themes = ['pokemon', 'marvel', 'zelda'];
+      const result = pick(themes);
+      assert.ok(themes.includes(result), `expected one of ${themes.join(', ')}, got ${result}`);
+    });
+
+    it('returns the only element for a single-element array', function singleElement() {
+      assert.equal(pick(['transformers']), 'transformers');
+    });
+
+    it('returns transformers for null', function nullFallback() {
+      assert.equal(pick(null), 'transformers');
+    });
+
+    it('returns transformers for undefined', function undefinedFallback() {
+      assert.equal(pick(undefined), 'transformers');
+    });
+
+    it('samples uniformly across array elements over many picks', function distribution() {
+      const themes = ['a', 'b', 'c'];
+      const counts = { a: 0, b: 0, c: 0 };
+      for (let i = 0; i < 3000; i++) counts[pick(themes)]++;
+      for (const t of themes) {
+        assert.ok(counts[t] > 500, `expected ${t} to be picked >500 times, got ${counts[t]}`);
+      }
     });
   });
 

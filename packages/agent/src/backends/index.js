@@ -85,12 +85,22 @@ export class BackendRegistry {
   /**
    * List unique providers from discovered backends.
    *
+   * When cursor-agent is discovered (provider `multi`), it is expanded
+   * into `cursor-openai` and `cursor-anthropic` virtual providers.
+   * This makes every provider in the returned list directly usable for
+   * identity acquisition and yin/yang pairing.
+   *
    * @returns {string[]} Array of provider names.
    */
   providers() {
     const providerSet = new Set();
     for (const info of this.discovered.values()) {
-      if (info.provider !== 'unknown') providerSet.add(info.provider);
+      if (info.provider === 'multi') {
+        providerSet.add('cursor-openai');
+        providerSet.add('cursor-anthropic');
+      } else if (info.provider !== 'unknown') {
+        providerSet.add(info.provider);
+      }
     }
     return [...providerSet];
   }
@@ -119,30 +129,39 @@ export class BackendRegistry {
    * Select the best backend for a given AI provider.
    *
    * Resolution order:
-   *  1. Exact provider match (claude for anthropic, codex for openai)
-   *  2. Multi-provider backend (cursor-agent — runs any provider)
-   *  3. Generic default fallback via {@link defaultBackend}
+   *  1. Virtual cursor providers (`cursor-openai`, `cursor-anthropic`)
+   *     route directly to the cursor backend
+   *  2. Exact provider match (claude for anthropic, codex for openai)
+   *  3. Multi-provider backend (cursor-agent — runs any provider)
+   *  4. Generic default fallback via {@link defaultBackend}
    *
    * This is the primary entry point for provider-aware backend selection.
    * The orchestrator and any other consumer should call this instead of
    * implementing their own discovery logic.
    *
-   * @param {string} provider - AI provider ('anthropic', 'openai').
+   * @param {string} provider - AI provider ('anthropic', 'openai', 'cursor-openai', 'cursor-anthropic').
    * @returns {string} Backend name.
    * @throws {Error} When no suitable backend is available.
    */
   forProvider(provider) {
-    // 1. Exact provider match among discovered CLI backends
+    // 1. Virtual cursor providers route to cursor backend directly
+    if (provider?.startsWith('cursor-')) {
+      for (const info of this.discovered.values()) {
+        if (info.provider === 'multi') return info.name;
+      }
+    }
+
+    // 2. Exact provider match among discovered CLI backends
     for (const info of this.discovered.values()) {
       if (info.provider === provider) return info.name;
     }
 
-    // 2. Multi-provider backend (cursor-agent runs both sides)
+    // 3. Multi-provider backend (cursor-agent runs both sides)
     for (const info of this.discovered.values()) {
       if (info.provider === 'multi') return info.name;
     }
 
-    // 3. Fall through to default
+    // 4. Fall through to default
     return this.defaultBackend();
   }
 
@@ -179,7 +198,7 @@ export class BackendRegistry {
    * consolidates the duplicate resolution logic that previously existed
    * in both BackendRegistry and the MCP tools layer.
    *
-   * @param {string} provider - AI provider ('anthropic', 'openai', 'multi').
+   * @param {string} provider - AI provider ('anthropic', 'openai', 'cursor-openai', 'cursor-anthropic').
    * @param {string} [explicit] - Explicitly requested backend name.
    * @returns {string} Backend name.
    * @throws {Error} When no suitable backend is available.

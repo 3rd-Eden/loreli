@@ -34,6 +34,28 @@ const PR_ACTIONS = new Set(['create', 'review']);
 const EVENTS = new Set(['APPROVE', 'REQUEST_CHANGES']);
 
 /**
+ * Maps review events to the loreli label that should be applied.
+ * Mirrors the plan verdict's label behavior for PRs.
+ *
+ * @type {Record<string, string>}
+ */
+const EVENT_LABELS = {
+  APPROVE: 'loreli:approved',
+  REQUEST_CHANGES: 'loreli:changes-requested'
+};
+
+/**
+ * The inverse label for each event — removed when the new label is
+ * applied so a PR never carries both at the same time.
+ *
+ * @type {Record<string, string>}
+ */
+const EVENT_LABEL_INVERSE = {
+  APPROVE: 'loreli:changes-requested',
+  REQUEST_CHANGES: 'loreli:approved'
+};
+
+/**
  * Resolve agent context from session storage.
  *
  * Reads the agent's persisted session data using the sessionId and
@@ -370,9 +392,23 @@ export default {
         const scoped = ctx.hub.as(agent.identity, agent.role);
         await scoped.review(agent.repo, prNum, { event: args.event, body: args.body });
 
+        // Apply verdict label — mirrors plan verdict's labeling behavior.
+        // Remove the inverse label first so a PR never carries both
+        // loreli:approved and loreli:changes-requested simultaneously.
+        const addLabel = EVENT_LABELS[args.event];
+        const removeLabel = EVENT_LABEL_INVERSE[args.event];
+        if (addLabel) {
+          if (removeLabel) {
+            try { await ctx.hub.unlabel(agent.repo, prNum, removeLabel); }
+            catch (err) { log.debug(`pr/review: unlabel ${removeLabel} failed: ${err.message}`); }
+          }
+          try { await ctx.hub.label(agent.repo, prNum, [addLabel]); }
+          catch (err) { log.warn(`pr/review: label ${addLabel} failed: ${err.message}`); }
+        }
+
         log.info(`pr/review: PR #${prNum} — ${args.event}`);
         return {
-          content: [{ type: 'text', text: `Review submitted on PR #${prNum}: ${args.event}` }]
+          content: [{ type: 'text', text: `Review submitted on PR #${prNum}: ${args.event}. Label applied.` }]
         };
       }
     }
@@ -381,13 +417,15 @@ export default {
   comment: {
     title: 'Comment',
     description: [
-      'Post a comment on your current work item (claimed issue or assigned PR). Use this',
-      'to communicate progress, notify reviewers that changes are addressed, or add context.',
+      'Post a comment on your current work item. When a PR exists in your session,',
+      'the comment targets the PR — once a PR is open, all conversation belongs there.',
+      'Before a PR is created, comments target the claimed issue. Use this to communicate',
+      'progress, notify reviewers that changes are addressed, or add context.',
       'Provide only the comment body — the target is resolved from your session and your',
       'agent stamp is applied automatically.',
       '',
       'Set claim=true to claim the current issue. When claim is true, the body is ignored —',
-      'a themed claim message with a machine-readable marker is posted server-side.'
+      'a themed claim message with a machine-readable marker is posted on the issue.'
     ].join('\n'),
     schema: {
       type: 'object',
@@ -419,23 +457,30 @@ export default {
         return { content: [{ type: 'text', text: err.message }], isError: true };
       }
 
-      // Determine the target: claimed issue or assigned PR
-      const number = agent.issue ?? agent.task?.pr;
+      const scoped = ctx.hub.as(agent.identity, agent.role);
+
+      // Claims always target the issue — that is the resource being claimed.
+      if (args.claim) {
+        const issueNum = agent.issue;
+        if (!issueNum) {
+          return { content: [{ type: 'text', text: 'No issue to claim. Agent has no claimed issue in session.' }], isError: true };
+        }
+        const marker = mark('claim', { agent: agent.identity.name });
+        const visible = agent.identity.claim?.() ?? `Claimed by **${agent.identity.name}**`;
+        await scoped.comment(agent.repo, issueNum, `${marker}\n${visible}`);
+        log.info(`claim: #${issueNum} by ${agent.identity.name} on ${agent.repo}`);
+        return { content: [{ type: 'text', text: `Claimed #${issueNum}.` }] };
+      }
+
+      // Regular comments prefer the PR when one exists — once a PR is
+      // open, all conversation belongs there (review feedback, re-review
+      // requests, progress updates). Fall back to the issue pre-PR.
+      const number = agent.task?.pr ?? agent.issue;
       if (!number) {
         return {
           content: [{ type: 'text', text: 'No work item assigned. Neither claimed issue nor PR found in session.' }],
           isError: true
         };
-      }
-
-      const scoped = ctx.hub.as(agent.identity, agent.role);
-
-      if (args.claim) {
-        const marker = mark('claim', { agent: agent.identity.name });
-        const visible = agent.identity.claim?.() ?? `Claimed by **${agent.identity.name}**`;
-        await scoped.comment(agent.repo, number, `${marker}\n${visible}`);
-        log.info(`claim: #${number} by ${agent.identity.name} on ${agent.repo}`);
-        return { content: [{ type: 'text', text: `Claimed #${number}.` }] };
       }
 
       await scoped.comment(agent.repo, number, args.body);

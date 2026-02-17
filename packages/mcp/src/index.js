@@ -33,6 +33,18 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const EMPTY_SCHEMA = { type: 'object', properties: {} };
 
 /**
+ * Tools that agent MCP sessions are allowed to call.
+ *
+ * Agent subprocesses (spawned CLI backends) share the same MCP server
+ * code but must NOT access orchestration tools like add_agent or
+ * start_work. Exposing those tools leads to confused agents calling
+ * them, which destroys workspaces and starts duplicate reactor loops.
+ *
+ * @type {Set<string>}
+ */
+const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment']);
+
+/**
  * Loreli MCP server for agentic team orchestration.
  *
  * Uses the low-level MCP SDK Server instead of McpServer because our
@@ -129,8 +141,16 @@ export class Loreli {
     this.server.setRequestHandler(
       ListToolsRequestSchema,
       async function list() {
+        // Agent sessions only see agent-scoped tools. Without this
+        // filter, confused agents call add_agent/start_work which
+        // destroys workspaces and starts duplicate reactor loops.
+        const entries = Object.entries(registered)
+          .filter(function scoped([name]) {
+            return !ctx.agentName || AGENT_TOOLS.has(name);
+          });
+
         return {
-          tools: Object.entries(registered).map(function serialize([name, tool]) {
+          tools: entries.map(function serialize([name, tool]) {
             return {
               name,
               description: tool.description,
@@ -150,6 +170,15 @@ export class Loreli {
         if (!tool) {
           return {
             content: [{ type: 'text', text: `Unknown tool: ${name}` }],
+            isError: true
+          };
+        }
+
+        // Block agent sessions from calling orchestration-only tools
+        if (ctx.agentName && !AGENT_TOOLS.has(name)) {
+          log.warn(`agent ${ctx.agentName} blocked from calling host tool: ${name}`);
+          return {
+            content: [{ type: 'text', text: `Tool "${name}" is not available to agents. Use plan, pr, comment, or read.` }],
             isError: true
           };
         }

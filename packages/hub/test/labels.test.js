@@ -52,12 +52,12 @@ describe('loreli/hub/labels', function loreliHubLabels() {
 
     it('sets description for loreli:approved', function approvedDescription() {
       const result = definitions(['loreli:approved']);
-      assert.equal(result[0].description, 'Plan discussion approved for promotion to issue');
+      assert.equal(result[0].description, 'Approved by reviewer agent');
     });
 
     it('sets description for loreli:changes-requested', function changesRequestedDescription() {
       const result = definitions(['loreli:changes-requested']);
-      assert.equal(result[0].description, 'Plan discussion needs revision');
+      assert.equal(result[0].description, 'Changes requested by reviewer agent');
     });
 
     it('sets fallback description for unknown loreli: suffix', function unknownSuffix() {

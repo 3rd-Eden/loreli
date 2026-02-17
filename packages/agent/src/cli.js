@@ -68,11 +68,17 @@ export class CliAgent extends Agent {
    */
   async spawn() {
     const cmd = this._shell(`exec ${this.command}`);
-    this.paneId = await this._launch(cmd);
 
-    // One-shot backends need remain-on-exit to capture output after exit
     if (this.oneshot) {
+      // One-shot backends exit quickly. Setting remain-on-exit after
+      // launch is a race — the pane can be destroyed before the option
+      // takes effect. Instead, create a bare shell, set remain-on-exit,
+      // then send the command. This guarantees the pane survives exit.
+      this.paneId = await this._launch('/bin/sh');
       await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
+      await this.tmux.send(this.paneId, cmd);
+    } else {
+      this.paneId = await this._launch(cmd);
     }
 
     log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);

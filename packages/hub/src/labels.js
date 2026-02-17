@@ -10,9 +10,10 @@ const KNOWN = {
   planner: 'Agent role: planner',
   action: 'Agent role: action',
   reviewer: 'Agent role: reviewer',
-  approved: 'Plan discussion approved for promotion to issue',
-  'changes-requested': 'Plan discussion needs revision',
+  approved: 'Approved by reviewer agent',
+  'changes-requested': 'Changes requested by reviewer agent',
   'needs-attention': 'Escalated — requires human attention',
+  parent: 'Parent tracking issue for a planning objective',
   openai: 'AI provider: openai',
   anthropic: 'AI provider: anthropic'
 };

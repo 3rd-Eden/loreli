@@ -35,7 +35,13 @@ export default {
       type: 'object',
       properties: {
         repo: { type: 'string', description: 'Target repository in "owner/name" format.' },
-        theme: { type: 'string', description: 'Agent theme: transformers, pokemon, marvel, digimon, starwars, lotr, dragonball, avatar, or zelda.' },
+        theme: {
+          oneOf: [
+            { type: 'string' },
+            { type: 'array', items: { type: 'string' } }
+          ],
+          description: 'Agent theme or list of themes to randomize per work item. Valid: transformers, pokemon, marvel, digimon, starwars, lotr, dragonball, avatar, zelda.'
+        },
         reviewers: {
           type: 'array', items: { type: 'string' },
           description: 'GitHub usernames for human merge gate. Empty = auto-merge.'

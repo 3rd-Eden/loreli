@@ -141,6 +141,31 @@ describe('loreli/config validate', function configValidate() {
     it('rejects empty string', function emptyString() {
       assert.throws(() => check.theme(''), { message: /required/ });
     });
+
+    it('accepts an array of valid themes', function acceptsArray() {
+      const input = ['transformers', 'pokemon', 'marvel'];
+      assert.deepEqual(check.theme(input), input);
+    });
+
+    it('accepts a single-element array', function singleElementArray() {
+      assert.deepEqual(check.theme(['zelda']), ['zelda']);
+    });
+
+    it('rejects an empty array', function emptyArray() {
+      assert.throws(() => check.theme([]), { message: /must not be empty/ });
+    });
+
+    it('rejects an array containing an invalid theme', function invalidInArray() {
+      assert.throws(() => check.theme(['transformers', 'naruto']), { message: /Invalid theme/ });
+    });
+
+    it('rejects null', function nullInput() {
+      assert.throws(() => check.theme(null), { message: /required/ });
+    });
+
+    it('rejects undefined', function undefinedInput() {
+      assert.throws(() => check.theme(undefined), { message: /required/ });
+    });
   });
 
   describe('#provider', function providerValidator() {
@@ -152,8 +177,16 @@ describe('loreli/config validate', function configValidate() {
       assert.equal(check.provider('anthropic'), 'anthropic');
     });
 
-    it('accepts multi', function multi() {
-      assert.equal(check.provider('multi'), 'multi');
+    it('accepts cursor-openai', function cursorOpenai() {
+      assert.equal(check.provider('cursor-openai'), 'cursor-openai');
+    });
+
+    it('accepts cursor-anthropic', function cursorAnthropic() {
+      assert.equal(check.provider('cursor-anthropic'), 'cursor-anthropic');
+    });
+
+    it('rejects legacy multi provider', function legacyMulti() {
+      assert.throws(() => check.provider('multi'), { message: /Invalid provider/ });
     });
 
     it('rejects unknown provider', function unknownProvider() {

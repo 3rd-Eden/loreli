@@ -34,6 +34,7 @@ describe('loreli/hub', function loreliHub() {
         'category', 'discuss', 'discussions', 'discussion',
         'discussionComments', 'discussionComment', 'updateDiscussion',
         'closeDiscussion', 'deleteDiscussion',
+        'sub', 'subs',
         'assign', 'request'
       ];
 
@@ -77,6 +78,8 @@ describe('loreli/hub', function loreliHub() {
         ['updateDiscussion', ['d-id', {}]],
         ['closeDiscussion', ['d-id']],
         ['deleteDiscussion', ['d-id']],
+        ['sub', ['r', 1, 999]],
+        ['subs', ['r', 1]],
         ['assign', ['r', 1, []]],
         ['request', ['r', 1, []]]
       ];
@@ -801,6 +804,51 @@ describe('loreli/hub', function loreliHub() {
         assert.equal(typeof h.annotate, 'function');
       });
     });
+
+    describe('#sub and #subs', function subIssueTests() {
+      it('links a child issue as a sub-issue and lists it', async function subAndSubs() {
+        const parent = await s.open(TEST_REPO, {
+          title: `Parent tracking ${Date.now()}`,
+          body: 'Parent issue for sub-issue test'
+        });
+        cleanup.issues.push(parent.number);
+
+        const child = await s.open(TEST_REPO, {
+          title: `Child task ${Date.now()}`,
+          body: 'Child issue for sub-issue test'
+        });
+        cleanup.issues.push(child.number);
+
+        // Link child as sub-issue of parent
+        const linked = await h.sub(TEST_REPO, parent.number, child.id);
+        assert.ok(linked, 'sub() should return a response');
+        assert.ok(linked.id, 'sub() response should include an id');
+        assert.ok(linked.number, 'sub() response should include a number');
+
+        // Verify the link via subs() listing — the authoritative check
+        const children = await h.subs(TEST_REPO, parent.number);
+        assert.ok(Array.isArray(children));
+        assert.ok(children.some(function match(c) { return c.number === child.number; }),
+          `child #${child.number} should appear in parent's sub-issues`);
+      });
+
+      it('subs returns empty array when no sub-issues exist', async function subsEmpty() {
+        const issue = await s.open(TEST_REPO, {
+          title: `No children ${Date.now()}`,
+          body: 'Issue with no sub-issues'
+        });
+        cleanup.issues.push(issue.number);
+
+        const children = await h.subs(TEST_REPO, issue.number);
+        assert.ok(Array.isArray(children));
+        assert.equal(children.length, 0);
+      });
+
+      it('sub and subs methods exist on the hub', function methodsExist() {
+        assert.equal(typeof h.sub, 'function');
+        assert.equal(typeof h.subs, 'function');
+      });
+    });
   });
 
   describe('#hub factory', function hubFactory() {
@@ -898,19 +946,32 @@ describe('loreli/hub', function loreliHub() {
     it('normalize converts GitHub issue to standard shape', function normalizesIssue() {
       const { normalize } = GitHubHub;
       const raw = {
-        number: 1, title: 'Test', body: 'Description', state: 'open',
+        id: 123456, number: 1, title: 'Test', body: 'Description', state: 'open',
         user: { login: 'test-user' },
         html_url: 'https://github.com/owner/repo/issues/1',
         labels: [{ name: 'bug' }],
         created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z'
       };
       const result = normalize.issue(raw);
+      assert.equal(result.id, 123456);
       assert.equal(result.number, 1);
       assert.equal(result.title, 'Test');
       assert.equal(result.body, 'Description');
       assert.equal(result.state, 'open');
       assert.equal(result.author, 'test-user');
       assert.deepEqual(result.labels, ['bug']);
+    });
+
+    it('normalize includes database id for sub-issues API', function normalizesIssueId() {
+      const { normalize } = GitHubHub;
+      const raw = {
+        id: 987654321, number: 42, title: 'Sub-issue test', body: '', state: 'open',
+        user: { login: 'bot' }, html_url: '', labels: [],
+        created_at: '', updated_at: ''
+      };
+      const result = normalize.issue(raw);
+      assert.equal(result.id, 987654321, 'should expose the GitHub database id');
+      assert.equal(result.number, 42, 'should still expose the issue number');
     });
 
     it('normalize handles null body and missing user on issue', function normalizesIssueNulls() {

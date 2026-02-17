@@ -2,6 +2,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
 import { Identity } from 'loreli/identity';
+import { mark, has, parse } from 'loreli/marker';
 import { logger } from 'loreli/log';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -182,12 +183,22 @@ export class PlannerWorkflow extends Workflow {
   repositoryId = null;
 
   /**
+   * Planning objective text. Stored by plan() so the link() reactor
+   * handler can use it as the parent tracking issue title.
+   *
+   * @type {string|null}
+   */
+  objective = null;
+
+  /**
    * Register reactor handlers for the orchestrator's tick loop.
    *
-   * Tick order: unblock → revise → review → promote
+   * Tick order: unblock → revise → review → promote → link
    * unblock runs first so freshly unblocked discussions can enter
    * review on the same tick. revise runs before review so a just-revised
-   * discussion can be reviewed immediately.
+   * discussion can be reviewed immediately. link runs last to create
+   * parent tracking issues and wire sub-issue relationships after
+   * promote has created the child issues.
    *
    * @returns {Record<string, function>} Handler map.
    */
@@ -197,7 +208,8 @@ export class PlannerWorkflow extends Workflow {
       async unblock(repo) { await self.unblock(repo); },
       async revise(repo) { await self.revise(repo); },
       async review(repo) { await self.review(repo); },
-      async promote(repo) { await self.promote(repo); }
+      async promote(repo) { await self.promote(repo); },
+      async link(repo) { await self.link(repo); }
     };
   }
 
@@ -218,6 +230,8 @@ export class PlannerWorkflow extends Workflow {
     const planners = this.agents();
 
     if (!planners.length) throw new Error('No planner agents available');
+
+    this.objective = objective;
 
     const cat = await this.hub.category(repo, 'Loreli');
     this.categoryId = cat.id;
@@ -696,6 +710,137 @@ export class PlannerWorkflow extends Workflow {
     }
 
     return promoted;
+  }
+
+  /**
+   * Link promoted child issues to a parent tracking issue using GitHub
+   * sub-issues. Runs on every reactor tick after promote().
+   *
+   * All state is derived from GitHub (labels + markers), so this handler
+   * is fully idempotent and distributed-safe across multiple machines.
+   *
+   * Flow:
+   * 1. Scan for existing parent issue (loreli:parent label + marker)
+   * 2. Deduplicate racing parents (keep lowest issue number)
+   * 3. Discover unlinked child issues (loreli-labeled, not parent)
+   * 4. Create parent if >= 2 children and no parent exists
+   * 5. Link unlinked children via sub-issues API
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<void>}
+   */
+  async link(repo) {
+    // Find existing parent issues via label scan
+    const candidates = await this.hub.issues(repo, {
+      state: 'open', labels: ['loreli:parent']
+    });
+
+    // Confirm via marker — guards against accidental manual labeling
+    const parents = candidates.filter(function confirmed(i) {
+      return has(i.body, 'parent');
+    });
+
+    let parent = null;
+
+    // Deduplicate racing parents: keep lowest number, close others
+    if (parents.length > 1) {
+      parents.sort(function byNumber(a, b) { return a.number - b.number; });
+      parent = parents[0];
+
+      for (let i = 1; i < parents.length; i++) {
+        try {
+          const signer = this.agents()[0]?.identity ?? this.orchestrator?.clientIdentity;
+          if (signer) {
+            const scoped = this.hub.as(signer, 'planner');
+            await scoped.comment(repo, parents[i].number,
+              `Duplicate parent detected. Keeping #${parent.number} as canonical parent.`);
+          }
+          // Close via direct Octokit — hub doesn't expose issue update yet
+          const [owner, name] = this.hub.parse(repo);
+          await this.hub.client.issues.update({
+            owner, repo: name, issue_number: parents[i].number, state: 'closed'
+          });
+          log.info(`link: closed duplicate parent #${parents[i].number} — keeping #${parent.number}`);
+        } catch (err) {
+          log.warn(`link: failed to close duplicate parent #${parents[i].number}: ${err.message}`);
+        }
+      }
+    } else if (parents.length === 1) {
+      parent = parents[0];
+    }
+
+    // Discover child issues: loreli-labeled open issues that are NOT the parent
+    const all = await this.hub.issues(repo, { state: 'open', labels: ['loreli'] });
+    const children = all.filter(function isChild(i) {
+      return !has(i.body, 'parent') && i.number !== parent?.number;
+    });
+
+    if (children.length < 2 && !parent) {
+      // Not enough children for a parent hierarchy yet
+      if (children.length > 0) {
+        log.debug(`link: ${children.length} child issue(s) — waiting for more before creating parent`);
+      }
+      return;
+    }
+
+    // Create parent if needed
+    if (!parent && children.length >= 2) {
+      const signer = this.agents()[0]?.identity ?? this.orchestrator?.clientIdentity;
+      if (!signer) {
+        log.warn('link: no identity available for creating parent issue');
+        return;
+      }
+
+      const objective = this.objective ?? 'Planning objective';
+      const taskList = children
+        .map(function line(c) { return `- [ ] #${c.number} — ${c.title}`; })
+        .join('\n');
+
+      const body = [
+        '## Objective\n',
+        objective,
+        '\n### Work Items\n',
+        taskList,
+        '\n',
+        mark('parent', { objective })
+      ].join('\n');
+
+      const scoped = this.hub.as(signer, 'planner');
+      const created = await scoped.open(repo, {
+        title: objective,
+        body,
+        labels: ['loreli:parent']
+      });
+
+      parent = created;
+      log.info(`link: created parent issue #${parent.number} for objective: ${objective}`);
+    }
+
+    if (!parent) return;
+
+    // Get already-linked sub-issues for idempotency
+    let linked;
+    try {
+      linked = await this.hub.subs(repo, parent.number);
+    } catch {
+      // Sub-issues API may not be available — log and bail
+      log.warn('link: sub-issues API unavailable — skipping linking');
+      return;
+    }
+
+    const linkedIds = new Set(linked.map(function id(s) { return s.id; }));
+
+    // Link unlinked children
+    for (const child of children) {
+      if (linkedIds.has(child.id)) continue;
+
+      try {
+        await this.hub.sub(repo, parent.number, child.id);
+        log.info(`link: linked #${child.number} as sub-issue of #${parent.number}`);
+      } catch (err) {
+        log.warn(`link: failed to link #${child.number} to #${parent.number}: ${err.message}`);
+      }
+    }
   }
 
   /**

@@ -17,6 +17,7 @@ import { Registry } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
 import { Config } from 'loreli/config';
+import { has as hasMarker } from 'loreli/marker';
 import {
   createHub, createAgent, skipWithoutBackends, resetTestSession, killTestSession,
   Cleanup, TEST_REPO, skipWithoutToken,
@@ -705,6 +706,80 @@ describe('tool handlers (direct exec)', function directToolExec() {
       }
     });
 
+    it('picks a random provider when provider is omitted', async function randomProvider(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const sid = `add-rand-${Date.now()}`;
+      await storage.init(sid);
+
+      const ctx = {
+        identityRegistry: registry,
+        backendRegistry: backends,
+        orchestrator: orch,
+        repo: 'owner/repo',
+        config: null,
+        sessionId: sid,
+        storage,
+        planner: new PlannerWorkflow(orch, null),
+        action: new ActionWorkflow(orch, null),
+        review: new ReviewWorkflow(orch, null)
+      };
+
+      // Omit provider — system should pick one from available backends
+      const result = await tools.add_agent.exec(
+        { role: 'planner' }, ctx
+      );
+
+      assert.ok(!result.isError, `add_agent without provider failed: ${result.content?.[0]?.text}`);
+      const text = result.content[0].text;
+      assert.ok(text.includes('Agent spawned'), 'should spawn successfully');
+      assert.ok(text.includes('Provider:'), 'should report which provider was selected');
+
+      // The selected provider must be one of the available ones
+      const available = backends.providers();
+      const match = text.match(/Provider: ([\w-]+)/);
+      assert.ok(match, 'should contain Provider line');
+      assert.ok(available.includes(match[1]),
+        `selected provider "${match[1]}" should be in available: ${available.join(', ')}`);
+
+      for (const name of [...orch.agents.keys()]) {
+        await orch.kill(name);
+      }
+    });
+
+    it('errors when provider omitted and no backends available', async function noBackendsRandom() {
+      const emptyBackends = new BackendRegistry();
+      // Don't call discover() — no backends available
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: emptyBackends, storage
+      });
+
+      const ctx = {
+        identityRegistry: registry,
+        backendRegistry: emptyBackends,
+        orchestrator: orch,
+        repo: 'owner/repo',
+        config: null,
+        sessionId: null,
+        storage,
+        planner: new PlannerWorkflow(orch, null),
+        action: new ActionWorkflow(orch, null),
+        review: new ReviewWorkflow(orch, null)
+      };
+
+      await assert.rejects(
+        () => tools.add_agent.exec({ role: 'planner' }, ctx),
+        { message: /No providers available/ }
+      );
+    });
+
     it('ensures model-specific labels when adding (real GitHub)', async function ensuresLabels(t) {
       if (skipWithoutToken(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
@@ -743,6 +818,54 @@ describe('tool handlers (direct exec)', function directToolExec() {
       assert.ok(names.some(function provider(l) { return l.startsWith('loreli:'); }));
 
       // Clean up all agents
+      for (const name of [...orch.agents.keys()]) {
+        await orch.kill(name);
+      }
+    });
+
+    it('second agent inherits theme from the first agent (theme coherence)', async function themeCoherence(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const localReg = new Registry();
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: localReg,
+        backendRegistry: backends, storage
+      });
+
+      const sid = `theme-coherence-${Date.now()}`;
+      await storage.init(sid);
+
+      const config = new Config();
+      config.file = { theme: ['pokemon', 'marvel', 'zelda'] };
+
+      const ctx = {
+        identityRegistry: localReg,
+        backendRegistry: backends,
+        orchestrator: orch,
+        repo: 'owner/repo',
+        config,
+        sessionId: sid,
+        storage,
+        planner: new PlannerWorkflow(orch, null),
+        action: new ActionWorkflow(orch, null),
+        review: new ReviewWorkflow(orch, null)
+      };
+
+      // Add first agent — picks a random theme from the list
+      const r1 = await tools.add_agent.exec({ role: 'action' }, ctx);
+      assert.ok(!r1.isError, `first agent failed: ${r1.content?.[0]?.text}`);
+
+      const first = [...orch.agents.values()][0];
+      const pickedTheme = first.identity.theme;
+
+      // Add second agent — should inherit the first agent's theme
+      const r2 = await tools.add_agent.exec({ role: 'reviewer' }, ctx);
+      assert.ok(!r2.isError, `second agent failed: ${r2.content?.[0]?.text}`);
+
+      const second = [...orch.agents.values()][1];
+      assert.equal(second.identity.theme, pickedTheme,
+        'reviewer should inherit the same theme as the action agent');
+
       for (const name of [...orch.agents.keys()]) {
         await orch.kill(name);
       }
@@ -1001,6 +1124,122 @@ describe('tool handlers (direct exec)', function directToolExec() {
       assert.ok(result.isError);
       assert.ok(result.content[0].text.includes('Task context missing'));
     });
+
+    it('review applies loreli:approved label on APPROVE (real GitHub)', async function reviewApplyLabel(t) {
+      if (skipWithoutToken(t)) return;
+
+      const hub = createHub();
+      const identity = testIdentity();
+      await ensureTestLabels(hub, TEST_REPO);
+
+      // Ensure verdict labels exist in the repo
+      const { definitions } = await import('loreli/hub');
+      await hub.ensure(TEST_REPO, definitions(['loreli:approved', 'loreli:changes-requested']));
+
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      const scoped = hub.as(identity, 'action');
+
+      // Create a branch + file + PR for review
+      const branchName = `review-label-${Date.now()}`;
+      const repoInfo = await hub.repo(TEST_REPO);
+      await hub.fork(TEST_REPO, { name: branchName });
+      await scoped.write(TEST_REPO, `test-artifacts/review-label-${Date.now()}.md`, {
+        content: 'review label test',
+        message: 'test: review label file',
+        branch: branchName
+      });
+      const pr = await scoped.propose(TEST_REPO, {
+        title: `Review label test ${Date.now()}`,
+        body: 'Integration test PR for review label application',
+        head: branchName,
+        base: repoInfo.default_branch
+      });
+      cleanup.prs.push(pr.number);
+      cleanup.branches.push(branchName);
+
+      try {
+        // Submit APPROVE review via the tool
+        const sid = `pr-review-label-${Date.now()}`;
+        await storage.init(sid);
+        await storage.save(sid, identity.name, {
+          identity: { name: identity.name, provider: identity.provider },
+          role: 'reviewer', repo: TEST_REPO,
+          task: { type: 'review_pr', pr: pr.number }
+        });
+
+        const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+        const result = await tools.pr.exec({ action: 'review', event: 'APPROVE', body: 'LGTM — label test' }, ctx);
+        assert.ok(!result.isError, `review failed: ${result.content?.[0]?.text}`);
+        assert.ok(result.content[0].text.includes('Label applied'));
+
+        // Verify label was applied
+        const [owner, name] = TEST_REPO.split('/');
+        const { data: prData } = await hub.client.issues.get({ owner, repo: name, issue_number: pr.number });
+        const labelNames = prData.labels.map(function name(l) { return l.name; });
+        assert.ok(labelNames.includes('loreli:approved'), `PR should have loreli:approved label, found: ${labelNames.join(', ')}`);
+      } finally {
+        await cleanup.flush();
+      }
+    });
+
+    it('review applies loreli:changes-requested label and removes loreli:approved (real GitHub)', async function reviewRequestChangesLabel(t) {
+      if (skipWithoutToken(t)) return;
+
+      const hub = createHub();
+      const identity = testIdentity();
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const { definitions } = await import('loreli/hub');
+      await hub.ensure(TEST_REPO, definitions(['loreli:approved', 'loreli:changes-requested']));
+
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      const scoped = hub.as(identity, 'action');
+
+      const branchName = `review-cr-label-${Date.now()}`;
+      const repoInfo = await hub.repo(TEST_REPO);
+      await hub.fork(TEST_REPO, { name: branchName });
+      await scoped.write(TEST_REPO, `test-artifacts/review-cr-label-${Date.now()}.md`, {
+        content: 'review changes-requested label test',
+        message: 'test: review cr label file',
+        branch: branchName
+      });
+      const pr = await scoped.propose(TEST_REPO, {
+        title: `Review CR label test ${Date.now()}`,
+        body: 'Integration test PR for changes-requested label',
+        head: branchName,
+        base: repoInfo.default_branch
+      });
+      cleanup.prs.push(pr.number);
+      cleanup.branches.push(branchName);
+
+      try {
+        // Pre-seed loreli:approved on the PR to verify removal
+        await hub.label(TEST_REPO, pr.number, ['loreli:approved']);
+
+        const sid = `pr-review-cr-${Date.now()}`;
+        await storage.init(sid);
+        await storage.save(sid, identity.name, {
+          identity: { name: identity.name, provider: identity.provider },
+          role: 'reviewer', repo: TEST_REPO,
+          task: { type: 'review_pr', pr: pr.number }
+        });
+
+        const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+        const result = await tools.pr.exec({ action: 'review', event: 'REQUEST_CHANGES', body: 'Needs work' }, ctx);
+        assert.ok(!result.isError, `review failed: ${result.content?.[0]?.text}`);
+
+        // Verify loreli:changes-requested is present and loreli:approved is removed
+        const [owner, name] = TEST_REPO.split('/');
+        const { data: prData } = await hub.client.issues.get({ owner, repo: name, issue_number: pr.number });
+        const labelNames = prData.labels.map(function name(l) { return l.name; });
+        assert.ok(labelNames.includes('loreli:changes-requested'),
+          `PR should have loreli:changes-requested, found: ${labelNames.join(', ')}`);
+        assert.ok(!labelNames.includes('loreli:approved'),
+          `PR should NOT have loreli:approved after REQUEST_CHANGES, found: ${labelNames.join(', ')}`);
+      } finally {
+        await cleanup.flush();
+      }
+    });
   });
 
   describe('#comment (agent tool)', function commentTool() {
@@ -1078,6 +1317,105 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const last = comments.at(-1);
       assert.ok(last.body.includes('Ready for review'));
       assert.ok(last.body.includes('Field | Value'), 'Comment should have agent stamp');
+
+      await cleanup.flush();
+    });
+
+    it('prefers PR over issue for regular comments (real GitHub)', async function commentPrefersPr(t) {
+      if (skipWithoutToken(t)) return;
+      const hub = createHub();
+      await ensureTestLabels(hub, TEST_REPO);
+      const identity = testIdentity();
+      const cleanup = new Cleanup(hub, TEST_REPO);
+
+      const sh = hub.as(identity, 'action');
+
+      // Create two issues — one as the "claimed issue", one standing in
+      // for the PR. GitHub's comment API is identical for issues and PRs,
+      // so this validates routing without needing a real branch/PR.
+      const issue = await sh.open(TEST_REPO, {
+        title: `comment-pr-target-issue-${Date.now()}`,
+        body: 'Represents the claimed issue'
+      });
+      cleanup.issues.push(issue.number);
+
+      const prStandin = await sh.open(TEST_REPO, {
+        title: `comment-pr-target-pr-${Date.now()}`,
+        body: 'Represents the PR for routing verification'
+      });
+      cleanup.issues.push(prStandin.number);
+
+      const sid = `cmt-pr-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, identity.name, {
+        identity: identity.toJSON(),
+        role: 'action', repo: TEST_REPO,
+        task: { type: 'work_issue', issue: issue.number, pr: prStandin.number },
+        claimedIssue: issue.number
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+      const result = await tools.comment.exec({ body: 'Changes addressed' }, ctx);
+
+      assert.ok(!result.isError, `comment failed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes(`#${prStandin.number}`),
+        `should target PR #${prStandin.number}, got: ${result.content[0].text}`);
+
+      const prComments = await hub.comments(TEST_REPO, prStandin.number);
+      const last = prComments.at(-1);
+      assert.ok(last.body.includes('Changes addressed'),
+        'PR should contain the comment body');
+
+      await cleanup.flush();
+    });
+
+    it('claim targets issue even when PR exists (real GitHub)', async function claimIgnoresPr(t) {
+      if (skipWithoutToken(t)) return;
+      const hub = createHub();
+      await ensureTestLabels(hub, TEST_REPO);
+      const identity = testIdentity();
+      const cleanup = new Cleanup(hub, TEST_REPO);
+
+      const sh = hub.as(identity, 'action');
+
+      const issue = await sh.open(TEST_REPO, {
+        title: `claim-with-pr-issue-${Date.now()}`,
+        body: 'Represents the claimed issue'
+      });
+      cleanup.issues.push(issue.number);
+
+      const prStandin = await sh.open(TEST_REPO, {
+        title: `claim-with-pr-pr-${Date.now()}`,
+        body: 'Represents the PR — claim should NOT target this'
+      });
+      cleanup.issues.push(prStandin.number);
+
+      const sid = `cmt-claim-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, identity.name, {
+        identity: identity.toJSON(),
+        role: 'action', repo: TEST_REPO,
+        task: { type: 'work_issue', issue: issue.number, pr: prStandin.number },
+        claimedIssue: issue.number
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+      const result = await tools.comment.exec({ claim: true }, ctx);
+
+      assert.ok(!result.isError, `claim failed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes(`#${issue.number}`),
+        `claim should target issue #${issue.number}, got: ${result.content[0].text}`);
+
+      const issueComments = await hub.comments(TEST_REPO, issue.number);
+      const last = issueComments.at(-1);
+      assert.ok(hasMarker(last.body, 'claim'), 'Claim comment should contain loreli:claim marker');
+      assert.ok(last.body.includes(identity.name),
+        'Claim visible text should include agent name');
+
+      // Verify the PR stand-in received no claim comment
+      const prComments = await hub.comments(TEST_REPO, prStandin.number);
+      assert.equal(prComments.length, 0,
+        'PR should not receive any claim comments');
 
       await cleanup.flush();
     });
@@ -1250,7 +1588,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       );
     });
 
-    it('add_agent rejects invalid provider', async function addBadProvider() {
+    it('add_agent rejects invalid provider when explicitly given', async function addBadProvider() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
         backendRegistry: backends, storage

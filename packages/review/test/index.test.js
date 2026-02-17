@@ -515,7 +515,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(landed[0].merged, true);
       assert.ok(merged, 'hub.merge should have been called');
 
-      // land() kills both reviewer and action (no open loreli issues)
+      // land() kills both reviewer and action (all PRs finalized)
       // so cleanup is a no-op — verify they're gone
       assert.ok(!orch.agents.has(action.identity.name),
         'action agent should already be killed by land()');
@@ -558,7 +558,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(!orch.agents.has(reviewer.identity.name),
         'reviewer must be killed immediately when PR is merged — not left for stall detection');
 
-      // Action also killed by land() — no open loreli issues
+      // Action also killed by land() — all PRs finalized
       assert.ok(!orch.agents.has(action.identity.name),
         'action agent should already be killed by land()');
     });
@@ -600,14 +600,16 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(landed.length, 1);
       assert.ok(merged, 'should merge');
 
-      // Signoff comment must appear BEFORE merge in the timeline
-      const signoffIdx = timeline.findIndex(function isSignoff(e) { return e.startsWith('comment:') && e.includes('Approved by'); });
+      // Signoff comment must appear BEFORE merge in the timeline.
+      // Match on the machine-readable marker (loreli:signoff) rather
+      // than visible themed text, since approval messages are random.
+      const signoffIdx = timeline.findIndex(function isSignoff(e) { return e.startsWith('comment:') && e.includes('loreli:signoff'); });
       const mergeIdx = timeline.indexOf('merge');
       assert.ok(signoffIdx >= 0, 'signoff comment should be posted');
       assert.ok(mergeIdx >= 0, 'merge should happen');
       assert.ok(signoffIdx < mergeIdx, 'signoff comment must come before merge');
 
-      // land() kills both reviewer and action (no open loreli issues)
+      // land() kills both reviewer and action — all PRs finalized
       assert.ok(!orch.agents.has(action.identity.name),
         'action agent should already be killed by land()');
     });
@@ -648,12 +650,12 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(landed.length, 1, 'should return a landed entry');
       assert.equal(landed[0].merged, false, 'merged should be false on failure');
 
-      // land() kills both reviewer and action (no open loreli issues)
+      // land() kills both reviewer and action — all PRs finalized
       assert.ok(!orch.agents.has(action.identity.name),
         'action agent should already be killed by land()');
     });
 
-    it('kills action agent when last PR merges and no open loreli issues remain', async function landKillsAction(t) {
+    it('kills action agent when last PR merges', async function landKillsAction(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
@@ -679,13 +681,13 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       await workflow.land('owner/repo');
 
-      // After merging the last PR and no open loreli issues,
-      // action agent should be killed
+      // After merging the last PR, action agent should be killed
+      // unconditionally — reactor handles re-enlistment for new work
       assert.ok(!orch.agents.has(action.identity.name),
-        'action agent should be killed when last PR merges and no open loreli issues remain');
+        'action agent should be killed when all PRs finalize');
     });
 
-    it('does NOT kill action agent when open loreli issues remain', async function landKeepsAction(t) {
+    it('kills action agents unconditionally when all PRs finalize', async function landKillsActionAlways(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
@@ -694,6 +696,10 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const hub = {
         reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
         merge: async () => {},
+        // Open loreli issues still exist — but land() must kill action
+        // agents regardless. GitHub auto-close is async; relying on
+        // issue state here causes zombie agents. The reactor re-enlists
+        // fresh agents when new work appears.
         issues: async () => [{ number: 5, labels: [{ name: 'loreli' }] }],
         as() { return { async comment() {} }; }
       };
@@ -711,11 +717,9 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       await workflow.land('owner/repo');
 
-      // Action agent must stay alive — open loreli issues mean more PRs are expected
-      assert.ok(orch.agents.has(action.identity.name),
-        'action agent must stay alive when open loreli issues remain');
-
-      await orch.kill(action.identity.name);
+      // Action agent killed even with open issues — reactor re-enlists
+      assert.ok(!orch.agents.has(action.identity.name),
+        'action agent must be killed when all PRs finalize — reactor handles re-enlistment');
     });
 
     it('scan does not re-add PRs that failed to merge', async function scanSkipsCompleted(t) {
@@ -761,7 +765,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(!workflow._watched.has(55),
         'scan() must not re-add a PR that previously failed to merge');
 
-      // land() kills both reviewer and action (no open loreli issues)
+      // land() kills both reviewer and action — all PRs finalized
       assert.ok(!orch.agents.has(action.identity.name),
         'action agent should already be killed by land()');
     });
@@ -781,6 +785,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const hub = {
         reviews: async () => [review],
         label: async () => {},
+        unlabel: async () => {},
         as() {
           return {
             async review(repo, number, opts) { approvedVia = opts.event; },
@@ -834,6 +839,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
         reviews: async () => [review],
         review() { throw new Error('hub.review() requires scoping — call hub.as(identity, role) first'); },
         label: async () => {},
+        unlabel: async () => {},
         as() {
           return {
             async review(repo, number, opts) { scopedReviewCalled = true; },
@@ -873,10 +879,13 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
       let approvedVia = null;
+      const labeled = [];
+      let unlabeled = null;
       const review = { id: 99, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Fix this', submitted: new Date().toISOString() };
       const hub = {
         reviews: async () => approvedVia ? [{ id: 100, state: 'APPROVED', author: 'loreli', submitted: new Date().toISOString() }] : [review],
-        label: async () => {},
+        label: async (repo, number, names) => { labeled.push(...names); },
+        unlabel: async (repo, number, name) => { unlabeled = name; },
         category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' }),
         as() {
           return {
@@ -910,6 +919,15 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       // cycle never converges.
       assert.equal(approvedVia, 'APPROVE',
         '_escalate must auto-approve when no human reviewers are configured');
+
+      // Verify label application — escalation must apply loreli:approved
+      // alongside loreli:needs-attention.
+      assert.ok(labeled.includes('loreli:approved'),
+        `escalate must apply loreli:approved, got: ${labeled.join(', ')}`);
+      assert.ok(labeled.includes('loreli:needs-attention'),
+        `escalate must apply loreli:needs-attention, got: ${labeled.join(', ')}`);
+      assert.equal(unlabeled, 'loreli:changes-requested',
+        'escalate must remove loreli:changes-requested');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);

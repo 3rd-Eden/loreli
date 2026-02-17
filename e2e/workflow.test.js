@@ -96,9 +96,11 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
     });
 
     it('adds a planner agent', async function addPlanner() {
+      // Provider omitted — system picks randomly from available backends.
+      // This ensures different models get planning exposure across runs.
       const result = await client.callTool({
         name: 'add_agent',
-        arguments: { provider: 'anthropic', role: 'planner' }
+        arguments: { role: 'planner' }
       });
 
       assert.ok(!result.isError, `add_agent planner failed: ${result.content?.[0]?.text}`);
@@ -157,9 +159,10 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
     });
 
     it('adds an action agent', async function addAction() {
+      // Provider omitted — randomly selected, ensuring model diversity.
       const result = await client.callTool({
         name: 'add_agent',
-        arguments: { provider: 'openai', role: 'action' }
+        arguments: { role: 'action' }
       });
 
       assert.ok(!result.isError, `add_agent action failed: ${result.content?.[0]?.text}`);
@@ -200,6 +203,36 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
         }
         return true;
       }, PROMOTE_TIMEOUT);
+    });
+
+    it('reactor creates parent tracking issue and links sub-issues when multiple issues promoted', async function subIssueLinking() {
+      const hub = loreli.ctx.hub;
+
+      if (state.test1Issues.length < 2) {
+        // Single-issue plan — link() is a no-op by design.
+        // Verify no parent was created (would be a bug).
+        const parents = await hub.issues(TEST_REPO, { state: 'open', labels: ['loreli:parent'] });
+        assert.equal(parents.length, 0,
+          'no parent tracking issue should exist for a single-issue plan');
+        return;
+      }
+
+      // Multi-issue plan — link() creates a parent and wires sub-issues.
+      // Poll until parent exists with all children linked.
+      const parent = await poll(async function checkParent() {
+        const parents = await hub.issues(TEST_REPO, { state: 'open', labels: ['loreli:parent'] });
+        if (!parents.length) return null;
+
+        const subs = await hub.subs(TEST_REPO, parents[0].number);
+        return subs.length >= state.test1Issues.length ? parents[0] : null;
+      }, PROMOTE_TIMEOUT);
+
+      assert.ok(parent, 'a parent tracking issue should be created');
+      assert.ok(has(parent.body, 'parent'), 'parent issue must contain a loreli:parent marker');
+
+      const subs = await hub.subs(TEST_REPO, parent.number);
+      assert.ok(subs.length >= state.test1Issues.length,
+        `expected ${state.test1Issues.length} sub-issues, got ${subs.length}`);
     });
 
     it('reactor-driven work cycle claims promoted issues', async function workCycleClaims() {
@@ -306,9 +339,10 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
 
   describe('Test 2: human issue -> claim -> PR -> review -> merge -> close', function humanIssue() {
     it('adds a fresh action agent for the cleanup task', async function addAction() {
+      // Provider omitted — randomly selected.
       const result = await client.callTool({
         name: 'add_agent',
-        arguments: { provider: 'openai', role: 'action' }
+        arguments: { role: 'action' }
       });
 
       assert.ok(!result.isError, `add_agent action failed: ${result.content?.[0]?.text}`);

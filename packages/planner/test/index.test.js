@@ -108,7 +108,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await orch.kill(planner.identity.name);
     });
 
-    it('reactor returns unblock, revise, review, and promote handlers', function reactorHandlers() {
+    it('reactor returns unblock, revise, review, promote, and link handlers', function reactorHandlers() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
         backendRegistry: backends, storage
@@ -119,15 +119,19 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.ok(handlers.revise, 'should have a revise handler');
       assert.ok(handlers.review, 'should have a review handler');
       assert.ok(handlers.promote, 'should have a promote handler');
+      assert.ok(handlers.link, 'should have a link handler');
       assert.equal(typeof handlers.unblock, 'function');
       assert.equal(typeof handlers.revise, 'function');
       assert.equal(typeof handlers.review, 'function');
       assert.equal(typeof handlers.promote, 'function');
+      assert.equal(typeof handlers.link, 'function');
 
-      // Verify ordering: unblock must come before revise
+      // Verify ordering: unblock must come before revise, link must come after promote
       const keys = Object.keys(handlers);
       assert.ok(keys.indexOf('unblock') < keys.indexOf('revise'),
         'unblock must precede revise in reactor order');
+      assert.ok(keys.indexOf('promote') < keys.indexOf('link'),
+        'promote must precede link in reactor order');
     });
   });
 
@@ -506,6 +510,10 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await workflow.revise('owner/repo');
       assert.equal(workflow._revisionRounds.get(7), 1, 'first revise increments to 1');
 
+      // Simulate planner completing the revision (label removed then
+      // re-applied by reviewer) — clears the in-flight revision guard.
+      workflow._revising.clear();
+
       await workflow.revise('owner/repo');
       assert.equal(workflow._revisionRounds.get(7), 2, 'second revise increments to 2');
 
@@ -584,6 +592,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         applyDiscussionLabels: async (repo, id, labels) => { appliedLabels = labels; },
         removeDiscussionLabels: async (repo, id, labels) => { removedLabels = labels; },
         discussionComment: async (id, body) => { postedComment = body; },
+        as: function scope() { return this; },
         issue: async () => { throw new Error('not found'); }
       };
 
@@ -819,6 +828,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         discussions: async () => [],
         removeDiscussionLabels: async (repo, id, labels) => { removedLabels = labels; },
         discussionComment: async (id, body) => { postedComment = body; },
+        as: function scope() { return this; },
         issue: async (repo, num) => {
           if (num === 5) return { number: 5, state: 'closed', title: 'Impl' };
           throw new Error('not found');
@@ -830,6 +840,9 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         hub, identityRegistry: registry,
         backendRegistry: backends, storage, config
       });
+
+      // Provide a client identity so unblock() can scope the hub for comments
+      orch.clientIdentity = { name: 'test-client', provider: 'test' };
 
       const workflow = new PlannerWorkflow(orch, hub);
       workflow.categoryId = 'cat-123';
@@ -1140,6 +1153,269 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       );
       assert.ok(captured.includes('## Plan'), 'original content must be preserved');
       assert.ok(captured.includes('Do the thing.'), 'original content must be preserved');
+    });
+  });
+
+  // ── Link (sub-issues) ───────────────────────────────
+
+  describe('#link', function linkSuite() {
+    it('is a no-op when fewer than 2 child issues exist', async function noChildren() {
+      const hub = {
+        issues: async () => [
+          { id: 100, number: 10, title: 'Only child', body: '', labels: ['loreli'], state: 'open' }
+        ]
+      };
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      // Should not throw — just skip
+      await workflow.link('owner/repo');
+    });
+
+    it('creates parent issue when 2+ child issues exist', async function createsParent() {
+      let createdParent = null;
+      const subCalls = [];
+
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) return [];
+          return [
+            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: '', labels: ['loreli'], state: 'open' }
+          ];
+        },
+        as() {
+          return {
+            open: async (repo, opts) => {
+              createdParent = opts;
+              return { id: 999, number: 50, title: opts.title, body: opts.body, state: 'open', labels: opts.labels ?? [] };
+            }
+          };
+        },
+        subs: async () => [],
+        sub: async (repo, parent, childId) => {
+          subCalls.push({ parent, childId });
+          return { id: childId, number: childId, title: 'linked' };
+        },
+        parse: (repo) => repo.split('/')
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.clientIdentity = registry.acquire('transformers', 'anthropic');
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.objective = 'Build auth system';
+      await workflow.link('owner/repo');
+
+      assert.ok(createdParent, 'should have created a parent issue');
+      assert.equal(createdParent.title, 'Build auth system');
+      assert.ok(createdParent.body.includes('<!-- loreli:parent'), 'parent body must contain marker');
+      assert.ok(createdParent.labels.includes('loreli:parent'), 'parent must have loreli:parent label');
+
+      assert.equal(subCalls.length, 2, 'should link both children');
+      assert.deepEqual(subCalls.map(function id(c) { return c.childId; }).sort(), [100, 200]);
+    });
+
+    it('links new children to existing parent', async function linksToExisting() {
+      const subCalls = [];
+      const { mark: mkr } = await import('loreli/marker');
+      const parentBody = `## Objective\n\nBuild auth\n\n${mkr('parent', { objective: 'Build auth' })}`;
+
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) {
+            return [{ id: 999, number: 50, title: 'Build auth', body: parentBody, labels: ['loreli:parent'], state: 'open' }];
+          }
+          return [
+            { id: 999, number: 50, title: 'Build auth', body: parentBody, labels: ['loreli:parent', 'loreli'], state: 'open' },
+            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: '', labels: ['loreli'], state: 'open' }
+          ];
+        },
+        subs: async () => [{ id: 100, number: 10, title: 'Task A', state: 'open' }],
+        sub: async (repo, parent, childId) => {
+          subCalls.push({ parent, childId });
+          return { id: childId, number: childId, title: 'linked' };
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      await workflow.link('owner/repo');
+
+      // Only child 200 should be linked (100 is already linked)
+      assert.equal(subCalls.length, 1, 'should only link the unlinked child');
+      assert.equal(subCalls[0].childId, 200);
+      assert.equal(subCalls[0].parent, 50);
+    });
+
+    it('is idempotent when all children already linked', async function idempotent() {
+      const subCalls = [];
+      const { mark: mkr } = await import('loreli/marker');
+      const parentBody = `## Objective\n\nTest\n\n${mkr('parent', { objective: 'Test' })}`;
+
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) {
+            return [{ id: 999, number: 50, title: 'Test', body: parentBody, labels: ['loreli:parent'], state: 'open' }];
+          }
+          return [
+            { id: 999, number: 50, title: 'Test', body: parentBody, labels: ['loreli:parent', 'loreli'], state: 'open' },
+            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' }
+          ];
+        },
+        subs: async () => [{ id: 100, number: 10, title: 'Task A', state: 'open' }],
+        sub: async (repo, parent, childId) => { subCalls.push({ parent, childId }); }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      await workflow.link('owner/repo');
+
+      assert.equal(subCalls.length, 0, 'no sub() calls when all children already linked');
+    });
+
+    it('deduplicates racing parents keeping lowest number', async function dedupRace() {
+      const { mark: mkr } = await import('loreli/marker');
+      const body1 = `Parent\n${mkr('parent', { objective: 'X' })}`;
+      const body2 = `Parent\n${mkr('parent', { objective: 'X' })}`;
+      const closedIssues = [];
+      const subCalls = [];
+
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) {
+            return [
+              { id: 998, number: 50, title: 'Parent A', body: body1, labels: ['loreli:parent'], state: 'open' },
+              { id: 999, number: 51, title: 'Parent B', body: body2, labels: ['loreli:parent'], state: 'open' }
+            ];
+          }
+          return [
+            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: '', labels: ['loreli'], state: 'open' }
+          ];
+        },
+        as() {
+          return {
+            comment: async () => ({})
+          };
+        },
+        parse: (repo) => repo.split('/'),
+        client: {
+          issues: {
+            update: async (opts) => { closedIssues.push(opts.issue_number); }
+          }
+        },
+        subs: async () => [],
+        sub: async (repo, parent, childId) => {
+          subCalls.push({ parent, childId });
+          return { id: childId, number: childId, title: 'linked' };
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.clientIdentity = registry.acquire('transformers', 'anthropic');
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      await workflow.link('owner/repo');
+
+      // The higher-numbered parent (#51) should be closed
+      assert.deepEqual(closedIssues, [51], 'should close the duplicate parent with higher number');
+
+      // Children should be linked to the surviving parent (#50)
+      assert.equal(subCalls.length, 2);
+      assert.ok(subCalls.every(function toParent(c) { return c.parent === 50; }),
+        'all children should link to the lowest-numbered parent');
+    });
+
+    it('stores objective in plan()', async function storesObjective() {
+      const hub = {
+        category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' })
+      };
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      // Mock a planner agent in the orchestrator
+      orch.agents = new Map([['mock', { role: 'planner', identity: { name: 'mock' } }]]);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+
+      // Override dispatch to no-op
+      workflow.dispatch = async () => {};
+
+      await workflow.plan('owner/repo', 'Build the auth system');
+      assert.equal(workflow.objective, 'Build the auth system');
+    });
+
+    it('reactor includes link handler after promote', function reactorHasLink() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new PlannerWorkflow(orch, null);
+      const handlers = workflow.reactor();
+
+      assert.equal(typeof handlers.link, 'function', 'reactor must include link handler');
+
+      const keys = Object.keys(handlers);
+      assert.ok(keys.indexOf('promote') < keys.indexOf('link'),
+        'link must come after promote in reactor order');
+    });
+
+    it('uses fallback objective when this.objective is null', async function fallbackObjective() {
+      let createdTitle = null;
+
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) return [];
+          return [
+            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: '', labels: ['loreli'], state: 'open' }
+          ];
+        },
+        as() {
+          return {
+            open: async (repo, opts) => {
+              createdTitle = opts.title;
+              return { id: 999, number: 50, title: opts.title, body: opts.body, state: 'open', labels: [] };
+            }
+          };
+        },
+        subs: async () => [],
+        sub: async () => ({ id: 1, number: 1, title: 'x' }),
+        parse: (repo) => repo.split('/')
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.clientIdentity = registry.acquire('transformers', 'anthropic');
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      // objective is null — should use fallback
+      await workflow.link('owner/repo');
+
+      assert.equal(createdTitle, 'Planning objective', 'should use fallback title');
     });
   });
 

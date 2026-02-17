@@ -59,7 +59,7 @@ Compute the deterministic workspace path for an agent by name. All agents get a 
 import { pathFor } from 'loreli/workspace';
 
 pathFor('optimus-0');
-// '/tmp/loreli-optimus-0' (default root)
+// '~/.loreli/workspaces/loreli-optimus-0' (default root)
 
 pathFor('optimus-0', '/var/workspaces');
 // '/var/workspaces/loreli-optimus-0'

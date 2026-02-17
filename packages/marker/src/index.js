@@ -12,6 +12,35 @@
 const PREFIX = 'loreli';
 
 /**
+ * HTML-entity-encode a marker value so `"`, `&`, `<`, and `>` are safe
+ * inside the `key="value"` format within an HTML comment.
+ *
+ * @param {string} value - Raw value string.
+ * @returns {string} Encoded value (no literal `"`, `&`, `<`, or `>`).
+ */
+function encode(value) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+/**
+ * Decode HTML entities produced by {@link encode} back to raw characters.
+ *
+ * @param {string} value - Encoded value string.
+ * @returns {string} Original value with entities resolved.
+ */
+function decode(value) {
+  return value
+    .replaceAll('&quot;', '"')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&');
+}
+
+/**
  * Matches a loreli marker with a specific type.
  * Capture group 1: the key-value payload (may be empty).
  *
@@ -24,6 +53,7 @@ function regex(type) {
 
 /**
  * Parses `key="value"` pairs from the raw payload string captured by {@link regex}.
+ * Values are HTML-entity-decoded so callers receive the original strings.
  *
  * @param {string} raw - Space-separated key="value" string.
  * @returns {Object<string, string>}
@@ -32,12 +62,14 @@ function pairs(raw) {
   const data = {};
   const re = /(\w+)="([^"]*)"/g;
   let m;
-  while ((m = re.exec(raw)) !== null) data[m[1]] = m[2];
+  while ((m = re.exec(raw)) !== null) data[m[1]] = decode(m[2]);
   return data;
 }
 
 /**
- * Produces a loreli marker string.
+ * Produces a loreli marker string. Values are HTML-entity-encoded so
+ * special characters (`"`, `&`, `<`, `>`) do not break the marker format
+ * or prematurely close the HTML comment.
  *
  * @param {string} type - Marker type (e.g. 'claim', 'signature', 'agent').
  * @param {Object<string, string>} [data] - Key-value pairs to embed.
@@ -49,7 +81,7 @@ export function mark(type, data) {
 
   const entries = Object.entries(data ?? {});
   const payload = entries.length
-    ? ' ' + entries.map(function pair([k, v]) { return `${k}="${v}"`; }).join(' ')
+    ? ' ' + entries.map(function pair([k, v]) { return `${k}="${encode(v)}"`; }).join(' ')
     : '';
 
   return `<!-- ${PREFIX}:${type}${payload} -->`;

@@ -143,3 +143,4 @@ strip(body, 'signature');
 | `agent` | hub `_stamp()` | gate tool | Agent comment filtering |
 | `signature` | `Identity.signature()` | `Identity.strip()` | Signature block detection/removal |
 | `review-event` | hub `_stamp()` | hub review patching | Review event type embedding |
+| `parent` | planner `link()` | planner `link()` | Parent tracking issue detection for sub-issue linking |

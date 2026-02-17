@@ -132,6 +132,29 @@ export class ReviewWorkflow extends Workflow {
         continue;
       }
 
+      // Evict reviewers whose dispatch exceeded the stall timeout
+      // without submitting any review. This catches reviewers that
+      // appear active (MCP calls) but are stuck (corrupted workspace,
+      // missing task file, confused agent loop).
+      if (tracking.dispatchedAt) {
+        const elapsed = now - tracking.dispatchedAt;
+        if (elapsed > stallTimeout) {
+          const reviews = await this.hub.reviews(repo, prNum);
+          // All agents share a single GitHub token — check for ANY
+          // review submitted after the dispatch timestamp, not by
+          // specific user/agent name.
+          const submitted = reviews.some(function afterDispatch(r) {
+            return new Date(r.submitted).getTime() > tracking.dispatchedAt;
+          });
+          if (!submitted) {
+            log.warn(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} dispatched ${Math.round(elapsed / 1000)}s ago with no review`);
+            this._evictedRounds.set(prNum, tracking.rounds);
+            this._watched.delete(prNum);
+            continue;
+          }
+        }
+      }
+
       const last = this.orchestrator._lastActivity.get(tracking.reviewer);
       const idle = last ? now - new Date(last).getTime() : 0;
       if (idle > stallTimeout) {
@@ -201,7 +224,8 @@ export class ReviewWorkflow extends Workflow {
       this._watched.set(pr.number, {
         agent: agent.identity.name,
         reviewer: reviewer.identity.name,
-        rounds: restored
+        rounds: restored,
+        dispatchedAt: Date.now()
       });
 
       dispatched.push({ pr: pr.number, reviewer: reviewer.identity.name });
@@ -239,7 +263,21 @@ export class ReviewWorkflow extends Workflow {
       // Deduplicate: skip if this exact review was already relayed.
       // One-shot agents lose their pane on each send(), so re-sending
       // the same review kills in-progress work.
-      if (tracking.lastReviewId === latest.id) continue;
+      if (tracking.lastReviewId === latest.id) {
+        // For interactive agents, check if the action agent has pushed
+        // new commits since the review. If so, re-dispatch the reviewer.
+        // One-shot agents handle this in _relayForward(); interactive
+        // agents need explicit detection here.
+        const agent = this.orchestrator.agents.get(tracking.agent);
+        if (agent && !agent.oneshot && latest.commitId) {
+          const pr = await this.hub.pull(repo, prNum);
+          const headSha = pr?.headSha ?? pr?.head;
+          if (headSha && headSha !== latest.commitId && !tracking.reviewerDispatched) {
+            await this._redispatch(repo, prNum, tracking, agent);
+          }
+        }
+        continue;
+      }
 
       tracking.rounds++;
       if (tracking.rounds >= maxRounds) {
@@ -277,6 +315,9 @@ export class ReviewWorkflow extends Workflow {
       await agent.send(prompt);
       this.orchestrator.activity(agent.identity.name);
       tracking.lastReviewId = latest.id;
+      // Reset so _redispatch can fire again when the interactive
+      // action agent pushes another round of changes.
+      tracking.reviewerDispatched = false;
 
       // One-shot agents exit after processing the feedback prompt.
       // Start a fire-and-forget relay that auto-commits their workspace
@@ -370,29 +411,25 @@ export class ReviewWorkflow extends Workflow {
       }
     }
 
-    // Kill action agents when no more open loreli issues remain.
-    // After merging the last PR, if all issues are done, action
-    // agents have no more work to claim.
+    // Kill action agents when all watched PRs have been finalized.
+    // GitHub's issue auto-close ("Closes #N") is asynchronous — the
+    // linked issue may still appear "open" milliseconds after merge.
+    // Checking issue state here causes a race: land() sees open issues,
+    // skips the kill, and the action agent stays "working" forever
+    // (reap only touches dormant agents). Instead, unconditionally
+    // kill action agents when no PRs remain in flight. If new issues
+    // appear (human-created or from another planning cycle), the
+    // reactor's next tick will re-enlist fresh agents via start_work.
     if (landed.length > 0 && this._watched.size === 0) {
-      const open = await this.hub.issues(repo, { state: 'open' });
-      const loreli = open.filter(function tagged(i) {
-        return i.labels?.some?.(function isLoreli(l) {
-          const name = typeof l === 'string' ? l : l.name;
-          return name === 'loreli';
-        });
-      });
+      const actions = [...this.orchestrator.agents.values()]
+        .filter(function isAction(a) { return a.role === 'action'; });
 
-      if (loreli.length === 0) {
-        const actions = [...this.orchestrator.agents.values()]
-          .filter(function isAction(a) { return a.role === 'action'; });
-
-        for (const a of actions) {
-          try {
-            await this.orchestrator.kill(a.identity.name);
-            log.info(`land: stopped action agent ${a.identity.name} — no open loreli issues remain`);
-          } catch (err) {
-            log.warn(`land: failed to stop action agent ${a.identity.name}: ${err.message}`);
-          }
+      for (const a of actions) {
+        try {
+          await this.orchestrator.kill(a.identity.name);
+          log.info(`land: stopped action agent ${a.identity.name} — all PRs finalized`);
+        } catch (err) {
+          log.warn(`land: failed to stop action agent ${a.identity.name}: ${err.message}`);
         }
       }
     }
@@ -445,6 +482,70 @@ export class ReviewWorkflow extends Workflow {
 
     const gatedAt = new Date().toISOString();
     return { gatedAt, reviewers };
+  }
+
+  // ── Interactive Re-dispatch ─────────────────────────────
+
+  /**
+   * Re-dispatch the reviewer for re-review after an interactive action
+   * agent has pushed new commits. Mirrors the Phase 5 behavior of
+   * `_relayForward` but skips wait/commit phases since interactive
+   * agents handle those themselves.
+   *
+   * Also removes the stale `loreli:changes-requested` label — the
+   * action agent addressed the feedback, so the label no longer
+   * reflects the current PR state.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} prNum - Pull request number.
+   * @param {object} tracking - Tracked PR state from _watched.
+   * @param {object} agent - The interactive action agent.
+   * @returns {Promise<void>}
+   */
+  async _redispatch(repo, prNum, tracking, agent) {
+    // Remove stale changes-requested label — the action agent has
+    // pushed new commits addressing the feedback.
+    try {
+      await this.hub.unlabel(repo, prNum, 'loreli:changes-requested');
+    } catch (err) { log.debug(`_redispatch: unlabel failed: ${err.message}`); }
+
+    const reviewer = this.orchestrator.agents.get(tracking.reviewer);
+    if (!reviewer) {
+      log.warn(`_redispatch: reviewer ${tracking.reviewer} not found — cannot re-dispatch`);
+      return;
+    }
+
+    try {
+      const [files, prDetails] = await Promise.all([
+        this.hub.files(repo, prNum),
+        this.hub.pull(repo, prNum)
+      ]);
+      const prompt = await this.render({
+        name: reviewer.identity.name,
+        repo,
+        faction: reviewer.identity.faction,
+        provider: reviewer.identity.provider,
+        model: reviewer.identity.model,
+        labels: reviewer.identity.labels?.('reviewer'),
+        pullRequest: {
+          number: prNum,
+          title: prDetails?.title ?? `Re-review PR #${prNum}`,
+          head: prDetails?.head ?? `${agent.identity.name}/work`,
+          base: prDetails?.base ?? 'main',
+          issue: 'Re-review after feedback was addressed.',
+          author: agent.identity.name,
+          authorProvider: agent.identity.provider,
+          files
+        }
+      });
+
+      await reviewer.send(prompt);
+      this.orchestrator.activity(reviewer.identity.name);
+      tracking.reviewerDispatched = true;
+      log.info(`_redispatch: re-dispatched ${reviewer.identity.name} for re-review of PR #${prNum}`);
+    } catch (err) {
+      log.warn(`_redispatch: re-dispatch failed for PR #${prNum}: ${err.message}`);
+    }
   }
 
   // ── One-Shot Relay ──────────────────────────────────────
@@ -583,7 +684,12 @@ export class ReviewWorkflow extends Workflow {
     }
 
     try {
-      await this.hub.label(repo, prNum, ['loreli:needs-attention']);
+      await this.hub.label(repo, prNum, ['loreli:approved', 'loreli:needs-attention']);
     } catch (err) { log.warn(`escalate: labeling failed for PR #${prNum}: ${err.message}`); }
+
+    // Remove inverse label so the PR never carries both
+    try {
+      await this.hub.unlabel(repo, prNum, 'loreli:changes-requested');
+    } catch (err) { log.debug(`escalate: unlabel changes-requested: ${err.message}`); }
   }
 }

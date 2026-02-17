@@ -31,10 +31,6 @@ export default {
     interval: 60000,
     maxRounds: 3
   },
-  workspace: {
-    root: '/tmp',
-    cleanup: true
-  },
   tmux: {
     session: 'loreli',
     capture: 500

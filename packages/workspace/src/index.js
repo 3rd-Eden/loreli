@@ -278,7 +278,7 @@ export async function mirror(url, opts = {}) {
  * and cleanup code to avoid path coordination bugs.
  *
  * @param {string} name - Agent identity name (e.g. 'optimus-0').
- * @param {string} [root='/tmp'] - Base directory for workspaces.
+ * @param {string} [root] - Base directory for workspaces (default: ~/.loreli/workspaces).
  * @returns {string} Absolute path to the agent's workspace.
  */
 export function pathFor(name, root = DEFAULT_ROOT) {
@@ -437,6 +437,18 @@ export async function prepare(cwd, context) {
 export async function create(repo, branch, name, root = DEFAULT_ROOT, context) {
   const cwd = pathFor(name, root);
 
+  // Guard: if the workspace already exists with a valid .git directory,
+  // re-prepare configs but skip the destructive rm+clone cycle. This
+  // prevents destroying an active agent's workspace (including task
+  // files) when add_agent is called for an already-spawned identity.
+  try {
+    await access(join(cwd, '.git'));
+    await prepare(cwd, context);
+    return cwd;
+  } catch {
+    // .git missing or inaccessible — proceed with fresh clone
+  }
+
   // Remove stale workspace from a previous run. Also attempt worktree
   // unregistration in case an older version created this as a worktree.
   try { await run('git', ['-C', repo, 'worktree', 'remove', '--force', cwd]); } catch { /* ok */ }
@@ -494,7 +506,7 @@ export async function create(repo, branch, name, root = DEFAULT_ROOT, context) {
  * Silently ignores missing directories and non-worktree paths.
  *
  * @param {string} name - Agent identity name.
- * @param {string} [root='/tmp'] - Base directory for workspaces.
+ * @param {string} [root] - Base directory for workspaces (default: ~/.loreli/workspaces).
  * @returns {Promise<void>}
  */
 export async function clean(name, root = DEFAULT_ROOT) {

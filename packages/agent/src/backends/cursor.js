@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
 import { resolve, env } from '../models.js';
+import { vendor } from 'loreli/identity';
 import { logger } from 'loreli/log';
 
 const log = logger('cursor');
@@ -17,6 +18,15 @@ const READY_POLL = 1000;
  * @type {number}
  */
 const READY_TIMEOUT = 60000;
+
+/**
+ * Maximum time (ms) to wait for the TUI input prompt after the banner
+ * appears. This is NOT a fixed sleep — the readiness loop polls for
+ * a concrete signal (workspace path line rendered in the pane).
+ *
+ * @type {number}
+ */
+const INPUT_READY_TIMEOUT = 15000;
 
 /**
  * Cursor Agent CLI backend. Interactive: stays running in a tmux pane.
@@ -51,8 +61,8 @@ export class CursorBackend extends CliAgent {
    * @param {number} [opts.readyTimeout=60000] - Max ms to wait for CLI readiness.
    */
   constructor(opts) {
-    const provider = opts.identity?.provider ?? 'anthropic';
-    const model = resolve(opts.model ?? 'balanced', 'cursor', provider, opts.config);
+    const v = vendor(opts.identity?.provider ?? 'anthropic');
+    const model = resolve(opts.model ?? 'balanced', 'cursor', v, opts.config);
 
     super({
       ...opts,
@@ -91,11 +101,21 @@ export class CursorBackend extends CliAgent {
   /**
    * Wait for cursor-agent to finish initializing.
    *
-   * Polls the pane output for the model name banner. cursor-agent
-   * prints the selected model and a prompt marker when ready.
-   * The `">"` check alone is too weak (could match early output),
-   * so we also require the output exceeds a minimum length and
-   * contains a model-related keyword.
+   * Readiness is detected reactively through two phases:
+   *
+   * **Phase 1 — Process detection** (up to `readyTimeout`):
+   * Polls until the cursor-agent Node process is running. Two signals:
+   *  - Banner: `Cursor Agent v<version>` appears in pane output.
+   *  - Process: tmux reports `node` or a version string as the
+   *    foreground command.
+   *
+   * **Phase 2 — Input readiness** (up to `INPUT_READY_TIMEOUT`):
+   * After the process starts, continues polling pane output for the
+   * TUI's workspace line (e.g. `~/path · branch`). This line renders
+   * only after MCP connections are established and the input field is
+   * active. This replaces the previous fixed-delay STABILIZE_MS timer
+   * with an event-driven check — the method returns as soon as the
+   * signal appears, not after a fixed sleep.
    *
    * @returns {Promise<void>}
    */
@@ -105,21 +125,45 @@ export class CursorBackend extends CliAgent {
     const deadline = Date.now() + this.readyTimeout;
     const name = this.identity?.name ?? '?';
 
+    // Phase 1: detect cursor-agent process startup
     while (Date.now() < deadline) {
       const output = await this.tmux.capture(this.paneId);
 
-      // cursor-agent prints its model selection and prompt when ready.
-      // Require meaningful output length and either "> " prompt or
-      // "model" keyword to avoid false positives from early output.
-      if (output.length > 50 && (output.includes('> ') || output.includes('model'))) {
-        log.info(`${name} ready — cursor-agent prompt detected`);
+      if (output.includes('Cursor Agent v')) {
+        log.info(`${name} phase 1 — cursor-agent banner detected`);
+        break;
+      }
+
+      const cmd = await this.tmux.command(this.paneId);
+      if (cmd === 'node' || /^\d+\.\d+\.\d+/.test(cmd)) {
+        log.info(`${name} phase 1 — cursor-agent process detected (${cmd})`);
+        break;
+      }
+
+      await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
+    }
+
+    // Phase 2: wait for TUI input readiness (reactive, not fixed delay).
+    // cursor-agent renders a workspace line containing a middle dot (·)
+    // and/or the prompt indicator once MCP servers are connected and the
+    // input field is ready. Polling pane output for this is faster than
+    // a fixed timer and adapts to varying startup speeds.
+    const inputDeadline = Date.now() + INPUT_READY_TIMEOUT;
+    while (Date.now() < inputDeadline) {
+      const output = await this.tmux.capture(this.paneId);
+
+      // The workspace line (`~/path · branch`) appears after MCP init.
+      // The middle dot (·) is a reliable delimiter cursor-agent uses
+      // between the path and branch name in its TUI header.
+      if (output.includes('\u00b7')) {
+        log.info(`${name} phase 2 — TUI input ready (workspace line detected)`);
         return;
       }
 
       await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
     }
 
-    log.warn(`${name} readiness timeout after ${this.readyTimeout}ms — proceeding anyway`);
+    log.warn(`${name} input readiness timeout after ${INPUT_READY_TIMEOUT}ms — proceeding anyway`);
   }
 
   /**

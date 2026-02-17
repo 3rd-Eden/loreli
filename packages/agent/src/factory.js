@@ -1,4 +1,6 @@
 import { prepare, pathFor, mirror, create as createWorktree } from 'loreli/workspace';
+import { vendor, pick } from 'loreli/identity';
+import { resolve as resolveModel } from './models.js';
 import { logger } from 'loreli/log';
 
 const log = logger('factory');
@@ -64,12 +66,29 @@ export class Factory {
    * @returns {Promise<object>} The unspawned agent instance (state: idle).
    */
   async create(provider, role, opts = {}) {
-    const theme = opts.theme ?? 'transformers';
+    const theme = opts.theme ?? pick('transformers');
     const model = opts.model ?? 'balanced';
 
     await this.backends.discover();
 
-    const identity = this.identities.acquire(theme, provider);
+    // Resolve backend before identity acquisition — model resolution
+    // is backend-specific (each backend has its own model table).
+    let backendName;
+    if (opts.server) {
+      backendName = 'sampling';
+    } else {
+      backendName = this.backends.forProvider(provider);
+    }
+
+    // Resolve the model alias to a concrete identifier so the identity
+    // carries the real model name for signatures and labels. Without
+    // this, identities created via Factory.create() (the enlist() path)
+    // would have an empty model while add_agent identities had the
+    // resolved name — causing "unknown" in reviewer stamps.
+    const config = opts.config ?? this.config;
+    const resolved = resolveModel(model, backendName, vendor(provider), config);
+
+    const identity = this.identities.acquire(theme, provider, resolved);
 
     // Update context.agent before prepare() and backend construction
     // so the Codex -c flags and .mcp.json env vars have the real name
@@ -81,7 +100,6 @@ export class Factory {
       // Thread deny list into context so prepare() scaffolds the
       // deny script and hooks files. Config may not be available
       // in all call paths (e.g. tests), so guard with ?.
-      const config = opts.config ?? this.config;
       if (!opts.context.denied) {
         opts.context.denied = config?.get?.('agents.disallowedTools') ?? [];
       }
@@ -104,16 +122,6 @@ export class Factory {
       await prepare(cwd, opts.context);
     }
 
-    // Sampling override: when a server reference exists, use the sampling
-    // backend so the agent communicates through the MCP transport.
-    let backendName;
-    if (opts.server) {
-      backendName = 'sampling';
-    } else {
-      backendName = this.backends.forProvider(provider);
-    }
-
-    const config = opts.config ?? this.config;
     const agentOpts = { identity, role, cwd, model, config };
     if (opts.server) agentOpts.server = opts.server;
     if (opts.context) agentOpts.context = opts.context;

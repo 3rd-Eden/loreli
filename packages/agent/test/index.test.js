@@ -287,7 +287,7 @@ describe('loreli/agent', function loreliAgent() {
       it('alive returns true for a running agent', async function aliveWorks() {
         const a = new CliAgent({
           identity: { name: 'cli-test-3' }, role: 'action', cwd: '/tmp',
-          command: 'echo alive-test', session: SESSION
+          command: 'sleep 60', session: SESSION
         });
 
         await a.spawn();
@@ -314,13 +314,13 @@ describe('loreli/agent', function loreliAgent() {
       it('stop is safe to call when pane is already dead', async function stopIdempotent() {
         const a = new CliAgent({
           identity: { name: 'cli-test-5' }, role: 'action', cwd: '/tmp',
-          command: 'echo safe', session: SESSION
+          command: 'sleep 60', session: SESSION
         });
 
         await a.spawn();
-        // Kill the pane manually first
+        // Kill the pane manually to simulate a crashed process
         await tmux.killPane(a.paneId);
-        // stop should not throw
+        // stop should not throw even though the pane is gone
         await a.stop();
         assert.equal(a.state, 'dormant');
       });
@@ -690,8 +690,9 @@ describe('loreli/agent', function loreliAgent() {
 
       const prov = registry.providers();
       assert.ok(Array.isArray(prov));
-      // Providers should not include 'unknown'
+      // Providers should not include 'unknown' or raw 'multi'
       assert.ok(!prov.includes('unknown'));
+      assert.ok(!prov.includes('multi'), 'multi should be expanded to cursor-openai/cursor-anthropic');
     });
 
     it('available returns array of discovered backends', async function availableReturns() {
@@ -935,6 +936,30 @@ describe('loreli/agent', function loreliAgent() {
       });
     }
 
+    /** Cursor identity with cursor-openai virtual provider. */
+    function cursorVirtualOpenaiIdentity(instance = 0) {
+      return new Identity({
+        name: 'cursor-voai',
+        instance,
+        faction: 'autobots',
+        provider: 'cursor-openai',
+        model: 'gpt-5.3-codex',
+        theme: 'transformers'
+      });
+    }
+
+    /** Cursor identity with cursor-anthropic virtual provider. */
+    function cursorVirtualAnthropicIdentity(instance = 0) {
+      return new Identity({
+        name: 'cursor-vanth',
+        instance,
+        faction: 'decepticons',
+        provider: 'cursor-anthropic',
+        model: 'sonnet-4.5-thinking',
+        theme: 'transformers'
+      });
+    }
+
     it('extends CliAgent', function extendsCliAgent() {
       const a = new CursorBackend({
         identity: cursorAnthropicIdentity(), role: 'action', cwd: '/tmp'
@@ -957,6 +982,22 @@ describe('loreli/agent', function loreliAgent() {
         model: 'fast'
       });
       assert.equal(a.model, 'gpt-5.3-codex-low', 'should resolve to cursor-agent native name');
+    });
+
+    it('resolves model alias for cursor-openai virtual provider', function resolvesVirtualOpenaiModel() {
+      const a = new CursorBackend({
+        identity: cursorVirtualOpenaiIdentity(), role: 'action', cwd: '/tmp',
+        model: 'fast'
+      });
+      assert.equal(a.model, 'gpt-5.3-codex-low', 'vendor() should normalize cursor-openai to openai for model lookup');
+    });
+
+    it('resolves model alias for cursor-anthropic virtual provider', function resolvesVirtualAnthropicModel() {
+      const a = new CursorBackend({
+        identity: cursorVirtualAnthropicIdentity(), role: 'action', cwd: '/tmp',
+        model: 'fast'
+      });
+      assert.equal(a.model, 'sonnet-4.5', 'vendor() should normalize cursor-anthropic to anthropic for model lookup');
     });
 
     it('resolves model via config override', function resolvesModelConfig() {
@@ -1227,13 +1268,13 @@ describe('loreli/agent', function loreliAgent() {
         'should not include LORELI_SESSION without context');
     });
 
-    it('spawn does not create .sh files in cwd', async function noLauncherFiles(t) {
+    it('spawn writes a launcher script to avoid tmux send-keys length limits', async function launcherScript(t) {
       if (!Tmux.available()) { t.skip('tmux not available'); return; }
 
-      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-nosh-'));
+      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-launch-'));
       try {
         const a = new CodexBackend({
-          identity: identity('codex-nosh', 0), role: 'action', cwd: tmpCwd,
+          identity: identity('codex-launch', 0), role: 'action', cwd: tmpCwd,
           session: SESSION
         });
         await a.spawn();
@@ -1241,7 +1282,8 @@ describe('loreli/agent', function loreliAgent() {
 
         const files = await readdir(tmpCwd);
         const scripts = files.filter(function isSh(f) { return f.endsWith('.sh'); });
-        assert.equal(scripts.length, 0, 'should not create any .sh launcher files');
+        assert.equal(scripts.length, 1, 'should create exactly one launcher script');
+        assert.ok(scripts[0].includes('codex-launch-0'), 'script name includes agent identity');
 
         await a.stop();
       } finally {
@@ -1453,6 +1495,16 @@ describe('loreli/agent', function loreliAgent() {
       if (r.discovered.has('cursor')) {
         assert.equal(r.forProvider('anthropic'), 'cursor');
         assert.equal(r.forProvider('openai'), 'cursor');
+      }
+    });
+
+    it('routes virtual cursor providers to cursor backend', async function virtualCursorProviders() {
+      const r = new BackendRegistry();
+      await r.discover();
+
+      if (r.discovered.has('cursor')) {
+        assert.equal(r.forProvider('cursor-openai'), 'cursor');
+        assert.equal(r.forProvider('cursor-anthropic'), 'cursor');
       }
     });
 
@@ -1910,6 +1962,26 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(script.includes('gh'), 'deny.sh should block gh');
       assert.ok(script.includes('curl'), 'deny.sh should block curl');
       assert.ok(script.includes('exit 2'), 'deny.sh should exit 2 to block');
+    });
+
+    it('uses resolved single theme when opts.theme is provided', async function explicitTheme() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+      const factory = new Factory({ backends, identities });
+
+      const agent = await factory.create('openai', 'action', { theme: 'pokemon' });
+      assert.equal(agent.identity.theme, 'pokemon');
+    });
+
+    it('falls back to transformers when no theme is provided', async function defaultTheme() {
+      const backends = new BackendRegistry();
+      await backends.discover();
+      const identities = new Registry();
+      const factory = new Factory({ backends, identities });
+
+      const agent = await factory.create('openai', 'action');
+      assert.equal(agent.identity.theme, 'transformers');
     });
 
   });

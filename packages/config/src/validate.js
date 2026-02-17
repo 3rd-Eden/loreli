@@ -48,7 +48,7 @@ const THEMES = new Set(['transformers', 'pokemon', 'marvel', 'digimon', 'starwar
  *
  * @type {Set<string>}
  */
-const PROVIDERS = new Set(['openai', 'anthropic', 'multi']);
+const PROVIDERS = new Set(['openai', 'anthropic', 'cursor-openai', 'cursor-anthropic']);
 
 /**
  * Validate a repository string is in "owner/name" format.
@@ -105,20 +105,27 @@ export function role(role) {
 }
 
 /**
- * Validate a theme name is one of the supported themes.
+ * Validate a theme name or list of theme names.
+ * Accepts a single string or an array of strings, each checked
+ * against the known theme set.
  *
- * @param {string} theme - Theme to validate.
- * @returns {string} The validated theme.
- * @throws {Error} If the theme is invalid.
+ * @param {string|string[]} value - Theme or themes to validate.
+ * @returns {string|string[]} The validated value (same shape as input).
+ * @throws {Error} If any theme is invalid or the list is empty.
  */
-export function theme(theme) {
-  if (!theme || typeof theme !== 'string') {
+export function theme(value) {
+  if (Array.isArray(value)) {
+    if (!value.length) throw new Error('Theme list must not be empty.');
+    for (const t of value) theme(t);
+    return value;
+  }
+  if (!value || typeof value !== 'string') {
     throw new Error('Theme is required.');
   }
-  if (!THEMES.has(theme)) {
-    throw new Error(`Invalid theme: "${theme}". Valid: ${[...THEMES].join(', ')}.`);
+  if (!THEMES.has(value)) {
+    throw new Error(`Invalid theme: "${value}". Valid: ${[...THEMES].join(', ')}.`);
   }
-  return theme;
+  return value;
 }
 
 /**

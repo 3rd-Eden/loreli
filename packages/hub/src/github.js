@@ -121,10 +121,11 @@ const normalize = {
    * Normalize a GitHub issue object.
    *
    * @param {object} raw - Raw GitHub issue API response.
-   * @returns {{number: number, title: string, body: string, state: string, author: string, url: string, labels: string[], created: string, updated: string}}
+   * @returns {{id: number, number: number, title: string, body: string, state: string, author: string, url: string, labels: string[], created: string, updated: string}}
    */
   issue(raw) {
     return {
+      id: raw.id,
       number: raw.number,
       title: raw.title,
       body: raw.body ?? '',
@@ -143,7 +144,7 @@ const normalize = {
    * Normalize a GitHub pull request object.
    *
    * @param {object} raw - Raw GitHub PR API response.
-   * @returns {{number: number, title: string, body: string, state: string, head: string, base: string, author: string, url: string, labels: string[], merged: boolean, created: string, updated: string}}
+   * @returns {{number: number, title: string, body: string, state: string, head: string, headSha: string, base: string, author: string, url: string, labels: string[], merged: boolean, created: string, updated: string}}
    */
   pull(raw) {
     return {
@@ -152,6 +153,7 @@ const normalize = {
       body: raw.body ?? '',
       state: raw.state,
       head: raw.head?.ref ?? '',
+      headSha: raw.head?.sha ?? '',
       base: raw.base?.ref ?? '',
       author: raw.user?.login ?? '',
       url: raw.html_url,
@@ -183,7 +185,7 @@ const normalize = {
    * Normalize a GitHub review object.
    *
    * @param {object} raw - Raw GitHub review API response.
-   * @returns {{id: number, body: string, state: string, author: string, submitted: string}}
+   * @returns {{id: number, body: string, state: string, author: string, submitted: string, commitId: string|null}}
    */
   review(raw) {
     return {
@@ -191,7 +193,8 @@ const normalize = {
       body: raw.body ?? '',
       state: raw.state,
       author: raw.user?.login ?? '',
-      submitted: raw.submitted_at
+      submitted: raw.submitted_at,
+      commitId: raw.commit_id ?? null
     };
   }
 };
@@ -945,6 +948,27 @@ export class GitHubHub extends BaseHub {
   }
 
   /**
+   * Remove a label from an issue or pull request.
+   * Silently succeeds if the label is not present (404 is swallowed).
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Issue or PR number.
+   * @param {string} name - Label name to remove.
+   * @returns {Promise<void>}
+   */
+  async unlabel(repo, number, name) {
+    const [owner, repoName] = this.parse(repo);
+    try {
+      await this.client.issues.removeLabel({
+        owner, repo: repoName, issue_number: number, name
+      });
+    } catch (err) {
+      // 404 = label not present — idempotent removal
+      if (err.status !== 404) throw err;
+    }
+  }
+
+  /**
    * List all labels in a repository.
    *
    * @param {string} repo - "owner/name" repository.
@@ -1374,6 +1398,48 @@ export class GitHubHub extends BaseHub {
       }
     }`;
     await this.client.graphql(mutation, { labelableId: discussionId, labelIds });
+  }
+
+  // --- Sub-Issues ---
+
+  /**
+   * Add an existing issue as a sub-issue of a parent issue.
+   * Uses the GitHub sub-issues REST API.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} parent - Parent issue number.
+   * @param {number} childId - Database ID (`id`, not `number`) of the child issue.
+   * @returns {Promise<{id: number, number: number, title: string}>} The linked sub-issue.
+   * @see https://docs.github.com/en/rest/issues/sub-issues
+   */
+  async sub(repo, parent, childId) {
+    const [owner, name] = this.parse(repo);
+    log.debug(`sub: linking child id=${childId} to parent #${parent} in ${repo}`);
+    const { data } = await this.client.request(
+      'POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues',
+      { owner, repo: name, issue_number: parent, sub_issue_id: childId }
+    );
+    return { id: data.id, number: data.number, title: data.title };
+  }
+
+  /**
+   * List sub-issues of a parent issue.
+   * Uses the GitHub sub-issues REST API.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Parent issue number.
+   * @returns {Promise<Array<{id: number, number: number, title: string, state: string}>>}
+   * @see https://docs.github.com/en/rest/issues/sub-issues
+   */
+  async subs(repo, number) {
+    const [owner, name] = this.parse(repo);
+    const { data } = await this.client.request(
+      'GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues',
+      { owner, repo: name, issue_number: number, per_page: 100 }
+    );
+    return data.map(function brief(i) {
+      return { id: i.id, number: i.number, title: i.title, state: i.state };
+    });
   }
 
   // --- Human Merge Gate ---

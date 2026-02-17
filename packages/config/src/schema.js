@@ -10,7 +10,13 @@ export function validate(raw) {
 
   const out = {};
 
-  if (typeof raw.theme === 'string') out.theme = raw.theme;
+  if (typeof raw.theme === 'string') {
+    out.theme = raw.theme;
+  } else if (Array.isArray(raw.theme)) {
+    const valid = raw.theme.filter(function isString(t) { return typeof t === 'string'; });
+    if (valid.length) out.theme = valid.length === 1 ? valid[0] : valid;
+  }
+
   if (typeof raw.model === 'string') out.model = raw.model;
 
   if (Array.isArray(raw.reviewers)) {
@@ -54,12 +60,6 @@ export function validate(raw) {
     out.watch = {};
     if (typeof raw.watch.interval === 'number') out.watch.interval = raw.watch.interval;
     if (typeof raw.watch.maxRounds === 'number') out.watch.maxRounds = raw.watch.maxRounds;
-  }
-
-  if (raw.workspace && typeof raw.workspace === 'object') {
-    out.workspace = {};
-    if (typeof raw.workspace.root === 'string') out.workspace.root = raw.workspace.root;
-    if (typeof raw.workspace.cleanup === 'boolean') out.workspace.cleanup = raw.workspace.cleanup;
   }
 
   if (raw.tmux && typeof raw.tmux === 'object') {

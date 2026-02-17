@@ -131,6 +131,22 @@ export function vendor(provider) {
 }
 
 /**
+ * Select a single theme from a config value that may be a string or array.
+ *
+ * When given an array, picks one element at random. When given a string,
+ * returns it directly. Falls back to `'transformers'` for nullish input.
+ *
+ * @param {string|string[]} value - Theme config value (string or array of theme names).
+ * @returns {string} A single theme name.
+ */
+export function pick(value) {
+  if (Array.isArray(value)) {
+    return value[Math.floor(Math.random() * value.length)];
+  }
+  return value ?? 'transformers';
+}
+
+/**
  * Reverse mapping: given a provider, return the opposing provider.
  *
  * Native CLI providers oppose each other directly. The `cursor-*`

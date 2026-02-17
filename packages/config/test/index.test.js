@@ -71,6 +71,31 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(result.model, 'fast');
     });
 
+    it('accepts theme as an array of strings', function themeArray() {
+      const result = validate({ theme: ['pokemon', 'marvel', 'zelda'] });
+      assert.deepEqual(result.theme, ['pokemon', 'marvel', 'zelda']);
+    });
+
+    it('filters non-string entries from theme array', function themeArrayFilters() {
+      const result = validate({ theme: ['pokemon', 42, 'marvel'] });
+      assert.deepEqual(result.theme, ['pokemon', 'marvel']);
+    });
+
+    it('collapses single-element theme array to string', function themeArrayCollapse() {
+      const result = validate({ theme: ['transformers'] });
+      assert.equal(result.theme, 'transformers');
+    });
+
+    it('drops empty theme array', function themeArrayEmpty() {
+      const result = validate({ theme: [] });
+      assert.equal(result.theme, undefined);
+    });
+
+    it('drops theme array with only non-string entries', function themeArrayAllInvalid() {
+      const result = validate({ theme: [123, null] });
+      assert.equal(result.theme, undefined);
+    });
+
     it('validates reviewers as string array', function validatesReviewers() {
       const result = validate({ reviewers: ['alice', 42, 'bob'] });
       assert.deepEqual(result.reviewers, ['alice', 'bob']);
@@ -259,6 +284,12 @@ describe('loreli/config', function loreliConfig() {
         assert.equal(config.get('theme'), 'pokemon');
         // Unset keys still fall through to defaults
         assert.equal(config.get('model'), 'balanced');
+      });
+
+      it('returns theme array from file layer', function themeArray() {
+        const config = new Config();
+        config.file = { theme: ['pokemon', 'marvel', 'zelda'] };
+        assert.deepEqual(config.get('theme'), ['pokemon', 'marvel', 'zelda']);
       });
 
       it('resolves overrides over file layer', function overridesOverFile() {

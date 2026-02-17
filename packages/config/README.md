@@ -112,7 +112,11 @@ This file lives in the **target repository** root (the repo agents work on). It 
 # loreli.yml — repo-level orchestration config
 
 # --- Identity ---
-theme: transformers          # transformers | pokemon | marvel | digimon
+theme: transformers          # string or list: transformers | pokemon | marvel | digimon
+# theme:                     # use a list to randomize per work item:
+#   - transformers
+#   - pokemon
+#   - marvel
 
 # --- Merge gate ---
 reviewers: []                # GitHub usernames; empty = auto-merge
@@ -178,7 +182,7 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `theme` | `transformers` | Agent naming theme |
+| `theme` | `transformers` | Agent naming theme (`string` or `string[]` for random per work item) |
 | `reviewers` | `[]` | Human reviewers (empty = auto-merge) |
 | `model` | `balanced` | Default model alias |
 | `backends.claude.models.fast.anthropic` | `claude-haiku-4-5-20251001` | Claude fast tier |
@@ -313,6 +317,7 @@ check.role('action');          // returns 'action'
 check.role('admin');           // throws: Invalid role
 
 check.theme('transformers');   // returns 'transformers'
+check.theme(['pokemon', 'marvel']); // returns ['pokemon', 'marvel']
 check.provider('anthropic');   // returns 'anthropic'
 check.positive(42, 'PR');      // returns 42
 check.positive(-1, 'count');  // throws: count must be a positive number
@@ -325,7 +330,7 @@ check.positive(-1, 'count');  // throws: count must be a positive number
 | `check.repo(str)` | `owner/name` format, alphanumeric + `.` `-` `_` | `Invalid repository format` |
 | `check.name(str)` | `[A-Za-z0-9_-]+`, max 64 chars | `Agent name too long` / `Invalid agent name` |
 | `check.role(str)` | `planner` \| `action` \| `reviewer` | `Invalid role` |
-| `check.theme(str)` | `transformers` \| `pokemon` \| `marvel` \| `digimon` | `Invalid theme` |
+| `check.theme(str\|str[])` | Valid theme name(s); arrays must be non-empty | `Invalid theme` / `Theme list must not be empty` |
 | `check.provider(str)` | `openai` \| `anthropic` \| `multi` | `Invalid provider` |
 | `check.positive(n, label)` | Finite positive number | `{label} must be a positive number` |
 
@@ -337,6 +342,7 @@ The `validate(raw)` function normalizes raw YAML content:
 
 - Strips unknown keys
 - Validates types (strings, numbers, arrays of strings)
+- `theme` accepts both a string and an array of strings (single-element arrays collapse to a string)
 - Returns only known, valid fields
 
 Invalid values are silently discarded, allowing partial `loreli.yml` files to work correctly.

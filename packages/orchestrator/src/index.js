@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { Factory, Session } from 'loreli/agent';
 import { prepare } from 'loreli/workspace';
+import { pick } from 'loreli/identity';
 import { logger } from 'loreli/log';
 
 const log = logger('orchestrator');
@@ -320,8 +321,14 @@ export class Orchestrator extends EventEmitter {
       token: process.env.GITHUB_TOKEN
     } : undefined;
 
+    // Theme coherence: inherit from an existing agent so antagonist
+    // pairs always share the same theme universe. Only pick from
+    // config when no agents exist yet (first enlistment).
+    const existing = [...this.agents.values()].find(function hasTheme(a) { return a.identity?.theme; });
+    const theme = existing?.identity?.theme ?? pick(this.cfg?.get?.('theme'));
+
     const agent = await this.factory.create(provider, role, {
-      theme: this.cfg?.get?.('theme'),
+      theme,
       model: this.cfg?.get?.('model'),
       config: this.cfg,
       server: peer?.server,
