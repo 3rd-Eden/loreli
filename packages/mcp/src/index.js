@@ -7,7 +7,7 @@ import {
   ListResourcesRequestSchema,
   ReadResourceRequestSchema
 } from '@modelcontextprotocol/sdk/types.js';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -438,6 +438,14 @@ export class Loreli {
       });
 
       log.info(`client identity set: ${ctx.clientIdentity.name} (${provider})`);
+
+      // Write a readiness marker so CLI backends (Claude, Cursor) can
+      // detect that MCP tools are discoverable. Without this, the backend
+      // sends the prompt before Claude Code finishes its MCP handshake,
+      // and the agent starts working without access to MCP tools.
+      try {
+        writeFileSync(join(process.cwd(), '.loreli-mcp-ready'), String(Date.now()));
+      } catch { /* cwd may not be writable — best-effort */ }
     };
   }
 

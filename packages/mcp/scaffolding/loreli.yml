@@ -2,7 +2,7 @@
 # See https://www.npmjs.com/package/loreli for full documentation.
 
 # --- Identity ---
-theme: transformers          # transformers | pokemon | marvel | digimon
+theme: transformers          # transformers | pokemon | marvel | digimon | starwars | lotr | dragonball | avatar | zelda
 
 # --- Merge gate ---
 reviewers: []                # GitHub usernames; empty = auto-merge

@@ -1,5 +1,6 @@
 import { logger } from 'loreli/log';
 import { check } from 'loreli/config';
+import { has } from 'loreli/marker';
 
 const log = logger('gate');
 
@@ -102,19 +103,13 @@ export default {
       const allComments = await ctx.hub.comments(repo, pr);
       const comments = allComments.filter(function afterGate(c) { return c.created > since; });
 
-      // Filter out comments that carry an agent signature in the body.
+      // Filter out comments that carry a loreli:agent marker in the body.
       // All agent comments are posted via hub.as(identity, role).comment()
-      // which appends a signature table containing "| Agent | {name} |".
-      // We cannot filter by c.author because all agents share the same
-      // GitHub token and therefore the same GitHub login.
-      const agentNames = (ctx.identityRegistry?.active?.() ?? []).map(function name(a) {
-        return a.name;
-      });
-
+      // which injects a machine-readable marker. We use the marker instead
+      // of parsing the visible signature table — this catches comments from
+      // released agents too, not just those in the active registry.
       const human = comments.filter(function notAgent(c) {
-        return !agentNames.some(function signed(name) {
-          return c.body?.includes(`| Agent | ${name} |`);
-        });
+        return !has(c.body, 'agent');
       });
 
       if (!human.length) {

@@ -49,6 +49,7 @@ export class SamplingBackend extends Agent {
     if (!this.server?.createMessage) {
       throw new Error('MCP server does not support sampling/createMessage');
     }
+    if (this.canTransition('working')) this.transition('working');
 
     const response = await this.server.createMessage({
       messages: [{ role: 'user', content: { type: 'text', text: message } }],
@@ -84,6 +85,6 @@ export class SamplingBackend extends Agent {
    * @returns {Promise<void>}
    */
   async stop() {
-    this.transition('dormant');
+    if (this.state !== 'dormant') this.transition('dormant');
   }
 }

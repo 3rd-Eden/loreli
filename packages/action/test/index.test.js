@@ -8,9 +8,10 @@
  */
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { execSync } from 'node:child_process';
 import { ActionWorkflow } from '../src/index.js';
 import { Orchestrator } from 'loreli/orchestrator';
 import { Registry } from 'loreli/identity';
@@ -562,6 +563,121 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       assert.equal(typeof handlers.dispatch, 'function');
     });
 
+    it('dispatches spawned agents that never received work', async function dispatchesSpawned(t) {
+      if (skipWithoutToken(t)) return;
+      if (await skipWithoutBackends(t, backends)) return;
+
+      await backends.discover();
+      if (!backends.has('codex')) {
+        t.skip('codex not available — dispatch test requires one-shot backend');
+        return;
+      }
+
+      const hub = createHub();
+      const sh = hub.as(testIdentity(), 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      await ensureTestLabels(hub, TEST_REPO);
+
+      // Spawn agent — stays in 'spawned' state (no work dispatched yet)
+      const agent = await createAgent(backends, registry, 'action', 'openai', {
+        backend: 'codex'
+      });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      await orch.spawn(agent);
+      assert.equal(agent.state, 'spawned');
+
+      // Create an unclaimed issue AFTER the agent was spawned.
+      // This simulates the reactor promoting a discussion to an issue
+      // after start_work already ran and found nothing.
+      const issue = await sh.open(TEST_REPO, {
+        title: `dispatch-spawned-${Date.now()}`,
+        body: 'Task created after agent was spawned',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue.number);
+
+      // Reactor dispatch should pick up the spawned agent
+      const workflow = new ActionWorkflow(orch, hub);
+      const handlers = workflow.reactor();
+      await handlers.dispatch(TEST_REPO);
+
+      const claimer = await workflow.claimant(TEST_REPO, issue.number);
+      assert.ok(claimer,
+        'dispatch should claim issues using spawned agents that never received work');
+
+      for (const name of [...orch.agents.keys()]) {
+        try { await orch.kill(name); } catch { /* best-effort */ }
+      }
+      await cleanup.flush();
+    });
+
+    it('sets up per-issue branch when dispatching spawned agents', async function branchSetup(t) {
+      if (skipWithoutToken(t)) return;
+      if (await skipWithoutBackends(t, backends)) return;
+
+      await backends.discover();
+      if (!backends.has('codex')) {
+        t.skip('codex not available — dispatch test requires one-shot backend');
+        return;
+      }
+
+      const hub = createHub();
+      const sh = hub.as(testIdentity(), 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const agent = await createAgent(backends, registry, 'action', 'openai', {
+        backend: 'codex'
+      });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      // Set up a real git workspace so reset() can create the per-issue branch
+      const wsDir = join(tmpDir, 'workspaces', `loreli-${agent.identity.name}`);
+      await mkdir(wsDir, { recursive: true });
+      execSync([
+        'git init',
+        'git commit --allow-empty -m init',
+        `git remote add origin https://github.com/${TEST_REPO}.git`,
+        'git fetch origin main',
+        'git checkout -B main origin/main'
+      ].join(' && '), { cwd: wsDir, stdio: 'pipe' });
+
+      // Point the agent's cwd at our git workspace
+      agent.cwd = wsDir;
+
+      await orch.spawn(agent);
+      assert.equal(agent.state, 'spawned');
+
+      const issue = await sh.open(TEST_REPO, {
+        title: `dispatch-branch-${Date.now()}`,
+        body: 'Verify per-issue branch setup for spawned agents',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue.number);
+
+      const workflow = new ActionWorkflow(orch, hub);
+      const handlers = workflow.reactor();
+      await handlers.dispatch(TEST_REPO);
+
+      // Verify the workspace is on the per-issue branch, not main or work
+      const branch = execSync('git branch --show-current', {
+        cwd: wsDir, encoding: 'utf8'
+      }).trim();
+      assert.equal(branch, `${agent.identity.name}/issue-${issue.number}`,
+        'dispatch should switch spawned agent workspace to per-issue branch');
+
+      for (const name of [...orch.agents.keys()]) {
+        try { await orch.kill(name); } catch { /* best-effort */ }
+      }
+      await cleanup.flush();
+    });
+
     it('re-dispatches dormant agents to unclaimed issues', async function redispatches(t) {
       if (skipWithoutToken(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
@@ -609,9 +725,11 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       assert.equal(assignments.length, 1, 'work() should assign exactly 1 issue with 1 agent');
       const firstIssue = assignments[0].issue;
 
-      // Simulate agent going dormant after completing first issue
-      agent.transition('working');
-      agent.transition('dormant');
+      // Stop the agent to simulate completion of first task.
+      // stop() kills the pane and transitions to dormant, which is
+      // the state _dispatch() expects for re-dispatch.
+      await agent.stop();
+      assert.equal(agent.state, 'dormant');
 
       // Call reactor dispatch — should claim the second issue
       const handlers = workflow.reactor();

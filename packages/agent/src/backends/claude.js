@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { writeFile, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
@@ -45,6 +45,7 @@ export class ClaudeBackend extends CliAgent {
    * @param {string} [opts.model='balanced'] - Model alias or exact string.
    * @param {object} [opts.config] - Config instance for model resolution.
    * @param {string} [opts.session='loreli'] - Tmux session name.
+   * @param {number} [opts.readyTimeout=60000] - Max ms to wait for CLI readiness.
    */
   constructor(opts) {
     const model = resolve(opts.model ?? 'balanced', 'claude', 'anthropic', opts.config);
@@ -62,6 +63,9 @@ export class ClaudeBackend extends CliAgent {
 
     /** @type {object|undefined} Backend-specific environment variables. */
     this._env = env('claude', opts.config);
+
+    /** @type {number} Max ms to wait for CLI readiness. */
+    this.readyTimeout = opts.readyTimeout ?? READY_TIMEOUT;
   }
 
   /**
@@ -88,22 +92,37 @@ export class ClaudeBackend extends CliAgent {
   }
 
   /**
-   * Wait for Claude CLI to finish initializing.
+   * Wait for Claude CLI to finish initializing, including MCP tool discovery.
    *
-   * The `--dangerously-skip-permissions` flag still presents a TUI
-   * confirmation dialog with "No, exit" / "Yes, I accept". This method
-   * detects the dialog, navigates to "Yes, I accept" (Down arrow),
-   * and presses Enter — then waits for the welcome banner.
+   * Two-phase readiness check:
+   * 1. Navigate the bypass-permissions dialog and wait for the welcome banner
+   * 2. Wait for the MCP server to write a `.loreli-mcp-ready` marker file
+   *
+   * Phase 2 prevents a race condition where the prompt is sent before
+   * Claude Code finishes its MCP handshake, causing the agent to work
+   * without access to MCP tools.
    *
    * @returns {Promise<void>}
    */
   async _navigate() {
-    const deadline = Date.now() + READY_TIMEOUT;
+    if (this.readyTimeout <= 0) return;
+
+    const deadline = Date.now() + this.readyTimeout;
     const name = this.identity?.name ?? '?';
     let accepted = false;
+    let banner = false;
 
     while (Date.now() < deadline) {
-      const output = await this.tmux.capture(this.paneId);
+      // Guard against pane death — if Claude Code crashes during
+      // startup, the pane disappears and capture throws. Fall through
+      // to the timeout warning rather than crashing the spawn pipeline.
+      let output;
+      try {
+        output = await this.tmux.capture(this.paneId);
+      } catch {
+        log.warn(`${name} pane died during readiness check — proceeding`);
+        return;
+      }
 
       // Detect the bypass-permissions TUI confirmation dialog.
       // The cursor defaults to "No, exit" — we need Down then Enter
@@ -114,16 +133,27 @@ export class ClaudeBackend extends CliAgent {
         await new Promise(function pause(r) { setTimeout(r, 300); });
         await this.tmux.keys(this.paneId, 'Enter');
         accepted = true;
-        // Continue polling for the welcome banner
         await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
         continue;
       }
 
-      // Welcome banner signals Claude is ready for prompts
-      if (output.includes('Claude Code')) {
-        // Only count it if we got past the dialog (or it never appeared)
+      // Phase 1: Welcome banner signals Claude CLI is initialized
+      if (!banner && output.includes('Claude Code')) {
         if (accepted || !output.includes('Bypass Permissions')) {
           log.info(`${name} ready — Claude Code welcome banner detected`);
+          banner = true;
+          // Fall through to Phase 2 — don't return yet
+        }
+      }
+
+      // Phase 2: Wait for MCP tools to be discoverable. The loreli MCP
+      // server writes this file in its oninitialized callback, which fires
+      // after the client (Claude Code) completes the MCP handshake.
+      if (banner) {
+        const ready = join(this.cwd, '.loreli-mcp-ready');
+        if (existsSync(ready)) {
+          log.info(`${name} MCP tools ready`);
+          try { await unlink(ready); } catch { /* already cleaned */ }
           return;
         }
       }
@@ -131,7 +161,7 @@ export class ClaudeBackend extends CliAgent {
       await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
     }
 
-    log.warn(`${name} readiness timeout after ${READY_TIMEOUT}ms — proceeding anyway`);
+    log.warn(`${name} readiness timeout after ${this.readyTimeout}ms — proceeding anyway`);
   }
 
   /**
@@ -148,6 +178,7 @@ export class ClaudeBackend extends CliAgent {
    */
   async send(message) {
     if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
+    if (this.canTransition('working')) this.transition('working');
 
     if (!message.includes('\n')) {
       await this.tmux.send(this.paneId, message);

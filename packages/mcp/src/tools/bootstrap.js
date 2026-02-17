@@ -35,7 +35,7 @@ export default {
       type: 'object',
       properties: {
         repo: { type: 'string', description: 'Target repository in "owner/name" format.' },
-        theme: { type: 'string', description: 'Agent theme: transformers, pokemon, marvel, or digimon.' },
+        theme: { type: 'string', description: 'Agent theme: transformers, pokemon, marvel, digimon, starwars, lotr, dragonball, avatar, or zelda.' },
         reviewers: {
           type: 'array', items: { type: 'string' },
           description: 'GitHub usernames for human merge gate. Empty = auto-merge.'
@@ -224,6 +224,11 @@ export default {
       if (ctx.action) ctx.action.hub = ctx.hub;
       if (ctx.review) ctx.review.hub = ctx.hub;
 
+      // Wire MCP server for internal LLM sampling (blocker classification)
+      if (ctx.orchestrator && ctx.server?.server) {
+        ctx.orchestrator._server = ctx.server.server;
+      }
+
       // Register review workflow reactor handlers with the orchestrator
       if (ctx.review && ctx.orchestrator) {
         const handlers = ctx.review.reactor();
@@ -246,6 +251,15 @@ export default {
         for (const [name, handler] of Object.entries(handlers)) {
           ctx.orchestrator.register(name, handler);
         }
+      }
+
+      // Global reap safety net — catches dormant agents that the
+      // event-driven handlers (promote, land) missed. Runs last
+      // in the reactor chain.
+      if (ctx.orchestrator) {
+        ctx.orchestrator.register('reap', async function reap(repo) {
+          await ctx.orchestrator.reap(repo);
+        });
       }
 
       // Wire workflow event listeners to orchestrator events

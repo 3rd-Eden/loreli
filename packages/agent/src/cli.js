@@ -122,6 +122,7 @@ export class CliAgent extends Agent {
    */
   async send(message) {
     if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
+    if (this.canTransition('working')) this.transition('working');
     await this.tmux.send(this.paneId, message);
   }
 
@@ -171,6 +172,9 @@ export class CliAgent extends Agent {
         }
       } catch { /* session may already be gone (tmux auto-destroyed it) */ }
     }
-    this.transition('dormant');
+
+    // Idempotent: skip transition when already dormant so kill() can
+    // safely call stop() on agents that went dormant via relay().
+    if (this.state !== 'dormant') this.transition('dormant');
   }
 }

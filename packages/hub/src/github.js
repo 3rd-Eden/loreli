@@ -1,6 +1,7 @@
 import { Octokit } from '@octokit/rest';
 import { BaseHub } from './base.js';
 import { logger } from 'loreli/log';
+import { mark, has, parse } from 'loreli/marker';
 
 const log = logger('hub');
 
@@ -56,13 +57,12 @@ const EVENT_TO_STATE = {
 };
 
 /**
- * Regex to extract the intended review event from a Loreli marker
- * embedded in a COMMENT review body. The marker is an HTML comment
- * invisible in rendered markdown.
+ * @deprecated Replaced by loreli/marker — kept only for backward compat
+ * with markers emitted before the migration to key-value format.
  *
  * @type {RegExp}
  */
-const MARKER_RE = /<!-- loreli:review-event=(APPROVE|REQUEST_CHANGES) -->/;
+const LEGACY_RE = /<!-- loreli:review-event=(APPROVE|REQUEST_CHANGES) -->/;
 
 /**
  * Detect whether an Octokit error is a GitHub self-review rejection.
@@ -85,14 +85,28 @@ function isSelfReview(err, event) {
  * If the review is COMMENTED and contains a marker, patches the state
  * to the intended verdict so downstream consumers see the correct state.
  *
+ * Supports both the new key-value marker format and the legacy `=` format
+ * for backward compatibility with markers emitted before the migration.
+ *
  * @param {object} review - Normalized review object.
  * @returns {object} Review with potentially patched state.
  */
 function patchMarker(review) {
   if (review.state !== 'COMMENTED') return review;
-  const match = MARKER_RE.exec(review.body);
-  if (!match) return review;
-  review.state = EVENT_TO_STATE[match[1]] ?? review.state;
+
+  // New format: <!-- loreli:review-event event="APPROVE" -->
+  const data = parse(review.body, 'review-event');
+  if (data?.event) {
+    review.state = EVENT_TO_STATE[data.event] ?? review.state;
+    return review;
+  }
+
+  // Legacy format: <!-- loreli:review-event=APPROVE -->
+  const legacy = LEGACY_RE.exec(review.body);
+  if (legacy) {
+    review.state = EVENT_TO_STATE[legacy[1]] ?? review.state;
+  }
+
   return review;
 }
 
@@ -394,13 +408,18 @@ export class GitHubHub extends BaseHub {
 
   /**
    * Append the active agent signature to a body string.
+   * Injects a machine-readable agent marker before the visible signature
+   * so downstream tools can detect agent-authored content without
+   * parsing the visible markdown table.
    *
    * @param {string} body - Original content.
-   * @returns {string} Body with signature appended.
+   * @returns {string} Body with agent marker and signature appended.
    */
   _stamp(body) {
     const sig = this._identity?.signature?.(this._role) ?? '';
-    return sig ? `${body}${sig}` : body;
+    if (!sig) return body;
+    const agentMarker = mark('agent', { name: this._identity.name, role: this._role });
+    return `${body}\n${agentMarker}${sig}`;
   }
 
   /**
@@ -692,7 +711,7 @@ export class GitHubHub extends BaseHub {
       // COMMENT with a machine-readable marker so reviews() can
       // reconstruct the intended state for downstream consumers.
       log.info(`review: self-review detected on PR #${number}, falling back to COMMENT with marker`);
-      const marker = `<!-- loreli:review-event=${event} -->`;
+      const marker = mark('review-event', { event });
       const { data } = await this.client.pulls.createReview({
         owner, repo: name, pull_number: number,
         body: `${marker}\n${body}`,

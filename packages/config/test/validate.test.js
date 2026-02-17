@@ -126,24 +126,16 @@ describe('loreli/config validate', function configValidate() {
   });
 
   describe('#theme', function themeValidator() {
-    it('accepts transformers', function transformers() {
-      assert.equal(check.theme('transformers'), 'transformers');
-    });
+    const ALL = ['transformers', 'pokemon', 'marvel', 'digimon', 'starwars', 'lotr', 'dragonball', 'avatar', 'zelda'];
 
-    it('accepts pokemon', function pokemon() {
-      assert.equal(check.theme('pokemon'), 'pokemon');
-    });
-
-    it('accepts marvel', function marvel() {
-      assert.equal(check.theme('marvel'), 'marvel');
-    });
-
-    it('accepts digimon', function digimon() {
-      assert.equal(check.theme('digimon'), 'digimon');
-    });
+    for (const t of ALL) {
+      it(`accepts ${t}`, function acceptsTheme() {
+        assert.equal(check.theme(t), t);
+      });
+    }
 
     it('rejects unknown theme', function unknownTheme() {
-      assert.throws(() => check.theme('starwars'), { message: /Invalid theme/ });
+      assert.throws(() => check.theme('naruto'), { message: /Invalid theme/ });
     });
 
     it('rejects empty string', function emptyString() {

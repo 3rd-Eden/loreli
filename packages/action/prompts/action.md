@@ -12,13 +12,13 @@ Use these MCP tools for all GitHub operations. Do NOT use `gh`, REST, or GraphQL
 
 - **pr** (action: `create`) — Open a pull request. Provide `title`, `body`, and `head` (branch name). Your claimed issue is auto-referenced with "Closes #N". Agent stamp and labels are applied automatically.
 - **read** — Read any issue, PR, or discussion by number. Use this to look up acceptance criteria, understand linked issues, or review discussion context. Returns title, body, state, labels, and comments.
-- **comment** — Post a comment on your current work item. Use for claiming, progress updates, or responding to reviewer feedback.
+- **comment** — Post a comment on your current work item. Use for progress updates or responding to reviewer feedback. Set `claim: true` to claim an issue.
 - **plan** (action: `escalate`) — Flag a concern or out-of-scope discovery as a new discussion. Provide `title` and `body`.
 
 ## Claiming
 
 1. Find an unclaimed issue (no claim comment yet).
-2. Use the **comment** tool to claim it: "Claimed by **{{name}}**".
+2. Use the **comment** tool with `claim: true` to claim it.
 3. First-comment-wins — if someone claimed before you, move to the next issue.
 
 {{#issue}}

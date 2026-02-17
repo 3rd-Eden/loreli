@@ -124,6 +124,12 @@ export async function createConfig(hub, overrides) {
  * Agents are assigned to the `loreli-test` tmux session to keep
  * test panes isolated from production sessions.
  *
+ * By default, `readyTimeout` is set to 0, which skips the CLI
+ * readiness poll (60s for Claude/Cursor). State-management tests
+ * don't need the CLI to initialize — they only need entries in the
+ * orchestrator's agent map. Tests that exercise real prompt delivery
+ * should pass `readyTimeout: 60000` (or omit 0) to restore the wait.
+ *
  * @param {BackendRegistry} backends - Backend registry instance.
  * @param {Registry} registry - Identity registry instance.
  * @param {string} role - Agent role ('action', 'reviewer', 'planner').
@@ -131,6 +137,7 @@ export async function createConfig(hub, overrides) {
  * @param {object} [opts] - Additional options.
  * @param {string} [opts.backend] - Force a specific backend name.
  * @param {string} [opts.prompt] - Override prompt text.
+ * @param {number} [opts.readyTimeout=0] - Max ms to wait for CLI readiness.
  * @returns {Promise<object>} Real agent instance.
  */
 export async function createAgent(backends, registry, role, provider = 'openai', opts = {}) {
@@ -148,6 +155,7 @@ export async function createAgent(backends, registry, role, provider = 'openai',
     model: 'balanced',
     session: TEST_SESSION,
     prompt: opts.prompt,
+    readyTimeout: opts.readyTimeout ?? 0,
     config
   });
 }
@@ -190,7 +198,10 @@ export async function resetTestSession() {
       await tmux.create(TEST_SESSION, { width: 200, height: 50 });
       return;
     } catch (err) {
-      if (!err.message?.includes('already exists')) throw err;
+      // tmux reports both "duplicate session" and "already exists" depending
+      // on version — match either. Without this, fast tests outrun tmux's
+      // async session teardown and the retry logic never fires.
+      if (!err.message?.includes('duplicate session') && !err.message?.includes('already exists')) throw err;
       try { await tmux.kill(TEST_SESSION); } catch { /* ignore */ }
       await new Promise(function wait(r) { setTimeout(r, 100 * (attempt + 1)); });
     }

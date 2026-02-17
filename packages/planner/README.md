@@ -16,9 +16,41 @@ Labels act as a state machine on each discussion:
 |-------|---------------|-------------|
 | Needs review | _(none)_ | Reviewer dispatched |
 | Changes requested | `loreli:changes-requested` | Planner revises |
+| Blocked | `loreli:blocked` + `loreli:changes-requested` | Parked until dependency resolves |
 | Approved | `loreli:approved` | Promoted to issue |
 
-The reactor tick pipeline runs handlers in order: **revise → review → promote**. This ensures zero wasted ticks — if a planner finishes revising before the current tick, review dispatches immediately.
+The reactor tick pipeline runs handlers in order: **unblock → revise → review → promote**. `unblock` runs first so freshly unblocked discussions can enter review on the same tick.
+
+### Blocker Detection
+
+When `revise()` processes a `changes-requested` discussion, it scans comments for `#N` issue references and uses LLM-powered classification (via `orchestrator.sample()`) to distinguish dependency blockers from informational references:
+
+- **Blockers** (e.g., "depends on #5 being merged") — verified against `hub.issue()`. If open, the discussion is parked with `loreli:blocked`.
+- **Informational** (e.g., "see #3 for prior art") — ignored, normal revision continues.
+- **Graceful fallback** — when sampling is unavailable, no blocker detection occurs and the tiebreaker/safety-net path handles stuck discussions.
+
+The `unblock()` handler checks blocked discussions every tick. When all blockers resolve, it removes both labels so the discussion re-enters review fresh.
+
+### Tiebreaker Protocol
+
+When a discussion has no external blockers but cycles through `changes-requested` indefinitely, `_revisionRounds` tracks how many times `revise()` has processed it. Behavior varies by round count vs `watch.maxRounds` (default 3):
+
+| Condition | Behavior |
+|-----------|----------|
+| `rounds < maxRounds` | Normal revision dispatch |
+| `rounds === maxRounds` | Tiebreaker revision — planner gets a focused prompt to fundamentally restructure the plan |
+| `rounds > maxRounds` | Safety net — auto-approve with escalation comment |
+
+The reviewer prompt also changes based on rounds: normal reviews use `plan-reviewer.md`, tiebreaker reviews use `tiebreaker-reviewer.md` with pragmatic evaluation guidance.
+
+### Dedicated Reviewer Prompts
+
+Plan review uses two dedicated prompts (separate from the PR-review `reviewer.md`):
+
+| Template | Location | Purpose |
+|----------|----------|---------|
+| `plan-reviewer.md` | `prompts/` | Standard plan review — scope, clarity, feasibility |
+| `tiebreaker-reviewer.md` | `prompts/` | Pragmatic tiebreaker review — approve if directionally correct |
 
 ## API Reference
 
@@ -52,15 +84,28 @@ const result = await planner.plan('owner/repo', 'Build auth module');
 // { planners: ['optimus-0'], categoryId: 'DIC_kwDO...' }
 ```
 
+#### `planner.unblock(repo)` → Promise\<void\>
+
+Check blocked discussions for resolved dependencies. For each discussion in the `_blocked` map, verifies whether all blocking issues/PRs have been closed. When resolved, removes `loreli:blocked` and `loreli:changes-requested` labels so the discussion re-enters review.
+
+Runs FIRST in the tick pipeline.
+
 #### `planner.revise(repo)` → Promise\<Array\<{number, planner}\>\>
 
-Handle discussions with `loreli:changes-requested` label. For each discussion needing revision, builds the planner prompt with the original discussion content and all reviewer feedback, then dispatches the planner to revise the discussion body and remove the label.
+Handle discussions with `loreli:changes-requested` label (excluding blocked discussions). For each discussion:
 
-Runs FIRST in the tick pipeline. Returns an empty array if no discussions need revision.
+1. Scans comments for issue references and classifies them via LLM as blockers or informational
+2. Parks blocked discussions (applies `loreli:blocked`, stores in `_blocked` map)
+3. Increments `_revisionRounds` for non-blocked discussions
+4. At `maxRounds`: dispatches tiebreaker revision with special prompt
+5. Beyond `maxRounds`: safety-net auto-approves
+6. Below `maxRounds`: dispatches normal revision
+
+Runs SECOND in the tick pipeline. Returns an empty array if no discussions need revision.
 
 #### `planner.review(repo)` → Promise\<{reviewer, discussions}\>
 
-Dispatch unlabeled discussions (no `loreli:approved` or `loreli:changes-requested`) to a yin/yang-paired reviewer. The reviewer applies `loreli:approved` or `loreli:changes-requested` and posts a comment with reasoning.
+Dispatch unlabeled discussions (no `loreli:approved`, `loreli:changes-requested`, or `loreli:blocked`) to a yin/yang-paired reviewer. Selects the reviewer template based on revision round count: `plan-reviewer.md` for normal reviews, `tiebreaker-reviewer.md` when `_revisionRounds >= maxRounds`.
 
 Returns `{ reviewer: null, discussions: 0 }` when no reviewer can be determined.
 
@@ -74,12 +119,12 @@ Signal a concern or feature idea by creating a discussion in the Loreli category
 
 ### Reactor Handlers
 
-The planner registers three handlers with the orchestrator's reactor that run on every tick in this order:
+The planner registers four handlers with the orchestrator's reactor that run on every tick in this order:
 
 ```js
 // Registered automatically via setup()
 planner.reactor()
-// → { revise: fn, review: fn, promote: fn }
+// → { unblock: fn, revise: fn, review: fn, promote: fn }
 ```
 
 ### Events

@@ -386,10 +386,10 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       workflow._watched = new Map([[77, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 0 }]]);
 
       // forward() must respawn the dormant agent before sending feedback.
-      // BUG: currently throws "Agent not spawned — call spawn() first"
       const forwarded = await workflow.forward('owner/repo');
       assert.equal(forwarded.length, 1, 'should forward feedback to respawned action agent');
-      assert.equal(action.state, 'spawned', 'agent should be re-spawned after forward');
+      assert.equal(action.state, 'working',
+        'agent should be working after forward — spawn() followed by send() transitions to working');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);
@@ -488,6 +488,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const hub = {
         reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
         merge: async () => { merged = true; },
+        issues: async () => [],
         as(identity, role) {
           return {
             async comment(repo, number, body) {
@@ -514,8 +515,52 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(landed[0].merged, true);
       assert.ok(merged, 'hub.merge should have been called');
 
-      await orch.kill(action.identity.name);
-      await orch.kill(reviewer.identity.name);
+      // land() kills both reviewer and action (no open loreli issues)
+      // so cleanup is a no-op — verify they're gone
+      assert.ok(!orch.agents.has(action.identity.name),
+        'action agent should already be killed by land()');
+      assert.ok(!orch.agents.has(reviewer.identity.name),
+        'reviewer should already be killed by land()');
+    });
+
+    it('kills the reviewer immediately when PR is merged', async function landKillsReviewer(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      const hub = {
+        reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
+        merge: async () => {},
+        issues: async () => [],
+        as() { return { async comment() {} }; }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      // Reviewer is working — interactive process still alive after
+      // posting its approval. land() must kill it immediately after
+      // the PR is merged, not wait for the reap sweep.
+      reviewer.transition('working');
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[99, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 0 }]]);
+
+      await workflow.land('owner/repo');
+
+      // Reviewer should be gone — killed immediately by land()
+      assert.ok(!orch.agents.has(reviewer.identity.name),
+        'reviewer must be killed immediately when PR is merged — not left for stall detection');
+
+      // Action also killed by land() — no open loreli issues
+      assert.ok(!orch.agents.has(action.identity.name),
+        'action agent should already be killed by land()');
     });
 
     it('posts signoff comment before merge for audit trail', async function landPostsSignoff(t) {
@@ -530,6 +575,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const hub = {
         reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
         merge: async () => { timeline.push('merge'); merged = true; },
+        issues: async () => [],
         as(identity, role) {
           return {
             async comment(repo, number, body) {
@@ -561,8 +607,9 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(mergeIdx >= 0, 'merge should happen');
       assert.ok(signoffIdx < mergeIdx, 'signoff comment must come before merge');
 
-      await orch.kill(action.identity.name);
-      await orch.kill(reviewer.identity.name);
+      // land() kills both reviewer and action (no open loreli issues)
+      assert.ok(!orch.agents.has(action.identity.name),
+        'action agent should already be killed by land()');
     });
     it('removes PR from _watched when merge fails with 405', async function landMergeFail(t) {
       if (await skipWithoutBackends(t, backends)) return;
@@ -577,6 +624,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
           err.status = 405;
           throw err;
         },
+        issues: async () => [],
         as() { return { async comment() {} }; }
       };
 
@@ -600,8 +648,74 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(landed.length, 1, 'should return a landed entry');
       assert.equal(landed[0].merged, false, 'merged should be false on failure');
 
+      // land() kills both reviewer and action (no open loreli issues)
+      assert.ok(!orch.agents.has(action.identity.name),
+        'action agent should already be killed by land()');
+    });
+
+    it('kills action agent when last PR merges and no open loreli issues remain', async function landKillsAction(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      const hub = {
+        reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
+        merge: async () => {},
+        issues: async () => [],
+        as() { return { async comment() {} }; }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[99, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 0 }]]);
+
+      await workflow.land('owner/repo');
+
+      // After merging the last PR and no open loreli issues,
+      // action agent should be killed
+      assert.ok(!orch.agents.has(action.identity.name),
+        'action agent should be killed when last PR merges and no open loreli issues remain');
+    });
+
+    it('does NOT kill action agent when open loreli issues remain', async function landKeepsAction(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      const hub = {
+        reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
+        merge: async () => {},
+        issues: async () => [{ number: 5, labels: [{ name: 'loreli' }] }],
+        as() { return { async comment() {} }; }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[99, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 0 }]]);
+
+      await workflow.land('owner/repo');
+
+      // Action agent must stay alive — open loreli issues mean more PRs are expected
+      assert.ok(orch.agents.has(action.identity.name),
+        'action agent must stay alive when open loreli issues remain');
+
       await orch.kill(action.identity.name);
-      await orch.kill(reviewer.identity.name);
     });
 
     it('scan does not re-add PRs that failed to merge', async function scanSkipsCompleted(t) {
@@ -620,6 +734,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
           err.status = 405;
           throw err;
         },
+        issues: async () => [],
         as() { return { async comment() {} }; }
       };
 
@@ -646,8 +761,9 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(!workflow._watched.has(55),
         'scan() must not re-add a PR that previously failed to merge');
 
-      await orch.kill(action.identity.name);
-      await orch.kill(reviewer.identity.name);
+      // land() kills both reviewer and action (no open loreli issues)
+      assert.ok(!orch.agents.has(action.identity.name),
+        'action agent should already be killed by land()');
     });
   });
 
@@ -664,9 +780,14 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const review = { id: 50, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Needs work', submitted: new Date().toISOString() };
       const hub = {
         reviews: async () => [review],
-        review: async (repo, number, opts) => { approvedVia = opts.event; },
         label: async () => {},
-        as() { return { async discuss() {}, async comment() {} }; }
+        as() {
+          return {
+            async review(repo, number, opts) { approvedVia = opts.event; },
+            async discuss() {},
+            async comment() {}
+          };
+        }
       };
 
       // maxRounds=3 means round 3 is the last allowed round —
@@ -698,6 +819,53 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
     });
 
+    it('auto-approve uses hub.as() scoping for review calls', async function escalateScopesHub(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      let scopedReviewCalled = false;
+      const review = { id: 88, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Needs changes', submitted: new Date().toISOString() };
+
+      // Hub that requires scoping — direct review() throws, matching
+      // production behavior where GitHubHub enforces as() first.
+      const hub = {
+        reviews: async () => [review],
+        review() { throw new Error('hub.review() requires scoping — call hub.as(identity, role) first'); },
+        label: async () => {},
+        as() {
+          return {
+            async review(repo, number, opts) { scopedReviewCalled = true; },
+            async discuss() {},
+            async comment() {}
+          };
+        }
+      };
+
+      const config = new Config();
+      config.merge({ watch: { maxRounds: 2 }, reviewers: [] });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[88, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 2 }]]);
+
+      await workflow.forward('owner/repo');
+
+      assert.ok(scopedReviewCalled,
+        '_escalate must call hub.as(identity, role).review() — not hub.review() directly');
+
+      await orch.kill(action.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
     it('auto-approves PR when maxRounds exceeded and no human reviewers configured', async function forwardEscalates(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
@@ -708,10 +876,15 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const review = { id: 99, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Fix this', submitted: new Date().toISOString() };
       const hub = {
         reviews: async () => approvedVia ? [{ id: 100, state: 'APPROVED', author: 'loreli', submitted: new Date().toISOString() }] : [review],
-        review: async (repo, number, opts) => { approvedVia = opts.event; },
         label: async () => {},
         category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' }),
-        as() { return { async discuss() {}, async comment() {} }; }
+        as() {
+          return {
+            async review(repo, number, opts) { approvedVia = opts.event; },
+            async discuss() {},
+            async comment() {}
+          };
+        }
       };
 
       // Config with maxRounds=2 and NO human reviewers

@@ -88,8 +88,28 @@ No config tuning is applied. If the defaults cannot sustain the workflow, that i
 - Discussion review cycle (revise/review iterations before approval)
 - 10min stall timeout (agent cleanup after work completion)
 
+## Live Monitor
+
+A real-time event-driven monitor that surfaces lifecycle events and test results as they happen — no blind polling.
+
+```sh
+# Auto-detect a running E2E test
+node e2e/monitor.js
+
+# Watch a specific terminal file
+node e2e/monitor.js /path/to/terminal.txt
+```
+
+The monitor watches two sources concurrently:
+
+- **`~/.loreli/loreli.log`** — filters for lifecycle events (spawns, kills, tick starts, dispatches, merges, errors) and formats them with timestamps and color-coded severity.
+- **Terminal output** — captures test pass/fail lines and summary statistics. Exits automatically when the `exit_code` footer appears.
+
+Auto-detection scans the Cursor terminals directory for a running `e2e/workflow.test.js` process. If multiple E2E runs exist, pass the terminal file path explicitly.
+
 ## Troubleshooting
 
+- **Live monitor**: `node e2e/monitor.js` — event-driven test and log watcher (recommended)
 - **Loreli log**: `~/.loreli/loreli.log` — structured logs for all orchestration events
 - **tmux panes**: `tmux list-panes -a -F '#{session_name} #{pane_id} #{pane_current_command}'` — check agent pane status
 - **Launcher scripts**: each backend writes a `.loreli-launch-*.sh` script in its cwd — verify env exports and command flags

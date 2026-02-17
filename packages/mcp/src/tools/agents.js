@@ -251,6 +251,7 @@ export default {
         const lines = agents.map(function format([name, agent]) {
           return [
             name,
+            agent.identity?.theme ?? 'unknown',
             agent.identity?.faction ?? 'unknown',
             agent.identity?.provider ?? 'unknown',
             agent.role ?? 'unknown',
@@ -261,7 +262,7 @@ export default {
         return {
           content: [{
             type: 'text',
-            text: `Name | Faction | Provider | Role | State\n${lines.join('\n')}`
+            text: `Name | Theme | Faction | Provider | Role | State\n${lines.join('\n')}`
           }]
         };
       }

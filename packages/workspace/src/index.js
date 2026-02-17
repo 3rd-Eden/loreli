@@ -356,7 +356,7 @@ export async function prepare(cwd, context) {
   // the target repository's git history.
   const gitignore = [
     '.mcp.json', '.codex/', '.cursor/', '.claude/',
-    '.loreli/', '.loreli-prompt-*', '.loreli-task-*'
+    '.loreli/', '.loreli-prompt-*', '.loreli-task-*', '.loreli-mcp-ready'
   ].join('\n') + '\n';
 
   const writes = [
@@ -583,7 +583,7 @@ export async function commitAndPush(cwd, message) {
   // them so the commit diff ONLY contains agent-authored work — no
   // deletions, no modifications to config files. This avoids reviewer
   // agents flagging scaffolding changes as "scope violations."
-  const scaffolding = ['.mcp.json', '.codex', '.cursor', '.claude', '.loreli', '.gitignore', '.loreli-prompt-*', '.loreli-task-*'];
+  const scaffolding = ['.mcp.json', '.codex', '.cursor', '.claude', '.loreli', '.gitignore', '.loreli-prompt-*', '.loreli-task-*', '.loreli-mcp-ready'];
   for (const pattern of scaffolding) {
     try {
       await run('git', ['-C', cwd, 'reset', 'HEAD', '--', pattern]);

@@ -44,6 +44,36 @@ Your polar opposite will review your plan discussions in the Loreli category. Th
 {{/plan}}
 
 {{#revise}}
+{{#tiebreaker}}
+## TIEBREAKER REVISION (Round {{rounds}}/{{maxRounds}})
+
+This plan has been through **{{rounds}}** rounds of review without approval. The reviewer's feedback is recurring and unresolved. You must take a fundamentally different approach to break the stalemate.
+
+**Discussion #{{number}}**: **{{title}}**
+
+### Current Plan
+
+{{{body}}}
+
+### Full Revision History
+
+{{#comments}}
+**{{author}}**: {{{body}}}
+
+{{/comments}}
+
+## Instructions
+
+This is your **final revision** before automatic escalation. Address the core concern differently:
+
+- Make the plan **self-contained** — remove dependencies on unfinished work.
+- If specific details depend on other issues, describe expected outcomes instead of concrete paths.
+- Simplify scope if necessary — a smaller actionable plan is better than a comprehensive blocked one.
+- Consider folding dependent scope into acceptance criteria rather than referencing external deliverables.
+
+Use the **plan** tool (action: `revise`) to submit your restructured plan with a comment explaining the fundamental changes you made.
+{{/tiebreaker}}
+{{^tiebreaker}}
 ## Revision Required
 
 The reviewer has requested changes to your plan discussion **#{{number}}**: **{{title}}**.
@@ -65,4 +95,5 @@ The reviewer has requested changes to your plan discussion **#{{number}}**: **{{
 2. Use the **plan** tool (action: `revise`) to update the discussion body and post a comment explaining your changes. The tool automatically removes the `loreli:changes-requested` label.
 
 If you disagree with specific feedback, explain your reasoning in the comment — but be open to valid critique.
+{{/tiebreaker}}
 {{/revise}}

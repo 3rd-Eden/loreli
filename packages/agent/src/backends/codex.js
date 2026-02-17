@@ -93,6 +93,7 @@ export class CodexBackend extends CliAgent {
    */
   async send(message) {
     if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
+    if (this.canTransition('working')) this.transition('working');
 
     const file = join(this.cwd, `.loreli-prompt-${Date.now()}.md`);
     await writeFile(file, message, 'utf8');

@@ -48,6 +48,7 @@ export class CursorBackend extends CliAgent {
    * @param {string} [opts.model='balanced'] - Model alias or exact string.
    * @param {object} [opts.config] - Config instance for model resolution.
    * @param {string} [opts.session='loreli'] - Tmux session name.
+   * @param {number} [opts.readyTimeout=60000] - Max ms to wait for CLI readiness.
    */
   constructor(opts) {
     const provider = opts.identity?.provider ?? 'anthropic';
@@ -64,6 +65,9 @@ export class CursorBackend extends CliAgent {
 
     /** @type {object|undefined} Backend-specific environment variables. */
     this._env = env('cursor', opts.config);
+
+    /** @type {number} Max ms to wait for CLI readiness. */
+    this.readyTimeout = opts.readyTimeout ?? READY_TIMEOUT;
   }
 
   /**
@@ -96,7 +100,9 @@ export class CursorBackend extends CliAgent {
    * @returns {Promise<void>}
    */
   async _navigate() {
-    const deadline = Date.now() + READY_TIMEOUT;
+    if (this.readyTimeout <= 0) return;
+
+    const deadline = Date.now() + this.readyTimeout;
     const name = this.identity?.name ?? '?';
 
     while (Date.now() < deadline) {
@@ -113,7 +119,7 @@ export class CursorBackend extends CliAgent {
       await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
     }
 
-    log.warn(`${name} readiness timeout after ${READY_TIMEOUT}ms — proceeding anyway`);
+    log.warn(`${name} readiness timeout after ${this.readyTimeout}ms — proceeding anyway`);
   }
 
   /**
@@ -128,6 +134,7 @@ export class CursorBackend extends CliAgent {
    */
   async send(message) {
     if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
+    if (this.canTransition('working')) this.transition('working');
 
     if (!message.includes('\n')) {
       await this.tmux.send(this.paneId, message);

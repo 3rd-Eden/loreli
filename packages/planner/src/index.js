@@ -8,12 +8,84 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = logger('planner');
 
 /**
- * Path to the reviewer prompt template. Used for rendering the
+ * Path to the plan-reviewer prompt template. Used for rendering the
  * adversarial plan review prompt via cross-role rendering.
  *
  * @type {string}
  */
-const REVIEWER_TEMPLATE = join(__dirname, '..', '..', 'review', 'prompts', 'reviewer.md');
+const PLAN_REVIEWER_TEMPLATE = join(__dirname, '..', 'prompts', 'plan-reviewer.md');
+
+/**
+ * Path to the tiebreaker-reviewer prompt template. Used when a discussion
+ * has exhausted maxRounds of revision and needs pragmatic evaluation.
+ *
+ * @type {string}
+ */
+const TIEBREAKER_TEMPLATE = join(__dirname, '..', 'prompts', 'tiebreaker-reviewer.md');
+
+/**
+ * Extract unique issue/PR number references from discussion comments.
+ * Matches GitHub `#N` syntax in comment bodies.
+ *
+ * @param {Array<{body: string}>} comments - Discussion comments.
+ * @returns {number[]} Unique referenced numbers.
+ */
+function extractRefs(comments) {
+  const refs = new Set();
+  for (const c of comments) {
+    for (const m of c.body.matchAll(/#(\d+)/g)) refs.add(Number(m[1]));
+  }
+  return [...refs];
+}
+
+/**
+ * Classify issue/PR references as dependency blockers or informational
+ * using an LLM. Returns structured classification so the caller can
+ * verify blockers against the hub before parking a discussion.
+ *
+ * @param {Array<{body: string, author: string}>} comments - Discussion comments containing the refs.
+ * @param {number[]} refs - Extracted reference numbers.
+ * @param {function|null} sampleFn - LLM sampling function. Null when unavailable.
+ * @returns {Promise<{blockers: number[], references: number[]}>}
+ */
+async function classifyRefs(comments, refs, sampleFn) {
+  if (!sampleFn || !refs.length) return { blockers: [], references: refs };
+
+  const context = comments.map(function format(c) {
+    return `${c.author}: ${c.body}`;
+  }).join('\n');
+
+  const prompt = [
+    'Classify each GitHub issue/PR reference in the following discussion comments.',
+    'A "blocker" is a reference where the work CANNOT proceed until that issue/PR is resolved or merged.',
+    'An "informational" reference is mentioned for context, prior art, or background — not as a prerequisite.',
+    '',
+    'Comments:',
+    context,
+    '',
+    `References to classify: ${refs.map(function hash(n) { return '#' + n; }).join(', ')}`,
+    '',
+    'Respond with ONLY valid JSON: { "blockers": [numbers], "references": [numbers] }',
+    'Every reference must appear in exactly one array.'
+  ].join('\n');
+
+  try {
+    const raw = await sampleFn(prompt);
+    if (!raw) return { blockers: [], references: refs };
+
+    // Extract JSON from the response — the LLM may wrap it in markdown code blocks
+    const match = raw.match(/\{[\s\S]*\}/);
+    if (!match) return { blockers: [], references: refs };
+
+    const parsed = JSON.parse(match[0]);
+    return {
+      blockers: Array.isArray(parsed.blockers) ? parsed.blockers.filter(function isNum(n) { return typeof n === 'number'; }) : [],
+      references: Array.isArray(parsed.references) ? parsed.references.filter(function isNum(n) { return typeof n === 'number'; }) : refs
+    };
+  } catch {
+    return { blockers: [], references: refs };
+  }
+}
 
 /**
  * Planning workflow for Loreli's orchestration pipeline.
@@ -26,6 +98,7 @@ const REVIEWER_TEMPLATE = join(__dirname, '..', '..', 'review', 'prompts', 'revi
  * Labels act as a state machine:
  * - No review label → needs review (dispatched to reviewer)
  * - `loreli:changes-requested` → needs revision (dispatched to planner)
+ * - `loreli:blocked` → parked until dependency resolves
  * - `loreli:approved` → ready for promotion (creates issue, closes discussion)
  *
  * @extends Workflow
@@ -55,14 +128,36 @@ export class PlannerWorkflow extends Workflow {
   _inflight = new Set();
 
   /**
+   * Discussion number the reviewer is locked to for the current
+   * review/revision cycle. One-shot backends (Codex) get killed
+   * and re-spawned on each send(), so dispatching for a different
+   * discussion mid-cycle destroys the in-progress task. This lock
+   * keeps the reviewer focused on one discussion through its full
+   * cycle (review → revision → re-review → approved) before moving
+   * to the next.
+   *
+   * @type {number|null}
+   */
+  _reviewing = null;
+
+  /**
    * Revision round counter per discussion. Incremented each time
-   * revise() processes a `loreli:changes-requested` discussion.
-   * When the count reaches maxRounds, the discussion is
-   * auto-approved to break infinite revise/review loops.
+   * revise() processes a non-blocked `loreli:changes-requested` discussion.
+   * At maxRounds, a tiebreaker revision is dispatched. Beyond maxRounds,
+   * the safety net auto-approves to break the stalemate.
    *
    * @type {Map<number, number>}
    */
   _revisionRounds = new Map();
+
+  /**
+   * Blocked discussions awaiting dependency resolution.
+   * Keys are discussion numbers, values contain the discussion node ID
+   * and the open issue numbers that are blocking progress.
+   *
+   * @type {Map<number, { id: string, blockers: number[] }>}
+   */
+  _blocked = new Map();
 
   /**
    * Repository node ID needed for createDiscussion mutation.
@@ -75,15 +170,17 @@ export class PlannerWorkflow extends Workflow {
   /**
    * Register reactor handlers for the orchestrator's tick loop.
    *
-   * Tick order: revise → review → promote
-   * This ordering ensures zero wasted ticks: if a planner finishes
-   * revising before the current tick, review dispatches immediately.
+   * Tick order: unblock → revise → review → promote
+   * unblock runs first so freshly unblocked discussions can enter
+   * review on the same tick. revise runs before review so a just-revised
+   * discussion can be reviewed immediately.
    *
    * @returns {Record<string, function>} Handler map.
    */
   reactor() {
     const self = this;
     return {
+      async unblock(repo) { await self.unblock(repo); },
       async revise(repo) { await self.revise(repo); },
       async review(repo) { await self.review(repo); },
       async promote(repo) { await self.promote(repo); }
@@ -136,16 +233,60 @@ export class PlannerWorkflow extends Workflow {
   }
 
   /**
+   * Check blocked discussions for resolved dependencies.
+   *
+   * Runs FIRST in the tick pipeline (before revise). For each discussion
+   * in the `_blocked` map, verifies whether all blocking issues/PRs have
+   * been closed or merged. When resolved, removes both `loreli:blocked`
+   * and `loreli:changes-requested` labels so the discussion re-enters
+   * the review pipeline fresh.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<void>}
+   */
+  async unblock(repo) {
+    if (!this._blocked.size) return;
+
+    for (const [num, entry] of this._blocked) {
+      const open = [];
+      for (const ref of entry.blockers) {
+        try {
+          const item = await this.hub.issue(repo, ref);
+          if (item.state === 'open') open.push(ref);
+        } catch {
+          // Reference may not exist as an issue — skip
+        }
+      }
+
+      if (!open.length) {
+        try {
+          await this.hub.removeDiscussionLabels(repo, entry.id,
+            ['loreli:blocked', 'loreli:changes-requested']);
+        } catch (err) { log.warn(`unblock: label removal failed for #${num}: ${err.message}`); }
+
+        try {
+          await this.hub.discussionComment(entry.id,
+            `Blockers resolved (${entry.blockers.map(function hash(n) { return '#' + n; }).join(', ')}). Restarting review.`);
+        } catch (err) { log.warn(`unblock: comment failed for #${num}: ${err.message}`); }
+
+        this._blocked.delete(num);
+        log.info(`unblock: discussion #${num} unblocked — blockers resolved`);
+      }
+    }
+  }
+
+  /**
    * Handle discussions with `loreli:changes-requested` label.
    *
-   * Runs FIRST in the tick pipeline. For each discussion with changes
-   * requested, builds the planner prompt with the original discussion
-   * content and all reviewer feedback, then dispatches the planner
-   * to revise.
+   * Runs SECOND in the tick pipeline (after unblock). For each discussion
+   * with changes requested:
    *
-   * The planner updates the discussion body, removes the label,
-   * and posts a comment explaining changes. This resets state to
-   * "needs review" for the next tick.
+   * 1. Blocker detection: parse comments for issue refs, classify via LLM,
+   *    park if open blockers found
+   * 2. Round tracking: increment `_revisionRounds`
+   * 3. Safety net: if rounds > maxRounds, auto-approve (tiebreaker failed)
+   * 4. Tiebreaker: if rounds === maxRounds, dispatch with tiebreaker prompt
+   * 5. Normal: dispatch planner for standard revision
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @returns {Promise<Array<{number: number, planner: string}>>}
@@ -154,8 +295,11 @@ export class PlannerWorkflow extends Workflow {
     if (!this.categoryId) return [];
 
     const all = await this.hub.discussions(repo, this.categoryId);
+    const self = this;
     const needsRevision = all.filter(function changesRequested(d) {
-      return !d.closed && d.labels.includes('loreli:changes-requested');
+      return !d.closed &&
+        d.labels.includes('loreli:changes-requested') &&
+        !self._blocked.has(d.number);
     });
 
     // Clear in-flight tracking for discussions that now have labels —
@@ -170,13 +314,70 @@ export class PlannerWorkflow extends Workflow {
       return [];
     }
 
+    const maxRounds = this.orchestrator.cfg?.get?.('watch.maxRounds') ?? 3;
+    const sampleFn = this.orchestrator.sample?.bind(this.orchestrator) ?? null;
     const revised = [];
 
     for (const disc of needsRevision) {
-      // Fetch full discussion with comments for feedback context
       const full = await this.hub.discussion(repo, disc.number);
 
-      // Write task context so the agent's MCP tools know which discussion to revise
+      // ── Blocker detection via LLM classification ──
+      const refs = extractRefs(full.comments);
+      if (refs.length) {
+        const classified = await classifyRefs(full.comments, refs, sampleFn);
+
+        if (classified.blockers.length) {
+          // Verify classified blockers are actually open issues
+          const open = [];
+          for (const ref of classified.blockers) {
+            try {
+              const item = await this.hub.issue(repo, ref);
+              if (item.state === 'open') open.push(ref);
+            } catch {
+              // Not an issue — skip
+            }
+          }
+
+          if (open.length) {
+            try {
+              await this.hub.applyDiscussionLabels(repo, disc.id, ['loreli:blocked']);
+            } catch (err) { log.warn(`revise: label failed for #${disc.number}: ${err.message}`); }
+
+            try {
+              await this.hub.discussionComment(disc.id,
+                `Blocked by open items: ${open.map(function hash(n) { return '#' + n; }).join(', ')}. Will resume review when resolved.`);
+            } catch (err) { log.warn(`revise: comment failed for #${disc.number}: ${err.message}`); }
+
+            this._blocked.set(disc.number, { id: disc.id, blockers: open });
+            log.info(`revise: discussion #${disc.number} blocked by ${open.join(', ')}`);
+            continue;
+          }
+        }
+      }
+
+      // ── Round tracking and tiebreaker/safety-net ──
+      const rounds = (this._revisionRounds.get(disc.number) ?? 0) + 1;
+      this._revisionRounds.set(disc.number, rounds);
+
+      if (rounds > maxRounds) {
+        // Safety net: tiebreaker revision was already attempted and rejected
+        try {
+          await this.hub.applyDiscussionLabels(repo, disc.id, ['loreli:approved']);
+          await this.hub.removeDiscussionLabels(repo, disc.id, ['loreli:changes-requested']);
+          await this.hub.discussionComment(disc.id,
+            `Approved via tiebreaker escalation after ${rounds} revision rounds. ` +
+            'The plan received a focused tiebreaker revision and pragmatic review. ' +
+            'Moving to implementation — the PR review process will catch remaining issues.');
+        } catch (err) { log.warn(`revise: safety-net labeling failed for #${disc.number}: ${err.message}`); }
+
+        this._inflight.delete(disc.number);
+        log.warn(`revise: safety-net approved discussion #${disc.number} after ${rounds} rounds`);
+        continue;
+      }
+
+      const isTiebreaker = rounds === maxRounds;
+
+      // Write task context for the agent's MCP tools
       await this.saveTask(planner.identity.name, {
         type: 'revise_discussion',
         discussion: full.number,
@@ -195,7 +396,10 @@ export class PlannerWorkflow extends Workflow {
           number: full.number,
           title: full.title,
           body: full.body,
-          comments: full.comments
+          comments: full.comments,
+          tiebreaker: isTiebreaker,
+          rounds,
+          maxRounds
         },
         categoryId: this.categoryId,
         repositoryId: this.repositoryId
@@ -203,7 +407,7 @@ export class PlannerWorkflow extends Workflow {
 
       this.orchestrator.activity(planner.identity.name);
       revised.push({ number: disc.number, planner: planner.identity.name });
-      log.info(`revise: dispatched ${planner.identity.name} for discussion #${disc.number}`);
+      log.info(`revise: dispatched ${planner.identity.name} for discussion #${disc.number}${isTiebreaker ? ' (TIEBREAKER)' : ''}`);
     }
 
     return revised;
@@ -212,9 +416,11 @@ export class PlannerWorkflow extends Workflow {
   /**
    * Dispatch discussions without review labels to a reviewer agent.
    *
-   * Runs AFTER revise in the tick pipeline. For each unlabeled
-   * discussion, renders the reviewer prompt and dispatches an
-   * adversarial reviewer from the opposing provider.
+   * Runs THIRD in the tick pipeline (after unblock and revise). Selects
+   * the appropriate reviewer template based on the discussion's revision
+   * round count:
+   * - Normal: `plan-reviewer.md` for standard adversarial review
+   * - Tiebreaker: `tiebreaker-reviewer.md` when rounds >= maxRounds
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @returns {Promise<{reviewer: string|null, discussions: number}>}
@@ -231,14 +437,43 @@ export class PlannerWorkflow extends Workflow {
     if (!active.length && this._inflight.size) {
       log.info(`review: clearing ${this._inflight.size} stale in-flight entries — no active reviewer`);
       this._inflight.clear();
+      this._reviewing = null;
     }
 
     const all = await this.hub.discussions(repo, this.categoryId);
     const self = this;
+
+    // ── Commitment check ────────────────────────────────────
+    // Lock the reviewer to a discussion's full review/revision cycle.
+    // One-shot backends (Codex) get killed and re-spawned on each
+    // send(), so dispatching for a different discussion mid-cycle
+    // destroys the in-progress task — a destructive ping-pong.
+    if (this._reviewing !== null) {
+      const committed = all.find(function locked(d) { return d.number === self._reviewing; });
+
+      if (!committed || committed.closed || committed.labels.includes('loreli:approved')) {
+        // Discussion resolved or disappeared — unlock
+        this._reviewing = null;
+      } else if (committed.labels.includes('loreli:changes-requested') ||
+                 committed.labels.includes('loreli:blocked')) {
+        // In revision or blocked — wait for the cycle to complete
+        log.debug(`review: discussion #${this._reviewing} in revision — reviewer waiting`);
+        return { reviewer: null, discussions: 0 };
+      } else if (this._inflight.has(this._reviewing)) {
+        // Already dispatched, reviewer still working — wait
+        log.debug(`review: reviewer still working on #${this._reviewing} — waiting`);
+        return { reviewer: null, discussions: 0 };
+      }
+      // else: no label, not in _inflight → revised and needs re-review
+    }
+
     const needsReview = all.filter(function unlabeled(d) {
+      // When committed, only the committed discussion is eligible
+      if (self._reviewing !== null && d.number !== self._reviewing) return false;
       return !d.closed &&
         !d.labels.includes('loreli:approved') &&
         !d.labels.includes('loreli:changes-requested') &&
+        !d.labels.includes('loreli:blocked') &&
         !self._inflight.has(d.number);
     });
 
@@ -278,6 +513,7 @@ export class PlannerWorkflow extends Workflow {
     // next tick when this method runs again.
     const disc = needsReview[0];
     this._inflight.add(disc.number);
+    this._reviewing = disc.number;
 
     const full = await this.hub.discussion(repo, disc.number);
 
@@ -287,7 +523,12 @@ export class PlannerWorkflow extends Workflow {
       discussionId: full.id
     });
 
-    const prompt = await this.renderFrom(REVIEWER_TEMPLATE, {
+    // Select reviewer template based on revision history
+    const maxRounds = this.orchestrator.cfg?.get?.('watch.maxRounds') ?? 3;
+    const rounds = this._revisionRounds.get(disc.number) ?? 0;
+    const template = rounds >= maxRounds ? TIEBREAKER_TEMPLATE : PLAN_REVIEWER_TEMPLATE;
+
+    const prompt = await this.renderFrom(template, {
       name: reviewer.identity.name,
       repo,
       faction: reviewer.identity.faction,
@@ -299,14 +540,17 @@ export class PlannerWorkflow extends Workflow {
         number: full.number,
         title: full.title,
         body: full.body,
-        comments: full.comments
+        comments: full.comments,
+        rounds,
+        maxRounds
       }
     });
 
     await reviewer.send(prompt);
     this.orchestrator.activity(reviewer.identity.name);
 
-    log.info(`review: dispatched ${reviewer.identity.name} for 1 discussion (#${disc.number})`);
+    const mode = rounds >= maxRounds ? 'TIEBREAKER' : 'normal';
+    log.info(`review: dispatched ${reviewer.identity.name} for 1 discussion (#${disc.number}, ${mode})`);
     return { reviewer: reviewer.identity.name, discussions: 1 };
   }
 
@@ -328,8 +572,12 @@ export class PlannerWorkflow extends Workflow {
       return !d.closed && d.labels.includes('loreli:approved');
     });
 
-    // Clear in-flight tracking for approved discussions
-    for (const d of approved) this._inflight.delete(d.number);
+    // Clear tracking state for approved discussions
+    for (const d of approved) {
+      this._inflight.delete(d.number);
+      this._revisionRounds.delete(d.number);
+      this._blocked.delete(d.number);
+    }
 
     if (!approved.length) return [];
 
@@ -368,21 +616,38 @@ export class PlannerWorkflow extends Workflow {
       }
     }
 
-    // Only shut down planners when ALL discussions are resolved (approved+promoted
+    // Only shut down agents when ALL discussions are resolved (approved+promoted
     // or closed). If any open discussion still needs revision or review, the
-    // planner must stay alive to handle it.
+    // planner and reviewer must stay alive to handle it.
     const remaining = all.filter(function unresolved(d) {
       return !d.closed && !d.labels.includes('loreli:approved');
     });
 
     if (remaining.length === 0) {
+      // Clear dispatch state — planning phase is complete
+      this._reviewing = null;
+      this._inflight.clear();
+
       const planners = this.agents();
       for (const p of planners) {
         try {
-          await this.orchestrator.shutdown(p.identity.name);
-          log.info(`promote: shut down planner ${p.identity.name} — all discussions resolved`);
+          await this.orchestrator.kill(p.identity.name);
+          log.info(`promote: killed planner ${p.identity.name} — all discussions resolved`);
         } catch (err) {
-          log.warn(`promote: failed to shut down ${p.identity.name}: ${err.message}`);
+          log.warn(`promote: failed to kill ${p.identity.name}: ${err.message}`);
+        }
+      }
+
+      // Kill discussion reviewers — no more discussions to review.
+      const reviewers = [...this.orchestrator.agents.values()]
+        .filter(function isReviewer(a) { return a.role === 'reviewer'; });
+
+      for (const r of reviewers) {
+        try {
+          await this.orchestrator.kill(r.identity.name);
+          log.info(`promote: killed reviewer ${r.identity.name} — all discussions resolved`);
+        } catch (err) {
+          log.warn(`promote: failed to kill ${r.identity.name}: ${err.message}`);
         }
       }
     } else {

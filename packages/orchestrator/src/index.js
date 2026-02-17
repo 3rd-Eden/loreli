@@ -75,6 +75,14 @@ export class Orchestrator extends EventEmitter {
 
     /** @type {Map<string, function>} Registered reactor handlers by name. */
     this._handlers = new Map();
+
+    /**
+     * MCP server reference for internal LLM sampling.
+     * Wired during bootstrap via `ctx.orchestrator._server = ctx.server?.server`.
+     *
+     * @type {object|null}
+     */
+    this._server = null;
   }
 
   // ── Lifecycle ─────────────────────────────────────────
@@ -346,6 +354,96 @@ export class Orchestrator extends EventEmitter {
    */
   activity(name) {
     this._lastActivity.set(name, new Date().toISOString());
+  }
+
+  /**
+   * Lightweight internal LLM call for workflow decisions.
+   *
+   * Uses the MCP host's createMessage API when available. Returns null
+   * on failure or when no server is wired, enabling graceful fallback
+   * in callers. This is NOT for agent prompts — use agent.send() for
+   * that. This is for short classification/analysis tasks inside
+   * reactor handlers.
+   *
+   * @param {string} prompt - The prompt to send to the LLM.
+   * @returns {Promise<string|null>} LLM response text, or null on failure.
+   */
+  async sample(prompt) {
+    if (!this._server) return null;
+    try {
+      const response = await this._server.createMessage({
+        messages: [{ role: 'user', content: { type: 'text', text: prompt } }],
+        maxTokens: 500
+      });
+      return response?.content?.text ?? null;
+    } catch { return null; }
+  }
+
+  // ── Reap (Global Safety Net) ─────────────────────────
+
+  /**
+   * Global safety net — stop dormant agents when no work remains.
+   *
+   * Role-specific reaping is handled by each workflow's `reap()` method
+   * (planner-reap, review-reap, action-reap). This global reap runs
+   * last in the reactor chain and catches anything the workflow-level
+   * reaps missed.
+   *
+   * Only **dormant** agents are eligible for global reaping. Agents in
+   * any other state (spawned, working, reviewing, etc.) are actively
+   * doing something and must not be interrupted. Stall detection is
+   * the separate mechanism that handles truly stuck agents.
+   *
+   * All of these conditions must be true before reaping:
+   * 1. No open issues with the `loreli` label
+   * 2. No open pull requests (PRs in flight = work not done)
+   * 3. Every remaining agent is dormant
+   *
+   * Registered as the last reactor handler so it runs after all
+   * workflow-specific reaps have completed.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<void>}
+   */
+  async reap(repo) {
+    if (!this.hub || !this.agents.size) return;
+
+    try {
+      // Only dormant agents are candidates — anything else is active work
+      const all = [...this.agents.values()];
+      const dormant = all.filter(function idle(a) { return a.state === 'dormant'; });
+      if (dormant.length === 0) {
+        log.debug(`reap: ${all.length} agents still active — skipping`);
+        return;
+      }
+
+      const open = await this.hub.issues(repo, { state: 'open' });
+      const loreli = open.filter(function tagged(i) {
+        return i.labels?.some?.(function isLoreli(l) {
+          const name = typeof l === 'string' ? l : l.name;
+          return name === 'loreli';
+        });
+      });
+
+      if (loreli.length > 0) return;
+
+      // Check for open PRs — work is still in flight if PRs exist
+      const prs = await this.hub.pulls(repo, { state: 'open' });
+      if (prs.length > 0) return;
+
+      log.info(`reap: no open loreli issues or PRs — stopping ${dormant.length} dormant agents`);
+
+      for (const agent of dormant) {
+        try {
+          await this.kill(agent.identity.name);
+          log.info(`reap: stopped ${agent.identity.name}`);
+        } catch (err) {
+          log.warn(`reap: failed to stop ${agent.identity.name}: ${err.message}`);
+        }
+      }
+    } catch (err) {
+      log.debug(`reap: skipped — ${err.message}`);
+    }
   }
 
   // ── Reactor (Polling Loop) ────────────────────────────

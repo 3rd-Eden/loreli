@@ -4,6 +4,7 @@ import { Workflow } from 'loreli/workflow';
 import { output } from 'loreli/agent';
 import { commitAndPush, hasChanges, pathFor } from 'loreli/workspace';
 import { logger } from 'loreli/log';
+import { mark } from 'loreli/marker';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = logger('review');
@@ -78,6 +79,8 @@ export class ReviewWorkflow extends Workflow {
 
   /**
    * Post an approval comment using the hub's scoped identity.
+   * Embeds a machine-readable signoff marker so downstream tools can
+   * detect approvals without parsing visible text.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} number - Issue or PR number.
@@ -87,7 +90,9 @@ export class ReviewWorkflow extends Workflow {
    */
   async signoff(repo, number, identity, role) {
     const scoped = this.hub.as(identity, role);
-    await scoped.comment(repo, number, `Approved by **${identity.name}**`);
+    const marker = mark('signoff', { agent: identity.name });
+    const visible = identity.approval?.() ?? `Approved by **${identity.name}**`;
+    await scoped.comment(repo, number, `${marker}\n${visible}`);
   }
 
   // ── Scan ──────────────────────────────────────────────
@@ -351,6 +356,45 @@ export class ReviewWorkflow extends Workflow {
           log.warn(`land: merge failed for PR #${prNum}: ${err.message}`);
         }
       }
+
+      // Kill the reviewer immediately — the PR is done (merged, gated,
+      // or failed). Waiting for the reap sweep would leave interactive
+      // reviewers stuck in 'working' state for up to a full tick cycle.
+      if (tracking.reviewer && this.orchestrator.agents.has(tracking.reviewer)) {
+        try {
+          await this.orchestrator.kill(tracking.reviewer);
+          log.info(`land: stopped reviewer ${tracking.reviewer} — PR #${prNum} finalized`);
+        } catch (err) {
+          log.warn(`land: failed to stop reviewer ${tracking.reviewer}: ${err.message}`);
+        }
+      }
+    }
+
+    // Kill action agents when no more open loreli issues remain.
+    // After merging the last PR, if all issues are done, action
+    // agents have no more work to claim.
+    if (landed.length > 0 && this._watched.size === 0) {
+      const open = await this.hub.issues(repo, { state: 'open' });
+      const loreli = open.filter(function tagged(i) {
+        return i.labels?.some?.(function isLoreli(l) {
+          const name = typeof l === 'string' ? l : l.name;
+          return name === 'loreli';
+        });
+      });
+
+      if (loreli.length === 0) {
+        const actions = [...this.orchestrator.agents.values()]
+          .filter(function isAction(a) { return a.role === 'action'; });
+
+        for (const a of actions) {
+          try {
+            await this.orchestrator.kill(a.identity.name);
+            log.info(`land: stopped action agent ${a.identity.name} — no open loreli issues remain`);
+          } catch (err) {
+            log.warn(`land: failed to stop action agent ${a.identity.name}: ${err.message}`);
+          }
+        }
+      }
     }
 
     return landed;
@@ -377,15 +421,19 @@ export class ReviewWorkflow extends Workflow {
     await this.hub.request(repo, pr, reviewers);
     await this.hub.assign(repo, pr, reviewers);
 
-    // Post summary comment tagging reviewers
+    // Post summary comment tagging reviewers with themed gate message
     const mentions = reviewers.map(function mention(r) { return `@${r}`; }).join(', ');
-    const body = `**Human review required**\n\nAgent review is complete. ${mentions} — please review and merge when satisfied.`;
 
     // Use first reviewer agent's identity for the signature,
     // fall back to orchestrator's client identity
     const reviewerAgent = this.agents()[0];
     const signer = reviewerAgent?.identity ?? this.orchestrator.clientIdentity;
     if (!signer) throw new Error('gate() requires at least one reviewer agent or a client identity');
+
+    const gateMarker = mark('gate');
+    const visible = signer.gate?.(mentions) ?? `**Human review required**\n\nAgent review is complete. ${mentions} — please review and merge when satisfied.`;
+    const body = `${gateMarker}\n${visible}`;
+
     const scoped = this.hub.as(signer, reviewerAgent?.role ?? 'reviewer');
     await scoped.comment(repo, pr, body);
 
@@ -520,7 +568,12 @@ export class ReviewWorkflow extends Workflow {
     // configured) catches truly broken PRs; without it, convergence
     // takes priority over perfection.
     try {
-      await this.hub.review(repo, prNum, {
+      const reviewer = this.orchestrator.agents.get(tracking.reviewer);
+      const identity = reviewer?.identity ?? this.orchestrator.clientIdentity;
+      if (!identity) throw new Error('no reviewer identity available for scoping');
+
+      const scoped = this.hub.as(identity, reviewer?.role ?? 'reviewer');
+      await scoped.review(repo, prNum, {
         event: 'APPROVE',
         body: `Auto-approved after ${tracking.rounds} review rounds (maxRounds exceeded). The action agent addressed feedback across ${tracking.rounds} iterations.`
       });

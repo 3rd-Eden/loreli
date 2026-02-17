@@ -6,7 +6,8 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm } from 'node:fs/promises';
+import { rm, access } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Loreli } from '../src/index.js';
@@ -109,6 +110,33 @@ describe('MCP protocol integration', function mcpProtocol() {
       const { resources } = await client.listResources();
       assert.ok(Array.isArray(resources), 'should return resources array');
       assert.equal(resources.length, 0, 'should be empty when none registered');
+    });
+  });
+
+  describe('MCP readiness marker', function readinessMarker() {
+    it('writes .loreli-mcp-ready file in cwd after client initializes', async function readyFile() {
+      // The oninitialized callback writes a readiness marker so CLI
+      // backends can detect when MCP tools are discoverable. This test
+      // connects a fresh client and verifies the file is created.
+      const cwd = process.cwd();
+      const readyPath = join(cwd, '.loreli-mcp-ready');
+
+      // Clean up any leftover marker from previous tests
+      try { await rm(readyPath); } catch { /* not present */ }
+
+      // Connect a new client to trigger oninitialized
+      const freshLoreli = new Loreli({ home: tmpDir });
+      const [ct2, st2] = InMemoryTransport.createLinkedPair();
+      await freshLoreli.start(st2);
+      const client2 = new Client({ name: 'readiness-test', version: '1.0.0' });
+      await client2.connect(ct2);
+
+      // The readiness file should exist after initialization
+      await access(readyPath);
+
+      // Cleanup
+      await client2.close();
+      try { await rm(readyPath); } catch { /* already cleaned */ }
     });
   });
 

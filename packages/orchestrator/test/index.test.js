@@ -749,6 +749,181 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
     });
   });
 
+  // ── Reap (Work Completion Cleanup) ─────────────────────
+
+  describe('reap', function reapSuite() {
+    it('stops dormant agents when no open issues or PRs remain', async function reapNoIssues(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      // Simulate agent completing work and going dormant
+      agent.transition('working');
+      agent.transition('dormant');
+      assert.equal(orch.agents.size, 1, 'should have 1 agent before reap');
+
+      // Hub: zero open issues, zero open PRs
+      orch.hub = {
+        async issues() { return []; },
+        async pulls() { return []; }
+      };
+
+      await orch.reap('owner/repo');
+      assert.equal(orch.agents.size, 0, 'should have 0 agents after reap');
+    });
+
+    it('does not stop agents when open issues exist', async function reapOpenIssues(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      // Hub reports an open issue with the loreli label
+      orch.hub = {
+        async issues() { return [{ number: 1, labels: ['loreli'] }]; },
+        async pulls() { return []; }
+      };
+
+      await orch.reap('owner/repo');
+      assert.equal(orch.agents.size, 1, 'should keep agents when work remains');
+    });
+
+    it('does not reap when no agents exist', async function reapEmpty() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      orch.hub = { async issues() { return []; } };
+
+      // Should not throw when agents map is empty
+      await orch.reap('owner/repo');
+      assert.equal(orch.agents.size, 0);
+    });
+
+    it('does not reap when hub is not available', async function reapNoHub() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      // hub is null — reap should be a no-op
+      await orch.reap('owner/repo');
+    });
+
+    it('does not reap active planner during planning phase', async function reapPlanningPhase(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'planner');
+      await orch.spawn(agent);
+
+      // Agent is in 'spawned' state (planning, not dormant).
+      // Reap only kills dormant agents — active agents survive.
+      orch.hub = {
+        async issues() { return []; },
+        async pulls() { return []; }
+      };
+
+      await orch.reap('owner/repo');
+      assert.equal(orch.agents.size, 1, 'should NOT reap non-dormant planner');
+    });
+
+    it('does not reap when open PRs exist', async function reapOpenPRs(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      // Zero open issues but an open PR — work still in flight
+      orch.hub = {
+        async issues() { return []; },
+        async pulls() { return [{ number: 1 }]; }
+      };
+      orch._reaped = false;
+
+      await orch.reap('owner/repo');
+      assert.equal(orch.agents.size, 1, 'should NOT reap while PRs are open');
+    });
+
+    it('does not reap agents that are not dormant', async function reapSkipsActive(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      // Agent is in 'spawned' state (e.g. planner still creating
+      // discussions). Even with no open issues, reap must not kill
+      // agents that haven't finished their work.
+      assert.equal(agent.state, 'spawned');
+
+      orch.hub = {
+        async issues(repo, opts) {
+          if (opts?.state === 'closed') return [{ number: 1, labels: ['loreli'] }];
+          return [];
+        },
+        async pulls() { return []; }
+      };
+
+      await orch.reap('owner/repo');
+      assert.equal(orch.agents.size, 1,
+        'should NOT reap non-dormant agents — they are still active');
+    });
+
+    it('does not reap working agents even when stale closed issues exist', async function reapSkipsWorking(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+      agent.transition('working');
+      assert.equal(agent.state, 'working');
+
+      // Stale closed loreli issues from a previous E2E run fooled
+      // the old planning-phase guard. Active agents must survive.
+      orch.hub = {
+        async issues(repo, opts) {
+          if (opts?.state === 'closed') return [{ number: 99, labels: ['loreli'] }];
+          return [];
+        },
+        async pulls() { return []; }
+      };
+
+      await orch.reap('owner/repo');
+      assert.equal(orch.agents.size, 1,
+        'should NOT reap working agents — stale closed issues must not trigger kill');
+    });
+  });
+
   // reassign() tests moved to packages/action/test/index.test.js —
   // reassign is now an action-specific concern.
 });

@@ -23,6 +23,7 @@
 
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { has } from 'loreli/marker';
 import {
   setup, poll, TEST_REPO,
   PLAN_TIMEOUT, PROMOTE_TIMEOUT, WORK_TIMEOUT,
@@ -201,13 +202,17 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
       }, PROMOTE_TIMEOUT);
     });
 
-    it('triggers start_work again to assign the promoted issue', async function startWorkAgain() {
-      const result = await client.callTool({
-        name: 'start_work',
-        arguments: { repo: TEST_REPO }
-      });
-
-      assert.ok(!result.isError, `start_work (2nd call) failed: ${result.content?.[0]?.text}`);
+    it('reactor-driven work cycle claims promoted issues', async function workCycleClaims() {
+      // The reactor's tick already runs the action work cycle, so the
+      // action agent may have already claimed the first promoted issue.
+      // A second start_work call would fail with "No action agents
+      // available" if the only agent is busy — that's correct behavior.
+      // We just verify the work cycle is running by checking the
+      // orchestrator has at least one action agent registered.
+      const agents = [...loreli.ctx.orchestrator.agents.values()];
+      const action = agents.filter(function isAction(a) { return a.role === 'action'; });
+      assert.ok(action.length >= 1,
+        `expected at least 1 action agent, got ${action.length}`);
     });
 
     it('action agents claim all issues via comments', async function claimIssues() {
@@ -217,7 +222,7 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
         for (const issue of state.test1Issues) {
           const comments = await hub.comments(TEST_REPO, issue.number);
           const claimed = comments.some(function hasClaim(c) {
-            return c.body.includes('Claimed by');
+            return has(c.body, 'claim');
           });
           if (!claimed) return null;
         }
@@ -347,7 +352,7 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
       await poll(async function checkClaim() {
         const comments = await hub.comments(TEST_REPO, state.test2Issue.number);
         return comments.some(function hasClaim(c) {
-          return c.body.includes('Claimed by');
+          return has(c.body, 'claim');
         }) ? true : null;
       }, WORK_TIMEOUT);
     });

@@ -1,6 +1,7 @@
 import { Identity } from 'loreli/identity';
 import { commitAndPush, pathFor } from 'loreli/workspace';
 import { logger } from 'loreli/log';
+import { mark } from 'loreli/marker';
 
 const log = logger('github-tools');
 
@@ -383,14 +384,18 @@ export default {
       'Post a comment on your current work item (claimed issue or assigned PR). Use this',
       'to communicate progress, notify reviewers that changes are addressed, or add context.',
       'Provide only the comment body — the target is resolved from your session and your',
-      'agent stamp is applied automatically.'
+      'agent stamp is applied automatically.',
+      '',
+      'Set claim=true to claim the current issue. When claim is true, the body is ignored —',
+      'a themed claim message with a machine-readable marker is posted server-side.'
     ].join('\n'),
     schema: {
       type: 'object',
       properties: {
-        body: { type: 'string', description: 'Comment body text.' }
+        body: { type: 'string', description: 'Comment body text (ignored when claim=true).' },
+        claim: { type: 'boolean', description: 'Post a claim comment instead of a freeform comment.' }
       },
-      required: ['body']
+      required: []
     },
 
     /**
@@ -399,8 +404,8 @@ export default {
      * @returns {Promise<object>} MCP tool result.
      */
     async exec(args, ctx) {
-      if (!args.body) {
-        return { content: [{ type: 'text', text: 'body is required.' }], isError: true };
+      if (!args.claim && !args.body) {
+        return { content: [{ type: 'text', text: 'body is required (or set claim=true).' }], isError: true };
       }
 
       if (!ctx.hub) {
@@ -424,6 +429,15 @@ export default {
       }
 
       const scoped = ctx.hub.as(agent.identity, agent.role);
+
+      if (args.claim) {
+        const marker = mark('claim', { agent: agent.identity.name });
+        const visible = agent.identity.claim?.() ?? `Claimed by **${agent.identity.name}**`;
+        await scoped.comment(agent.repo, number, `${marker}\n${visible}`);
+        log.info(`claim: #${number} by ${agent.identity.name} on ${agent.repo}`);
+        return { content: [{ type: 'text', text: `Claimed #${number}.` }] };
+      }
+
       await scoped.comment(agent.repo, number, args.body);
 
       log.info(`comment: #${number} on ${agent.repo}`);

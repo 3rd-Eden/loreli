@@ -21,7 +21,7 @@ const review = new ReviewWorkflow(orchestrator, hub);
 | Property | Value | Description |
 |----------|-------|-------------|
 | `role` | `'reviewer'` | Agent role this workflow manages |
-| `template` | `prompts/reviewer.md` | Mustache template for reviewer prompts |
+| `template` | `prompts/reviewer.md` | Mustache template for PR reviewer prompts (PR-only — plan review uses dedicated templates in `loreli/planner`) |
 
 ### Methods
 

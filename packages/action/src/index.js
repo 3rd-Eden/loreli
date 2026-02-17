@@ -4,6 +4,7 @@ import { Workflow } from 'loreli/workflow';
 import { output } from 'loreli/agent';
 import { commitAndPush, hasChanges, pathFor, reset } from 'loreli/workspace';
 import { logger } from 'loreli/log';
+import { mark, has, parse } from 'loreli/marker';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = logger('action');
@@ -88,11 +89,13 @@ export class ActionWorkflow extends Workflow {
   }
 
   /**
-   * Re-dispatch dormant action agents to unclaimed issues.
+   * Dispatch available action agents to unclaimed issues.
    *
-   * Runs on each reactor tick. Finds dormant agents, checks for
-   * unclaimed issues, resets workspaces, and re-dispatches. Only
-   * one dispatch cycle runs at a time via the _dispatching guard.
+   * Runs on each reactor tick. Finds dormant or idle spawned agents,
+   * checks for unclaimed issues, and dispatches. Dormant agents need
+   * a workspace reset and respawn; spawned agents that were never
+   * given work are already alive and ready. Only one dispatch cycle
+   * runs at a time via the _dispatching guard.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @returns {Promise<void>}
@@ -102,8 +105,10 @@ export class ActionWorkflow extends Workflow {
     this._dispatching = true;
 
     try {
-      const dormant = this.agents().filter(function isDormant(a) { return a.state === 'dormant'; });
-      if (!dormant.length) return;
+      const available = this.agents().filter(function ready(a) {
+        return a.state === 'dormant' || a.state === 'spawned';
+      });
+      if (!available.length) return;
 
       const openIssues = await this.hub.issues(repo, { state: 'open' });
       const unclaimed = [];
@@ -116,11 +121,13 @@ export class ActionWorkflow extends Workflow {
       const reviewers = [...this.orchestrator.agents.values()]
         .filter(function isReviewer(a) { return a.role === 'reviewer'; });
 
-      for (let i = 0; i < Math.min(unclaimed.length, dormant.length); i++) {
+      for (let i = 0; i < Math.min(unclaimed.length, available.length); i++) {
         const issue = unclaimed[i];
-        const agent = dormant[i];
+        const agent = available[i];
 
-        // Reset workspace to origin/main for a clean slate
+        // Both spawned and dormant agents need the per-issue branch.
+        // reset() switches the workspace to `${name}/issue-${issue}` so
+        // the agent's commits land on the correct remote branch for the PR.
         const home = this.orchestrator.storage?.home;
         const wsRoot = home ? `${home}/workspaces` : undefined;
         const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
@@ -128,11 +135,12 @@ export class ActionWorkflow extends Workflow {
           await reset(cwd, agent.identity.name, issue.number);
         } catch (err) {
           log.warn(`dispatch: workspace reset failed for ${agent.identity.name}: ${err.message}`);
-          continue;
         }
 
-        // Respawn the dormant agent
-        await agent.spawn();
+        // Dormant agents need respawning; spawned agents are already alive.
+        if (agent.state === 'dormant') {
+          await agent.spawn();
+        }
 
         // Cross-provider pairing
         let reviewer = this.pair(agent.identity, reviewers);
@@ -156,7 +164,7 @@ export class ActionWorkflow extends Workflow {
         });
 
         await this.claim(repo, issue.number, agent.identity, agent.role);
-        log.info(`dispatch: ${agent.identity.name} re-claimed #${issue.number}: ${issue.title}`);
+        log.info(`dispatch: ${agent.identity.name} claimed #${issue.number}: ${issue.title}`);
 
         await this.saveTask(agent.identity.name, { type: 'work_issue', issue: issue.number });
 
@@ -185,8 +193,9 @@ export class ActionWorkflow extends Workflow {
   /**
    * Post a claim comment on an issue.
    *
-   * First-comment-wins: the agent that posts "Claimed by **name**"
-   * first is the assignee. Other agents skip already-claimed issues.
+   * First-comment-wins: the agent that posts a claim marker first is
+   * the assignee. Other agents skip already-claimed issues. The marker
+   * is machine-readable; the visible text is themed via identity.claim().
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} number - Issue number.
@@ -196,22 +205,34 @@ export class ActionWorkflow extends Workflow {
    */
   async claim(repo, number, identity, role) {
     const scoped = this.hub.as(identity, role);
-    await scoped.comment(repo, number, `Claimed by **${identity.name}**`);
+    const marker = mark('claim', { agent: identity.name });
+    const visible = identity.claim?.() ?? `Claimed by **${identity.name}**`;
+    await scoped.comment(repo, number, `${marker}\n${visible}`);
   }
 
   /**
    * Determine who claimed an issue by parsing claim comments.
+   * Uses the machine-readable claim marker for detection, falling
+   * back to legacy "Claimed by" text for pre-migration comments.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} number - Issue number.
-   * @returns {Promise<string|null>} Claim author username, or null.
+   * @returns {Promise<string|null>} Claim agent name, or null.
    */
   async claimant(repo, number) {
     const allComments = await this.hub.comments(repo, number);
-    const claimComment = allComments.find(function isClaim(c) {
+
+    // Prefer marker-based detection
+    const markerComment = allComments.find(function isClaim(c) {
+      return has(c.body, 'claim');
+    });
+    if (markerComment) return parse(markerComment.body, 'claim')?.agent ?? markerComment.author;
+
+    // Legacy fallback
+    const legacyComment = allComments.find(function isLegacy(c) {
       return c.body.includes('Claimed by');
     });
-    return claimComment?.author ?? null;
+    return legacyComment?.author ?? null;
   }
 
   // ── Reassign ─────────────────────────────────────────
@@ -244,9 +265,9 @@ export class ActionWorkflow extends Workflow {
 
         const scoped = this.hub.as(agent.identity, agent.role);
         try {
-          await scoped.comment(repo, issue.number,
-            `**Released** — agent \`${agentName}\` was terminated. This issue is available for re-claim.`
-          );
+          const releaseMarker = mark('release', { agent: agentName });
+          const visible = agent.identity?.release?.() ?? `**Released** — agent \`${agentName}\` was terminated. This issue is available for re-claim.`;
+          await scoped.comment(repo, issue.number, `${releaseMarker}\n${visible}`);
         } catch (err) { log.warn(`reassign: release comment failed for issue #${issue.number}: ${err.message}`); }
 
         if (agentLabels.length) {

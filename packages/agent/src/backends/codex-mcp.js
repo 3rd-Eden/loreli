@@ -65,6 +65,7 @@ export class CodexMcpBackend extends Agent {
    */
   async send(message) {
     if (!this.client) throw new Error('Codex MCP session not established — call spawn() first');
+    if (this.canTransition('working')) this.transition('working');
 
     const result = await this.client.callTool({
       name: 'exec',
@@ -113,6 +114,6 @@ export class CodexMcpBackend extends Agent {
       this.transport = null;
     }
 
-    this.transition('dormant');
+    if (this.state !== 'dormant') this.transition('dormant');
   }
 }

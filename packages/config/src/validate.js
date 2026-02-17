@@ -41,7 +41,7 @@ const ROLES = new Set(['planner', 'action', 'reviewer']);
  *
  * @type {Set<string>}
  */
-const THEMES = new Set(['transformers', 'pokemon', 'marvel', 'digimon']);
+const THEMES = new Set(['transformers', 'pokemon', 'marvel', 'digimon', 'starwars', 'lotr', 'dragonball', 'avatar', 'zelda']);
 
 /**
  * Valid AI providers.

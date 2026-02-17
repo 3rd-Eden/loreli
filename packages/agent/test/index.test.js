@@ -336,6 +336,39 @@ describe('loreli/agent', function loreliAgent() {
         // The pane was created with remain-on-exit; no assertion needed if no throw
         await a.stop();
       });
+
+      it('stop is idempotent when agent is already dormant', async function stopDormantIdempotent() {
+        const a = new CliAgent({
+          identity: { name: 'cli-test-stop-dormant' }, role: 'action', cwd: '/tmp',
+          command: 'echo dormant-stop', session: SESSION
+        });
+
+        await a.spawn();
+        await a.stop();
+        assert.equal(a.state, 'dormant');
+
+        // Calling stop() again on a dormant agent must not throw.
+        // This is the path hit when orchestrator.kill() calls stop()
+        // on an agent that went dormant via relay().
+        await a.stop();
+        assert.equal(a.state, 'dormant');
+      });
+
+      it('send transitions agent to working state', async function sendTransitionsWorking() {
+        const a = new CliAgent({
+          identity: { name: 'cli-test-send-working' }, role: 'action', cwd: '/tmp',
+          command: 'bash', session: SESSION
+        });
+
+        await a.spawn();
+        assert.equal(a.state, 'spawned');
+
+        await a.send('echo hello');
+        assert.equal(a.state, 'working',
+          'send() should transition from spawned to working');
+
+        await a.stop();
+      });
     });
   });
 
@@ -838,7 +871,7 @@ describe('loreli/agent', function loreliAgent() {
 
       const a = new ClaudeBackend({
         identity: identity('claude-spawn', 0), role: 'action', cwd: '/tmp',
-        session: SESSION
+        session: SESSION, readyTimeout: 0
       });
       await a.spawn();
       assert.equal(a.state, 'spawned');
@@ -1046,7 +1079,7 @@ describe('loreli/agent', function loreliAgent() {
 
       const a = new CursorBackend({
         identity: cursorAnthropicIdentity(10), role: 'action', cwd: '/tmp',
-        session: SESSION
+        session: SESSION, readyTimeout: 0
       });
       await a.spawn();
       assert.equal(a.state, 'spawned');

@@ -51,12 +51,57 @@ async function closeIssues() {
     if (issue.pull_request) continue;
 
     try {
+      // Strip loreli labels so stale closed issues don't confuse
+      // the reap guard in subsequent E2E runs
+      const lorelied = issue.labels?.filter(function isLoreli(l) {
+        const n = typeof l === 'string' ? l : l.name;
+        return n?.startsWith('loreli');
+      });
+
+      if (lorelied?.length) {
+        for (const label of lorelied) {
+          const n = typeof label === 'string' ? label : label.name;
+          try {
+            await hub.client.issues.removeLabel({
+              owner, repo: name,
+              issue_number: issue.number,
+              name: n
+            });
+          } catch { /* label may already be removed */ }
+        }
+      }
+
+      await hub.client.issues.createComment({
+        owner, repo: name,
+        issue_number: issue.number,
+        body: `**Closed by cleanup script** — \`scripts/clean-test-repo.js\` closed this issue as part of pre-test cleanup. No PR was merged for this issue.`
+      });
+
       await hub.client.issues.update({
         owner, repo: name,
         issue_number: issue.number,
         state: 'closed'
       });
       stats.issues++;
+    } catch { /* best-effort */ }
+  }
+
+  // Also strip loreli labels from already-closed issues left by previous runs
+  const closed = await hub.client.paginate(hub.client.issues.listForRepo, {
+    owner, repo: name,
+    state: 'closed',
+    labels: 'loreli',
+    per_page: 100
+  });
+
+  for (const issue of closed) {
+    if (issue.pull_request) continue;
+    try {
+      await hub.client.issues.removeLabel({
+        owner, repo: name,
+        issue_number: issue.number,
+        name: 'loreli'
+      });
     } catch { /* best-effort */ }
   }
 }
@@ -73,6 +118,12 @@ async function closePRs() {
 
   for (const pr of prs) {
     try {
+      await hub.client.issues.createComment({
+        owner, repo: name,
+        issue_number: pr.number,
+        body: `**Closed by cleanup script** — \`scripts/clean-test-repo.js\` closed this PR as part of pre-test cleanup.`
+      });
+
       await hub.client.pulls.update({
         owner, repo: name,
         pull_number: pr.number,

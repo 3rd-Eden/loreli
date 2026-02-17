@@ -108,19 +108,26 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await orch.kill(planner.identity.name);
     });
 
-    it('reactor returns revise, review, and promote handlers', function reactorHandlers() {
+    it('reactor returns unblock, revise, review, and promote handlers', function reactorHandlers() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
         backendRegistry: backends, storage
       });
       const workflow = new PlannerWorkflow(orch, null);
       const handlers = workflow.reactor();
+      assert.ok(handlers.unblock, 'should have an unblock handler');
       assert.ok(handlers.revise, 'should have a revise handler');
       assert.ok(handlers.review, 'should have a review handler');
       assert.ok(handlers.promote, 'should have a promote handler');
+      assert.equal(typeof handlers.unblock, 'function');
       assert.equal(typeof handlers.revise, 'function');
       assert.equal(typeof handlers.review, 'function');
       assert.equal(typeof handlers.promote, 'function');
+
+      // Verify ordering: unblock must come before revise
+      const keys = Object.keys(handlers);
+      assert.ok(keys.indexOf('unblock') < keys.indexOf('revise'),
+        'unblock must precede revise in reactor order');
     });
   });
 
@@ -195,11 +202,17 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
     it('dispatches exactly one discussion per reviewer per tick', async function onePerTick(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
+      // Simulate labels progressing as the reviewer finishes each discussion.
+      // review() locks the reviewer to one discussion until it's resolved
+      // (the commitment lock prevents ping-pong). Labels must change between
+      // ticks so the lock releases and the next discussion becomes eligible.
+      const labels = { 1: [], 2: [], 3: [] };
+
       const hub = {
         discussions: async () => [
-          { number: 1, closed: false, labels: [] },
-          { number: 2, closed: false, labels: [] },
-          { number: 3, closed: false, labels: [] }
+          { number: 1, closed: false, labels: labels[1] },
+          { number: 2, closed: false, labels: labels[2] },
+          { number: 3, closed: false, labels: labels[3] }
         ],
         discussion: async (repo, num) => ({
           id: `D_${num}`, number: num, title: `Discussion ${num}`,
@@ -227,13 +240,22 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.equal(first.discussions, 1,
         'should dispatch exactly 1 discussion per tick to avoid overwriting prompts');
 
-      // Second tick dispatches the next discussion
+      // Simulate reviewer completing discussion #1 — label marks resolution
+      labels[1] = ['loreli:approved'];
+
+      // Second tick: commitment lock releases (#1 approved) → dispatches #2
       const second = await workflow.review('owner/repo');
       assert.equal(second.discussions, 1, 'second tick dispatches next discussion');
+
+      // Simulate reviewer completing discussion #2
+      labels[2] = ['loreli:approved'];
 
       // Third tick dispatches the third
       const third = await workflow.review('owner/repo');
       assert.equal(third.discussions, 1, 'third tick dispatches third discussion');
+
+      // Simulate reviewer completing discussion #3
+      labels[3] = ['loreli:approved'];
 
       // No more to dispatch
       const fourth = await workflow.review('owner/repo');
@@ -243,13 +265,135 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await orch.kill(planner.identity.name);
     });
 
-    it('clears stale in-flight entries when reviewer dies without reviewing all discussions', async function clearsStaleInflight(t) {
+    it('selects tiebreaker-reviewer template when rounds >= maxRounds', async function selectsTiebreakerTemplate(t) {
       if (await skipWithoutBackends(t, backends)) return;
+
+      let renderedPrompt = '';
 
       const hub = {
         discussions: async () => [
-          { number: 10, closed: false, labels: [] },
-          { number: 11, closed: false, labels: [] }
+          { number: 42, closed: false, labels: [] }
+        ],
+        discussion: async () => ({
+          id: 'D_42', number: 42, title: 'Tiebreaker plan',
+          body: 'Plan content', comments: []
+        })
+      };
+      const config = new Config();
+      config.merge({ watch: { maxRounds: 3 } });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'openai');
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      await orch.spawn(reviewer);
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      // Simulate maxRounds reached — next review should use tiebreaker template
+      workflow._revisionRounds.set(42, 3);
+
+      // Capture the prompt sent to the reviewer
+      const originalSend = reviewer.send.bind(reviewer);
+      reviewer.send = async function captureSend(prompt) {
+        renderedPrompt = prompt;
+        return originalSend(prompt);
+      };
+
+      await workflow.review('owner/repo');
+
+      // Tiebreaker template should contain pragmatic approval guidance
+      assert.ok(renderedPrompt.includes('directionally correct') || renderedPrompt.includes('tiebreaker') || renderedPrompt.includes('pragmatic'),
+        'tiebreaker review prompt should include pragmatic evaluation guidance');
+      assert.ok(!renderedPrompt.includes('Correctness') && !renderedPrompt.includes('SQL injection'),
+        'tiebreaker review prompt should NOT contain PR-specific code quality criteria');
+
+      await orch.kill(reviewer.identity.name);
+      await orch.kill(planner.identity.name);
+    });
+
+    it('does not ping-pong reviewer between discussions — stays committed until resolution', async function noReviewPingPong(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      // Mutable discussion state — simulates label changes across ticks
+      let discussions = [
+        { number: 10, closed: false, labels: [] },
+        { number: 11, closed: false, labels: [] }
+      ];
+
+      const hub = {
+        discussions: async () => discussions,
+        discussion: async (repo, num) => ({
+          id: `D_${num}`, number: num, title: `Discussion ${num}`,
+          body: 'Test body', comments: []
+        })
+      };
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'openai');
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      await orch.spawn(reviewer);
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      // Tick 1: review() dispatches for #10
+      const first = await workflow.review('owner/repo');
+      assert.equal(first.discussions, 1, 'first tick should dispatch 1 discussion');
+      assert.ok(workflow._inflight.has(10), '#10 should be in-flight');
+
+      // Simulate reviewer completing: #10 gets changes-requested
+      discussions[0] = { number: 10, closed: false, labels: ['loreli:changes-requested'] };
+
+      // Tick 2: revise() processes #10, then review() runs
+      await workflow.revise('owner/repo');
+      const second = await workflow.review('owner/repo');
+
+      // Reviewer must NOT be dispatched for #11 — it should stay
+      // committed to #10's review/revision cycle. Dispatching for #11
+      // would kill the one-shot reviewer's pane (destructive ping-pong).
+      assert.equal(second.discussions, 0,
+        'reviewer must NOT be dispatched for a different discussion while committed to #10');
+
+      // Simulate planner revision: #10 loses changes-requested label
+      discussions[0] = { number: 10, closed: false, labels: [] };
+
+      // Tick 3: review() should re-dispatch for #10 (same discussion, re-review)
+      const third = await workflow.review('owner/repo');
+      assert.equal(third.discussions, 1, 'third tick should dispatch for re-review of #10');
+
+      // Simulate reviewer approving: #10 gets loreli:approved
+      discussions[0] = { number: 10, closed: false, labels: ['loreli:approved'] };
+
+      // Tick 4: review() should now dispatch for #11 (committed discussion resolved)
+      const fourth = await workflow.review('owner/repo');
+      assert.equal(fourth.discussions, 1, 'fourth tick should dispatch for #11 — #10 resolved');
+      assert.ok(workflow._inflight.has(11), '#11 should now be in-flight');
+
+      await orch.kill(reviewer.identity.name);
+      await orch.kill(planner.identity.name);
+    });
+
+    it('clears stale in-flight entries when reviewer dies without reviewing all discussions', async function clearsStaleInflight(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      // Mutable labels — simulates the reviewer completing discussion #10
+      // before moving to #11. The commitment lock requires the reviewer's
+      // current discussion to be resolved before dispatching the next one.
+      const labels = { 10: [], 11: [] };
+
+      const hub = {
+        discussions: async () => [
+          { number: 10, closed: false, labels: labels[10] },
+          { number: 11, closed: false, labels: labels[11] }
         ],
         discussion: async (repo, num) => ({
           id: `D_${num}`, number: num, title: `Discussion ${num}`,
@@ -269,20 +413,26 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       const workflow = new PlannerWorkflow(orch, hub);
       workflow.categoryId = 'cat-123';
 
-      // First call dispatches one discussion (one-per-tick limit)
+      // First call dispatches #10 (one-per-tick, reviewer locked to #10)
       const first = await workflow.review('owner/repo');
       assert.equal(first.discussions, 1, 'first tick dispatches 1 discussion');
 
-      // Second tick dispatches the second
+      // Simulate reviewer completing #10 → commitment lock releases
+      labels[10] = ['loreli:approved'];
+
+      // Second tick: #10 resolved → dispatches #11
       const second = await workflow.review('owner/repo');
       assert.equal(second.discussions, 1, 'second tick dispatches 1 discussion');
 
-      // Simulate reviewer dying without reviewing both discussions.
+      // Simulate reviewer dying without finishing #11.
       // This happens when oneshot agents handle only some dispatched work.
       await orch.kill(reviewer.identity.name);
 
       // With no active reviewer, stale in-flight entries must be cleared
       // so discussions can be re-dispatched to a new reviewer.
+      // Reset #11 labels so it's eligible for re-dispatch
+      labels[11] = [];
+
       const third = await workflow.review('owner/repo');
       assert.equal(third.discussions, 1,
         'after reviewer dies, stale in-flight entries should be cleared and next discussion re-dispatched');
@@ -324,30 +474,19 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.deepEqual(result, []);
     });
 
-    it('auto-approves discussion after maxRounds of changes-requested', async function autoApproves(t) {
+    it('increments revision rounds on each changes-requested cycle', async function incrementsRounds(t) {
       if (await skipWithoutBackends(t, backends)) return;
-
-      let appliedLabels = [];
-      let removedLabels = [];
 
       const hub = {
         discussions: async () => [
-          { id: 'd1', number: 42, title: 'Stuck plan', body: 'x', labels: ['loreli:changes-requested'], closed: false }
+          { id: 'd1', number: 7, title: 'Plan', body: 'x', labels: ['loreli:changes-requested'], closed: false }
         ],
         discussion: async () => ({
-          id: 'd1', number: 42, title: 'Stuck plan', body: 'x',
+          id: 'd1', number: 7, title: 'Plan', body: 'x',
           labels: ['loreli:changes-requested'], closed: false,
-          comments: [
-            { id: 'c1', body: 'Changes requested', author: 'rev', created: '2026-01-01' },
-            { id: 'c2', body: 'Revised', author: 'plan', created: '2026-01-01' },
-            { id: 'c3', body: 'Changes requested again', author: 'rev', created: '2026-01-01' },
-            { id: 'c4', body: 'Revised again', author: 'plan', created: '2026-01-01' },
-            { id: 'c5', body: 'Changes requested yet again', author: 'rev', created: '2026-01-01' }
-          ]
+          comments: [{ id: 'c1', body: 'Needs work', author: 'rev', created: '2026-01-01' }]
         }),
-        applyDiscussionLabels: async (repo, id, labels) => { appliedLabels = labels; },
-        removeDiscussionLabels: async (repo, id, labels) => { removedLabels = labels; },
-        discussionComment: async () => ({})
+        issue: async () => { throw new Error('not found'); }
       };
 
       const config = new Config();
@@ -362,23 +501,376 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       const workflow = new PlannerWorkflow(orch, hub);
       workflow.categoryId = 'cat-123';
 
-      // Simulate 3 prior revision rounds
+      assert.equal(workflow._revisionRounds.get(7) ?? 0, 0, 'starts at 0');
+
+      await workflow.revise('owner/repo');
+      assert.equal(workflow._revisionRounds.get(7), 1, 'first revise increments to 1');
+
+      await workflow.revise('owner/repo');
+      assert.equal(workflow._revisionRounds.get(7), 2, 'second revise increments to 2');
+
+      await orch.kill(planner.identity.name);
+    });
+
+    it('dispatches tiebreaker revision at maxRounds instead of auto-approving', async function tiebreakerDispatch(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      let dispatched = false;
+
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 42, title: 'Stuck plan', body: 'x', labels: ['loreli:changes-requested'], closed: false }
+        ],
+        discussion: async () => ({
+          id: 'd1', number: 42, title: 'Stuck plan', body: 'Detailed plan',
+          labels: ['loreli:changes-requested'], closed: false,
+          comments: [
+            { id: 'c1', body: 'Changes requested', author: 'rev', created: '2026-01-01' },
+            { id: 'c2', body: 'Revised', author: 'plan', created: '2026-01-01' },
+            { id: 'c3', body: 'Still needs work', author: 'rev', created: '2026-01-01' }
+          ]
+        }),
+        issue: async () => { throw new Error('not found'); }
+      };
+
+      const config = new Config();
+      config.merge({ watch: { maxRounds: 3 } });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const planner = await createAgent(backends, registry, 'planner');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      // Simulate 2 prior rounds — next revise() will be round 3 (= maxRounds)
+      workflow._revisionRounds.set(42, 2);
+
+      const result = await workflow.revise('owner/repo');
+
+      // At maxRounds, planner should still be dispatched with tiebreaker context
+      // — NOT auto-approved. The tiebreaker gives the planner a focused chance.
+      assert.equal(result.length, 1,
+        'should dispatch planner for tiebreaker revision at maxRounds');
+      assert.equal(result[0].number, 42);
+      assert.equal(workflow._revisionRounds.get(42), 3, 'rounds should be incremented to maxRounds');
+
+      await orch.kill(planner.identity.name);
+    });
+
+    it('safety-net auto-approves after tiebreaker round fails', async function safetyNet(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      let appliedLabels = [];
+      let removedLabels = [];
+      let postedComment = '';
+
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 42, title: 'Stuck plan', body: 'x', labels: ['loreli:changes-requested'], closed: false }
+        ],
+        discussion: async () => ({
+          id: 'd1', number: 42, title: 'Stuck plan', body: 'x',
+          labels: ['loreli:changes-requested'], closed: false,
+          comments: [
+            { id: 'c1', body: 'Changes requested', author: 'rev', created: '2026-01-01' },
+            { id: 'c2', body: 'Revised with tiebreaker', author: 'plan', created: '2026-01-01' },
+            { id: 'c3', body: 'Still rejected', author: 'rev', created: '2026-01-01' }
+          ]
+        }),
+        applyDiscussionLabels: async (repo, id, labels) => { appliedLabels = labels; },
+        removeDiscussionLabels: async (repo, id, labels) => { removedLabels = labels; },
+        discussionComment: async (id, body) => { postedComment = body; },
+        issue: async () => { throw new Error('not found'); }
+      };
+
+      const config = new Config();
+      config.merge({ watch: { maxRounds: 3 } });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const planner = await createAgent(backends, registry, 'planner');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      // Simulate 3 prior rounds (= maxRounds) — tiebreaker was already attempted
+      // Next revise() will be round 4 (> maxRounds) — safety net triggers
       workflow._revisionRounds.set(42, 3);
 
       const result = await workflow.revise('owner/repo');
 
-      // After maxRounds (default 3), revise() should auto-approve
-      // instead of dispatching the planner for yet another revision.
       assert.ok(appliedLabels.includes('loreli:approved'),
-        'should auto-approve after maxRounds — loreli:approved label must be applied');
+        'safety net should apply loreli:approved');
       assert.ok(removedLabels.includes('loreli:changes-requested'),
-        'should remove changes-requested label when auto-approving');
-
-      // Should NOT have dispatched the planner for revision
+        'safety net should remove loreli:changes-requested');
+      assert.ok(postedComment.includes('tiebreaker'),
+        'safety net should post an escalation comment mentioning tiebreaker');
       assert.deepEqual(result, [],
-        'should return empty — no revision dispatched, discussion was escalated to approved');
+        'should return empty — no revision dispatched, discussion was force-approved');
 
       await orch.kill(planner.identity.name);
+    });
+
+    it('detects open issue blocker via LLM and parks discussion', async function detectsBlocker(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      let appliedLabels = [];
+      let postedComment = '';
+
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 10, title: 'Docs plan', body: 'x', labels: ['loreli:changes-requested'], closed: false }
+        ],
+        discussion: async () => ({
+          id: 'd1', number: 10, title: 'Docs plan', body: 'x',
+          labels: ['loreli:changes-requested'], closed: false,
+          comments: [
+            { id: 'c1', body: 'This depends on #5 being merged first.', author: 'rev', created: '2026-01-01' }
+          ]
+        }),
+        applyDiscussionLabels: async (repo, id, labels) => { appliedLabels = labels; },
+        discussionComment: async (id, body) => { postedComment = body; },
+        issue: async (repo, num) => {
+          if (num === 5) return { number: 5, state: 'open', title: 'Implementation' };
+          throw new Error('not found');
+        }
+      };
+
+      const config = new Config();
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      // Wire a sample function that classifies #5 as a blocker
+      orch.sample = async function sample() {
+        return JSON.stringify({ blockers: [5], references: [] });
+      };
+
+      const planner = await createAgent(backends, registry, 'planner');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      const result = await workflow.revise('owner/repo');
+
+      assert.ok(appliedLabels.includes('loreli:blocked'),
+        'should apply loreli:blocked label when blocker detected');
+      assert.ok(postedComment.includes('#5'),
+        'should post comment identifying the blocker');
+      assert.deepEqual(result, [],
+        'should return empty — discussion parked, planner NOT dispatched');
+      assert.equal(workflow._revisionRounds.get(10) ?? 0, 0,
+        'should NOT increment revision rounds for blocked discussions');
+      assert.ok(workflow._blocked.has(10),
+        'should store discussion in _blocked map');
+
+      await orch.kill(planner.identity.name);
+    });
+
+    it('ignores informational references classified by LLM', async function ignoresInformational(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 10, title: 'Plan', body: 'x', labels: ['loreli:changes-requested'], closed: false }
+        ],
+        discussion: async () => ({
+          id: 'd1', number: 10, title: 'Plan', body: 'x',
+          labels: ['loreli:changes-requested'], closed: false,
+          comments: [
+            { id: 'c1', body: 'See #3 for prior art on this approach.', author: 'rev', created: '2026-01-01' }
+          ]
+        }),
+        issue: async () => { throw new Error('not found'); }
+      };
+
+      const config = new Config();
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      // LLM classifies #3 as informational, not a blocker
+      orch.sample = async function sample() {
+        return JSON.stringify({ blockers: [], references: [3] });
+      };
+
+      const planner = await createAgent(backends, registry, 'planner');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      const result = await workflow.revise('owner/repo');
+
+      // Should proceed with normal revision, not park
+      assert.equal(result.length, 1,
+        'should dispatch planner for normal revision — #3 is informational');
+      assert.ok(!workflow._blocked.has(10),
+        'should NOT block discussion for informational references');
+
+      await orch.kill(planner.identity.name);
+    });
+
+    it('falls back to no blockers when sampling unavailable', async function fallbackNoSampling(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 10, title: 'Plan', body: 'x', labels: ['loreli:changes-requested'], closed: false }
+        ],
+        discussion: async () => ({
+          id: 'd1', number: 10, title: 'Plan', body: 'x',
+          labels: ['loreli:changes-requested'], closed: false,
+          comments: [
+            { id: 'c1', body: 'This depends on #5 being resolved.', author: 'rev', created: '2026-01-01' }
+          ]
+        }),
+        issue: async () => { throw new Error('not found'); }
+      };
+
+      const config = new Config();
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      // No sample() method — sampling unavailable
+
+      const planner = await createAgent(backends, registry, 'planner');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      const result = await workflow.revise('owner/repo');
+
+      // Without sampling, blocker detection is skipped — proceeds with normal revision
+      assert.equal(result.length, 1,
+        'should dispatch planner normally when sampling unavailable');
+      assert.ok(!workflow._blocked.has(10),
+        'should NOT block without LLM classification');
+
+      await orch.kill(planner.identity.name);
+    });
+
+    it('does not increment _revisionRounds for blocked discussions', async function blockedNoIncrement(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      let appliedLabels = [];
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 10, title: 'Docs', body: 'x', labels: ['loreli:changes-requested'], closed: false }
+        ],
+        discussion: async () => ({
+          id: 'd1', number: 10, title: 'Docs', body: 'x',
+          labels: ['loreli:changes-requested'], closed: false,
+          comments: [{ id: 'c1', body: 'Blocked by #5', author: 'rev', created: '2026-01-01' }]
+        }),
+        applyDiscussionLabels: async (repo, id, labels) => { appliedLabels = labels; },
+        discussionComment: async () => ({}),
+        issue: async (repo, num) => {
+          if (num === 5) return { number: 5, state: 'open', title: 'Impl' };
+          throw new Error('not found');
+        }
+      };
+
+      const config = new Config();
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      orch.sample = async function sample() {
+        return JSON.stringify({ blockers: [5], references: [] });
+      };
+
+      const planner = await createAgent(backends, registry, 'planner');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      workflow._revisionRounds.set(10, 1);
+
+      await workflow.revise('owner/repo');
+
+      assert.equal(workflow._revisionRounds.get(10), 1,
+        'round counter must not increment for blocked discussions');
+
+      await orch.kill(planner.identity.name);
+    });
+  });
+
+  // ── Unblock ────────────────────────────────────────────
+
+  describe('#unblock', function unblockSuite() {
+    it('unblocks discussion when blocking issue is closed', async function unblocksResolved(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      let removedLabels = [];
+      let postedComment = '';
+
+      const hub = {
+        discussions: async () => [],
+        removeDiscussionLabels: async (repo, id, labels) => { removedLabels = labels; },
+        discussionComment: async (id, body) => { postedComment = body; },
+        issue: async (repo, num) => {
+          if (num === 5) return { number: 5, state: 'closed', title: 'Impl' };
+          throw new Error('not found');
+        }
+      };
+
+      const config = new Config();
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      // Seed blocked state
+      workflow._blocked.set(10, { id: 'd1', blockers: [5] });
+
+      await workflow.unblock('owner/repo');
+
+      assert.ok(removedLabels.includes('loreli:blocked'),
+        'should remove loreli:blocked label');
+      assert.ok(removedLabels.includes('loreli:changes-requested'),
+        'should remove loreli:changes-requested label');
+      assert.ok(postedComment.includes('#5'),
+        'should post comment about resolved blocker');
+      assert.ok(!workflow._blocked.has(10),
+        'should remove discussion from _blocked map');
+    });
+
+    it('keeps discussion blocked when blocker is still open', async function keepsBlocked() {
+      const hub = {
+        discussions: async () => [],
+        issue: async (repo, num) => {
+          if (num === 5) return { number: 5, state: 'open', title: 'Impl' };
+          throw new Error('not found');
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      workflow._blocked.set(10, { id: 'd1', blockers: [5] });
+
+      await workflow.unblock('owner/repo');
+
+      assert.ok(workflow._blocked.has(10),
+        'should keep discussion blocked when blocker is still open');
     });
   });
 
@@ -491,6 +983,121 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         'planner must stay alive when unresolved discussions remain');
 
       await orch.kill(planner.identity.name);
+    });
+
+    it('shuts down discussion reviewers when all discussions are resolved', async function shutdownReviewers(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 1, title: 'Plan', body: 'x', labels: ['loreli:approved'], closed: false }
+        ],
+        as() {
+          return {
+            open: async (repo, opts) => ({ number: 42, title: opts.title ?? 'Plan' }),
+            discussionComment: async () => ({})
+          };
+        },
+        closeDiscussion: async () => {}
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'openai');
+      await orch.spawn(planner);
+      await orch.spawn(reviewer);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      await workflow.promote('owner/repo');
+
+      // After promotion of the ONLY discussion, reviewers should also shut down
+      const remainingReviewers = [...orch.agents.values()]
+        .filter(function isReviewer(a) { return a.role === 'reviewer'; });
+      assert.equal(remainingReviewers.length, 0,
+        'discussion reviewers should be shut down when all discussions are resolved');
+    });
+
+    it('keeps discussion reviewers alive when unresolved discussions remain', async function keepsReviewerAlive(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 1, title: 'Plan A', body: 'x', labels: ['loreli:approved'], closed: false },
+          { id: 'd2', number: 2, title: 'Plan B', body: 'y', labels: ['loreli:changes-requested'], closed: false }
+        ],
+        as() {
+          return {
+            open: async (repo, opts) => ({ number: 42, title: opts.title ?? 'Plan' }),
+            discussionComment: async () => ({})
+          };
+        },
+        closeDiscussion: async () => {}
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'openai');
+      await orch.spawn(planner);
+      await orch.spawn(reviewer);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      await workflow.promote('owner/repo');
+
+      // Reviewer must stay alive — discussion #2 still needs work
+      const remainingReviewers = [...orch.agents.values()]
+        .filter(function isReviewer(a) { return a.role === 'reviewer'; });
+      assert.equal(remainingReviewers.length, 1,
+        'discussion reviewers must stay alive when unresolved discussions remain');
+
+      await orch.kill(planner.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
+    it('clears _reviewing and _inflight state when all discussions are resolved', async function clearsState(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 1, title: 'Plan', body: 'x', labels: ['loreli:approved'], closed: false }
+        ],
+        as() {
+          return {
+            open: async (repo, opts) => ({ number: 42, title: opts.title ?? 'Plan' }),
+            discussionComment: async () => ({})
+          };
+        },
+        closeDiscussion: async () => {}
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      workflow._reviewing = 1;
+      workflow._inflight.add(1);
+
+      await workflow.promote('owner/repo');
+
+      assert.equal(workflow._reviewing, null,
+        '_reviewing must be cleared when all discussions are resolved');
+      assert.equal(workflow._inflight.size, 0,
+        '_inflight must be cleared when all discussions are resolved');
     });
 
     it('strips existing signature from discussion body before creating issue', async function noDoubleSignature() {
