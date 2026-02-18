@@ -62,6 +62,25 @@ Create and spawn a new agent via the Factory.
 
 Record a heartbeat timestamp for an agent. Resets the stall timer.
 
+#### `orchestrator.health(name)` → Promise\<{alive, status, details, outputLength?}\>
+
+Multi-signal health assessment for a named agent. Evaluates tmux/process liveness, agent state machine, activity recency, and captured output length.
+
+| Signal | Check | Unhealthy When |
+|--------|-------|----------------|
+| Process | `agent.alive()` — is the tmux pane alive? | Pane is dead |
+| State | `agent.state` — is the agent dormant? | State is `dormant` |
+| Activity | `_lastActivity` timestamp vs stall timeout | Last activity exceeds stall timeout |
+| Output | `agent.capture()` — terminal output length | Included for diagnostics (not a failure signal) |
+
+**Returns**: `{ alive: boolean, status: 'healthy' | 'unhealthy' | 'not-found', details: string, outputLength?: number }`
+
+Used by the proof-of-life reactor responder to answer liveness queries from other orchestrators.
+
+#### `orchestrator._removed` → Set\<string\>
+
+Tracks agents locally killed or shut down during this orchestrator's lifetime. Populated by `kill()` and `shutdown()`. Used by workflow eviction logic to distinguish between genuinely foreign agents (from other orchestrators) and agents this orchestrator already cleaned up — preventing unnecessary proof-of-life network calls.
+
 ### Scaling
 
 #### `orchestrator.scale(repo)` → Promise\<Array\<{role, agent}\>\>
@@ -85,7 +104,7 @@ const spawned = await orchestrator.scale('owner/repo');
 
 #### `orchestrator.workflows` → Map\<string, Workflow\>
 
-Map of role name to workflow instance. Populated during bootstrap. Used by `scale()` to collect demand signals.
+Map of role name to workflow instance. Populated during start. Used by `scale()` to collect demand signals.
 
 ### Reactor (Polling Loop)
 
@@ -140,6 +159,6 @@ Role packages subscribe to these events via their `events()` method on the Workf
 
 ## Scope Boundary
 
-**In scope**: Agent lifecycle (spawn, shutdown, kill), reactor polling, stall detection, activity tracking, event emission, demand-driven scaling.
+**In scope**: Agent lifecycle (spawn, shutdown, kill), reactor polling, stall detection, activity tracking, event emission, demand-driven scaling, agent health assessment.
 
 **Out of scope**: Role-specific logic (claiming, reviewing, planning), GitHub comments, prompt rendering, workspace preparation.

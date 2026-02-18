@@ -322,8 +322,8 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const ctx = { orchestrator: orch, hub: null, storage };
       const result = await tools.team_status.exec({ repo: 'owner/repo' }, ctx);
       assert.equal(result.isError, true, 'should return an error when hub is null');
-      assert.ok(result.content[0].text.includes('bootstrap'),
-        'should tell the user to run bootstrap first');
+      assert.ok(result.content[0].text.includes('start'),
+        'should tell the user to run start first');
     });
   });
 
@@ -443,7 +443,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const ctx = { hub: null, orchestrator: orch, planner: new PlannerWorkflow(orch, null) };
       const result = await tools.start_planning.exec({ repo: 'owner/repo', objective: 'test' }, ctx);
       assert.ok(result.isError);
-      assert.ok(result.content[0].text.includes('bootstrap'));
+      assert.ok(result.content[0].text.includes('start'));
     });
 
     it('throws when no planners available (real GitHub)', async function noPlanners(t) {
@@ -505,7 +505,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const ctx = { hub: null, orchestrator: orch, action: new ActionWorkflow(orch, null) };
       const result = await tools.start_work.exec({ repo: 'owner/repo' }, ctx);
       assert.ok(result.isError);
-      assert.ok(result.content[0].text.includes('bootstrap'));
+      assert.ok(result.content[0].text.includes('start'));
     });
 
     it('throws when no action agents (real GitHub)', async function noActions(t) {
@@ -1922,16 +1922,16 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     // escalate validation test removed — tool consolidated into `plan` agent tool
 
-    it('bootstrap rejects invalid repo format', async function bootstrapBadRepo() {
+    it('start rejects invalid repo format', async function startBadRepo() {
       await assert.rejects(
-        () => tools.bootstrap.exec({ repo: 'noslash' }, {}),
+        () => tools.start.exec({ repo: 'noslash' }, {}),
         { message: /Invalid repository format/ }
       );
     });
 
-    it('bootstrap rejects invalid theme', async function bootstrapBadTheme() {
+    it('start rejects invalid theme', async function startBadTheme() {
       await assert.rejects(
-        () => tools.bootstrap.exec({ repo: 'owner/repo', theme: 'naruto' }, {}),
+        () => tools.start.exec({ repo: 'owner/repo', theme: 'naruto' }, {}),
         { message: /Invalid theme/ }
       );
     });

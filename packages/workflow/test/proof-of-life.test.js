@@ -1,0 +1,193 @@
+/**
+ * Proof-of-life comment protocol tests.
+ *
+ * Tests the request/response marker system that enables distributed
+ * orchestrators to verify foreign claim liveness via GitHub comments.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { Workflow } from '../src/index.js';
+import { mark, has, parse } from 'loreli/marker';
+
+/**
+ * Concrete workflow subclass for testing.
+ */
+class TestWorkflow extends Workflow {
+  static role = 'action';
+  static template = '/dev/null';
+}
+
+/**
+ * Minimal orchestrator stub.
+ *
+ * @returns {object}
+ */
+function stubOrch() {
+  return {
+    agents: new Map(),
+    identityRegistry: { pair() { return null; } }
+  };
+}
+
+/**
+ * Stub hub that records posted comments and returns preset comments.
+ *
+ * @param {Array} [preset] - Comments to return from comments().
+ * @returns {object}
+ */
+function stubHub(preset = []) {
+  const posted = [];
+  return {
+    posted,
+    comments: async function comments() { return preset; },
+    comment: async function comment(repo, number, body) {
+      posted.push({ repo, number, body });
+    },
+    as: function as() {
+      return {
+        comment: async function comment(repo, number, body) {
+          posted.push({ repo, number, body, scoped: true });
+        }
+      };
+    }
+  };
+}
+
+describe('Workflow', { concurrency: 1 }, function workflowProofOfLifeSuite() {
+  describe('#requestProofOfLife()', function requestSuite() {
+
+    it('posts an invisible proof-of-life marker on the issue', async function postsRequest() {
+      const hub = stubHub();
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      await wf.requestProofOfLife('owner/repo', 5, 'megatron-0');
+
+      assert.equal(hub.posted.length, 1);
+      const { body, number } = hub.posted[0];
+      assert.equal(number, 5);
+      assert.ok(has(body, 'proof-of-life'), 'body must contain proof-of-life marker');
+      const data = parse(body, 'proof-of-life');
+      assert.equal(data.agent, 'megatron-0');
+      assert.ok(data.ts, 'marker must include timestamp');
+    });
+  });
+
+  describe('#respondProofOfLife()', function respondSuite() {
+
+    it('posts a themed alive response with embedded marker', async function postsResponse() {
+      const hub = stubHub();
+      const wf = new TestWorkflow(stubOrch(), hub);
+      const identity = { name: 'optimus-0', provider: 'anthropic' };
+
+      await wf.respondProofOfLife('owner/repo', 5, identity, 'action', {
+        alive: true, status: 'healthy', details: 'agent optimus-0 is active', outputLength: 200
+      });
+
+      assert.equal(hub.posted.length, 1);
+      const { body } = hub.posted[0];
+      assert.ok(has(body, 'alive'), 'body must contain alive marker');
+      const data = parse(body, 'alive');
+      assert.equal(data.agent, 'optimus-0');
+      assert.equal(data.status, 'healthy');
+    });
+  });
+
+  describe('#findProofOfLifeRequest()', function findRequestSuite() {
+
+    it('finds a pending request for a specific agent', async function findsRequest() {
+      const ts = String(Date.now());
+      const comments = [
+        { body: 'some unrelated comment', created_at: new Date().toISOString() },
+        { body: mark('proof-of-life', { agent: 'megatron-0', ts }), created_at: new Date().toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const found = await wf.findProofOfLifeRequest('owner/repo', 5, 'megatron-0');
+
+      assert.ok(found, 'should find the request');
+      assert.equal(found.agent, 'megatron-0');
+      assert.equal(found.ts, ts);
+    });
+
+    it('returns null when no request exists', async function noRequest() {
+      const hub = stubHub([{ body: 'just a regular comment', created_at: new Date().toISOString() }]);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const found = await wf.findProofOfLifeRequest('owner/repo', 5, 'megatron-0');
+
+      assert.equal(found, null);
+    });
+
+    it('returns null when request targets a different agent', async function wrongAgent() {
+      const comments = [
+        { body: mark('proof-of-life', { agent: 'optimus-0', ts: String(Date.now()) }), created_at: new Date().toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const found = await wf.findProofOfLifeRequest('owner/repo', 5, 'megatron-0');
+
+      assert.equal(found, null);
+    });
+  });
+
+  describe('#findAliveResponse()', function findResponseSuite() {
+
+    it('finds an alive response posted after a given timestamp', async function findsResponse() {
+      const requestTs = Date.now() - 60000;
+      const responseTs = Date.now() - 30000;
+      const comments = [
+        { body: mark('alive', { agent: 'megatron-0', ts: String(responseTs), status: 'healthy' }), created_at: new Date(responseTs).toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const found = await wf.findAliveResponse('owner/repo', 5, 'megatron-0', requestTs);
+
+      assert.ok(found, 'should find the alive response');
+      assert.equal(found.status, 'healthy');
+    });
+
+    it('returns null when response precedes the request timestamp', async function staleResponse() {
+      const requestTs = Date.now();
+      const oldTs = Date.now() - 120000;
+      const comments = [
+        { body: mark('alive', { agent: 'megatron-0', ts: String(oldTs), status: 'healthy' }), created_at: new Date(oldTs).toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const found = await wf.findAliveResponse('owner/repo', 5, 'megatron-0', requestTs);
+
+      assert.equal(found, null, 'should not match a response from before the request');
+    });
+  });
+
+  describe('#hasRecentActivity()', function activitySuite() {
+
+    it('returns true when a comment exists within the timeout window', async function recentActivity() {
+      const comments = [
+        { body: 'agent is working', created_at: new Date(Date.now() - 60000).toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const recent = await wf.hasRecentActivity('owner/repo', 5, 300000);
+
+      assert.equal(recent, true);
+    });
+
+    it('returns false when all comments are older than the timeout', async function staleActivity() {
+      const comments = [
+        { body: 'old work', created_at: new Date(Date.now() - 600000).toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const recent = await wf.hasRecentActivity('owner/repo', 5, 300000);
+
+      assert.equal(recent, false);
+    });
+  });
+});

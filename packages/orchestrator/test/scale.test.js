@@ -194,10 +194,48 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
         }
       });
 
+      orch.agents.set('act-0', {
+        identity: { name: 'act-0', provider: 'openai' },
+        role: 'action',
+        state: 'working'
+      });
+
       orch.workflows.set('action', stubWorkflow('action', { workload: 5, supply: 1, deficit: 4 }));
 
       const result = await orch.scale('owner/repo');
       assert.equal(result.length, 0, 'should skip — already at role cap');
+    });
+
+    it('counts all live agents of role for maxPerRole cap, not signal.supply', async function perRoleCapCountsLive() {
+      const { orch, enlisted } = setup({
+        config: {
+          scaling: {
+            maxAgents: 10, maxPerTick: 10, cooldown: 0,
+            maxPerRole: { reviewer: 2 }
+          }
+        }
+      });
+
+      // 2 reviewer agents exist — both assigned to PRs, so the workflow
+      // reports supply=0 (they're busy). But the role cap is 2, and
+      // we already HAVE 2 live reviewer agents. scale() must not spawn more.
+      orch.agents.set('rev-0', {
+        identity: { name: 'rev-0', provider: 'anthropic' },
+        role: 'reviewer',
+        state: 'working'
+      });
+      orch.agents.set('rev-1', {
+        identity: { name: 'rev-1', provider: 'anthropic' },
+        role: 'reviewer',
+        state: 'working'
+      });
+
+      orch.workflows.set('review', stubWorkflow('reviewer', { workload: 4, supply: 0, deficit: 2 }));
+
+      const result = await orch.scale('owner/repo');
+      assert.equal(result.length, 0,
+        'must not spawn reviewers — 2 live agents already at maxPerRole cap');
+      assert.equal(enlisted.length, 0);
     });
 
     it('enforces cooldown between spawns for the same role', async function cooldownEnforced() {

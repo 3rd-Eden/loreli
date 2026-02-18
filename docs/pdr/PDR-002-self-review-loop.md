@@ -71,7 +71,7 @@ For issues that would be caught by running `npm test`, this entire cycle is wast
 - **MCP tools are the agent interface**: Validation runs inside the `pr` tool's `exec()` function. The agent calls `pr create` and gets back either a PR URL or a validation error. No new tools needed for the basic gate.
 - **GitHub is the single source of truth**: The `validate` command is configured in `loreli.yml`, committed to the repo.
 - **No mocks**: Tests for the validation gate must run real commands against real workspaces, not mock `execFile`.
-- **Idempotent bootstrap**: Bootstrap does not need to scaffold a `validate` key — it's optional and repo-specific.
+- **Idempotent start**: Start does not need to scaffold a `validate` key — it's optional and repo-specific.
 
 ## Proposed Solution
 

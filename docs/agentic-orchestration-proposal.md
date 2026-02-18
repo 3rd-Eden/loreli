@@ -47,7 +47,7 @@ Loreli manages a team of AI agents through GitHub's native primitives:
 
 The workflow follows a structured pipeline:
 
-1. **Bootstrap** — Point Loreli at a GitHub repo. It discovers existing files and scaffolds any missing configuration (idempotent, safe to re-run).
+1. **Start** — Point Loreli at a GitHub repo. It discovers existing files and scaffolds any missing configuration (idempotent, safe to re-run).
 2. **Plan** — A planner agent creates a plan discussion. An opposing-provider reviewer challenges it. The planner revises; a tiebreaker resolves stalemates. Approved plans become issues.
 3. **Action** — An action agent claims an issue, creates a branch, implements the work, and opens a PR.
 4. **Adversarial Review** — A reviewer from an opposing AI provider (OpenAI vs. Anthropic) reviews the PR. Feedback loops iterate until dual sign-off.

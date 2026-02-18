@@ -159,7 +159,7 @@ export default {
       }
 
       if (!ctx.hub) {
-        return { content: [{ type: 'text', text: 'Hub not initialized. Run bootstrap first.' }], isError: true };
+        return { content: [{ type: 'text', text: 'Hub not initialized. Run start first.' }], isError: true };
       }
 
       let agent;
@@ -378,7 +378,7 @@ export default {
       }
 
       if (!ctx.hub) {
-        return { content: [{ type: 'text', text: 'Hub not initialized. Run bootstrap first.' }], isError: true };
+        return { content: [{ type: 'text', text: 'Hub not initialized. Run start first.' }], isError: true };
       }
 
       let agent;
@@ -576,7 +576,7 @@ export default {
       }
 
       if (!ctx.hub) {
-        return { content: [{ type: 'text', text: 'Hub not initialized. Run bootstrap first.' }], isError: true };
+        return { content: [{ type: 'text', text: 'Hub not initialized. Run start first.' }], isError: true };
       }
 
       let agent;
@@ -715,7 +715,7 @@ export default {
       }
 
       if (!ctx.hub) {
-        return { content: [{ type: 'text', text: 'Hub not initialized. Run bootstrap first.' }], isError: true };
+        return { content: [{ type: 'text', text: 'Hub not initialized. Run start first.' }], isError: true };
       }
 
       let agent;

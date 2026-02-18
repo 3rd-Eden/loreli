@@ -6,7 +6,7 @@
  * Uses @mcp-layer/cli to expose a single custom command (`mcp`) that starts
  * the MCP server. All MCP tools, prompts, and resources are automatically
  * exposed as CLI commands by the framework (e.g. `loreli tools list`,
- * `loreli tools bootstrap --repo owner/repo`).
+ * `loreli tools start --repo owner/repo`).
  */
 
 import { readFileSync } from 'node:fs';

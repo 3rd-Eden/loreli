@@ -56,6 +56,18 @@ The action workflow registers a `dispatch` handler that runs on every reactor ti
 
 The reactive cycle is: spawn on demand, do work, get reaped when idle. On the next tick, if more work exists, another agent spawns.
 
+### Foreign Claim Gating
+
+When `dispatch()` encounters an issue claimed by an agent not in the local orchestrator's map, it classifies the claim before acting:
+
+| `_stale()` result | Meaning | Action |
+|-------------------|---------|--------|
+| `false` | Agent is local and active | Skip — already being worked |
+| `true` | Agent was locally killed/shut down, or is dormant | Release claim immediately |
+| `'foreign'` | Agent belongs to another orchestrator | Run proof-of-life protocol |
+
+For foreign claims, `_checkForeignClaim()` runs the four-gate eviction protocol (see root README) before releasing. This prevents an orchestrator restart from duplicating work that another orchestrator's agents are still actively performing.
+
 ## Errors
 
 | Error | When | Resolution |

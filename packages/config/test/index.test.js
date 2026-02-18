@@ -521,7 +521,7 @@ describe('loreli/config', function loreliConfig() {
         const config = new Config();
         const found = await config.load(hub, TEST_REPO);
 
-        // The test repo has loreli.yml from bootstrap
+        // The test repo has loreli.yml from start
         assert.equal(typeof found, 'boolean');
         if (found) {
           assert.equal(config.found, true);

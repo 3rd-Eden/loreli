@@ -57,7 +57,7 @@ describe('tool aggregation', function toolAggregation() {
   it('exports all tools from the index', async function allToolsTest() {
     const { allTools } = await import('../src/tools/index.js');
     const tools = allTools();
-    assert.ok(Object.hasOwn(tools, 'bootstrap'));
+    assert.ok(Object.hasOwn(tools, 'start'));
     assert.ok(Object.hasOwn(tools, 'environment'));
     assert.ok(Object.hasOwn(tools, 'add_agent'));
     assert.ok(Object.hasOwn(tools, 'team_status'));

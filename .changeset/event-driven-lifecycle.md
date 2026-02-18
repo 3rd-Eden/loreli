@@ -22,7 +22,7 @@ against real AI agents and real GitHub.
   loreli issues remain.
 - **Deleted**: `PlannerWorkflow.reap()`, `ReviewWorkflow.reap()`,
   `ActionWorkflow.reap()` — replaced by the event-driven handlers.
-- **Bootstrap**: removed role-specific `planner-reap`, `review-reap`,
+- **Start**: removed role-specific `planner-reap`, `review-reap`,
   `action-reap` reactor registrations; kept global `orchestrator.reap()`
   as a dormant-only safety net.
 

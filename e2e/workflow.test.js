@@ -85,13 +85,13 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
   // ── Test 1: Full Autonomous Workflow ─────────────────
 
   describe('Test 1: plan -> review -> promote -> claim -> PR -> review -> merge -> close', function fullWorkflow() {
-    it('bootstraps the target repository with default config', async function bootstrap() {
+    it('starts the target repository with default config', async function start() {
       const result = await client.callTool({
-        name: 'bootstrap',
+        name: 'start',
         arguments: { repo: TEST_REPO }
       });
 
-      assert.ok(!result.isError, `bootstrap failed: ${result.content?.[0]?.text}`);
+      assert.ok(!result.isError, `start failed: ${result.content?.[0]?.text}`);
       assert.ok(result.content[0].text.includes('Bootstrapped'));
     });
 

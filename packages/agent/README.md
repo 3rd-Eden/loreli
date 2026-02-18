@@ -462,7 +462,7 @@ backends:
 
 Model resolution follows the same priority as all config values:
 
-1. **Bootstrap params** — `config.merge({ backends: { claude: { models: { ... } } } })`
+1. **Start params** — `config.merge({ backends: { claude: { models: { ... } } } })`
 2. **`loreli.yml`** — `backends.{name}.models` section in the target repo
 3. **Built-in defaults** — hardcoded in `defaults.js`
 

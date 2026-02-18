@@ -61,7 +61,7 @@ Agent tools (`plan`, `pr`, `comment`, `read`) are all GitHub-interaction tools. 
 - **MCP tools are the agent interface**: Agents access runtime state through MCP tools (`logs`, `screenshot`, `health`), never by parsing raw files or running ad-hoc shell commands.
 - **Deny hooks enforce boundaries**: Browser and log tools are Loreli-provided. Agents should not need `curl` or browser binaries directly.
 - **Open source mindset**: Prefer existing packages for CDP interaction (Puppeteer, Playwright) and log tailing (e.g. `tail-file`, Docker API). Do not build a custom browser engine.
-- **Idempotent bootstrap**: If `loreli.yml` defines a `runtime` section, bootstrap validates it; if not, bootstrap does nothing runtime-related.
+- **Idempotent start**: If `loreli.yml` defines a `runtime` section, start validates it; if not, start does nothing runtime-related.
 
 ## Proposed Solution
 

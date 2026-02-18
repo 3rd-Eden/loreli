@@ -7,14 +7,15 @@ import { logger, bind } from 'loreli/log';
 import { models } from 'loreli/agent';
 import { ENTRY, CODEX_TOML, CONFIGS, prune as pruneWorkspaces } from 'loreli/workspace';
 import { Tmux } from 'loreli/tmux';
+import { responder } from 'loreli/workflow';
 
-const log = logger('bootstrap');
+const log = logger('start');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCAFFOLDING = join(__dirname, '..', '..', 'scaffolding');
 
 /**
- * Manifest of required files that bootstrap discovers and repairs.
+ * Manifest of required files that start discovers and repairs.
  *
  * Single-file entries have a `source` string pointing to a scaffolding file.
  * Directory entries have a `sourceDir` string pointing to a scaffolding
@@ -29,8 +30,8 @@ const REQUIRED = [
 ];
 
 export default {
-  bootstrap: {
-    title: 'Bootstrap',
+  start: {
+    title: 'Start',
     description: 'Initialize orchestration for a target GitHub repository. Validates access, discovers or scaffolds templates and loreli.yml, loads config, and reports the detected environment. Safe to re-run — only creates files that are absent.',
     schema: {
       type: 'object',
@@ -53,7 +54,7 @@ export default {
     /**
      * @param {object} args - Tool arguments.
      * @param {object} ctx - Execution context (hub, registry, storage, etc.).
-     * @returns {Promise<object>} Bootstrap result with environment info and templates.
+     * @returns {Promise<object>} Start result with environment info and templates.
      */
     async exec(args, ctx) {
       check.repo(args.repo);
@@ -63,15 +64,15 @@ export default {
       // Agent MCP servers (spawned from .mcp.json by Claude Code, Codex, etc.)
       // are hydrated from env vars during _hydrate(). If a session ID is
       // already set, this is an agent server — not a parent orchestrator.
-      // Re-bootstrapping would overwrite the session context and break
+      // Re-starting would overwrite the session context and break
       // the agent's ability to resolve its identity and task.
       if (ctx.sessionId && ctx.agentName) {
-        log.info(`bootstrap skipped: agent server for ${ctx.agentName} (session: ${ctx.sessionId})`);
+        log.info(`start skipped: agent server for ${ctx.agentName} (session: ${ctx.sessionId})`);
         return {
           content: [{
             type: 'text',
             text: [
-              `This is an agent server for ${ctx.agentName} — bootstrap is not needed.`,
+              `This is an agent server for ${ctx.agentName} — start is not needed.`,
               'Your session, identity, and repository context are already configured.',
               'Use the plan, pr, and comment tools to interact with the repository.'
             ].join('\n')
@@ -79,7 +80,7 @@ export default {
         };
       }
 
-      log.info(`bootstrapping: ${repo}`);
+      log.info(`starting: ${repo}`);
 
       // 0. Create hub if not yet attached (token comes from env or config)
       if (!ctx.hub) {
@@ -173,7 +174,7 @@ export default {
       const config = new Config();
       await config.load(ctx.hub, repo);
 
-      // 5. Merge bootstrap param overrides
+      // 5. Merge start param overrides
       const overrides = {};
       if (args.theme) overrides.theme = args.theme;
       if (args.reviewers) overrides.reviewers = args.reviewers;
@@ -303,6 +304,12 @@ export default {
         }
       }
 
+      // Register proof-of-life responder — scans issues/PRs for requests
+      // targeting our agents and posts health check responses.
+      if (ctx.orchestrator && ctx.hub) {
+        ctx.orchestrator.register('proof-of-life', responder(ctx.orchestrator, ctx.hub));
+      }
+
       // Register workflows with orchestrator for demand-driven scaling.
       // Each workflow reports its demand signal so scale() can spawn
       // agents proportional to current workload.
@@ -337,7 +344,7 @@ export default {
         }
       }
 
-      // Start the reactor loop — every bootstrapped MCP instance joins
+      // Start the reactor loop — every started MCP instance joins
       // the distributed system. The reactor polls for unclaimed issues,
       // PRs needing review, and plans needing verdict. Agents are spawned
       // on demand and reaped when idle.
@@ -373,7 +380,7 @@ export default {
         content: [{
           type: 'text',
           text: [
-            `Bootstrapped: ${repo}`,
+            `Started: ${repo}`,
             `Session: ${sessionId}`,
             `Theme: ${theme}`,
             `Backends: ${backends.map(function name(b) { return `${b.name} (${b.provider})`; }).join(', ') || 'none (MCP sampling available)'}`,

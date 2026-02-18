@@ -62,6 +62,39 @@ export class ReviewWorkflow extends Workflow {
   _evictedRounds = new Map();
 
   /**
+   * Evaluate a foreign reviewer assignment through the proof-of-life protocol.
+   *
+   * Same logic as ActionWorkflow._checkForeignClaim but operates on PRs.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} prNum - PR number.
+   * @param {object} tracking - Watched PR tracking object.
+   * @returns {Promise<string>} 'active'|'requested'|'pending'|'release'.
+   */
+  async _checkForeignReviewer(repo, prNum, tracking) {
+    const timeout = this.orchestrator.cfg?.get?.('proofOfLife.timeout') ?? 300000;
+    const agent = tracking.reviewer;
+
+    const existing = await this.findProofOfLifeRequest(repo, prNum, agent);
+
+    if (existing) {
+      const response = await this.findAliveResponse(repo, prNum, agent, Number(existing.ts));
+      if (response) return 'active';
+
+      const elapsed = Date.now() - Number(existing.ts);
+      if (elapsed > timeout) return 'release';
+
+      return 'pending';
+    }
+
+    const recent = await this.hasRecentActivity(repo, prNum, timeout);
+    if (recent) return 'active';
+
+    await this.requestProofOfLife(repo, prNum, agent);
+    return 'requested';
+  }
+
+  /**
    * Report reviewer demand: how many PRs need a reviewer vs how many
    * reviewers are active. Uses hydrated state so no extra API calls.
    *
@@ -101,9 +134,14 @@ export class ReviewWorkflow extends Workflow {
     const actions = [...this.orchestrator.agents.values()]
       .filter(function isAction(a) { return a.role === 'action'; });
 
+    const assigned = new Set(
+      [...this._watched.values()].map(function name(t) { return t.reviewer; })
+    );
+
     const supply = [...this.orchestrator.agents.values()]
       .filter(function isPairable(a) {
         if (a.role !== 'reviewer' || a.state === 'dormant') return false;
+        if (assigned.has(a.identity?.name)) return false;
         const reviewerSide = side(a.identity?.provider);
         return actions.some(function opposes(act) {
           return side(act.identity?.provider) !== reviewerSide;
@@ -255,7 +293,22 @@ export class ReviewWorkflow extends Workflow {
     for (const [prNum, tracking] of this._watched) {
       const reviewer = this.orchestrator.agents.get(tracking.reviewer);
       if (!reviewer) {
-        log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} no longer registered`);
+        // Locally removed agents (killed by our stall detection) can
+        // be evicted immediately — no proof-of-life needed.
+        if (this.orchestrator._removed?.has(tracking.reviewer)) {
+          log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} was locally removed`);
+          this._evictedRounds.set(prNum, tracking.rounds);
+          this._watched.delete(prNum);
+          continue;
+        }
+
+        // Foreign reviewer — use proof-of-life protocol before evicting
+        const verdict = await this._checkForeignReviewer(repo, prNum, tracking);
+        if (verdict !== 'release') {
+          log.debug(`scan: foreign reviewer ${tracking.reviewer} on PR #${prNum} — ${verdict}`);
+          continue;
+        }
+        log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} proof-of-life expired`);
         this._evictedRounds.set(prNum, tracking.rounds);
         this._watched.delete(prNum);
         continue;
@@ -402,8 +455,14 @@ export class ReviewWorkflow extends Workflow {
         if (riskComment) riskContext = { assessment: riskComment.body };
       }
 
+      const assigned = new Set(
+        [...this._watched.values()].map(function name(t) { return t.reviewer; })
+      );
       const reviewers = [...this.orchestrator.agents.values()]
-        .filter(function isReviewer(a) { return a.role === 'reviewer'; });
+        .filter(function isAvailable(a) {
+          if (a.role !== 'reviewer') return false;
+          return !assigned.has(a.identity?.name);
+        });
 
       // Verify a reviewer is available BEFORE claiming. Claiming
       // without an available reviewer creates a deadlock: the next tick

@@ -125,7 +125,7 @@ await storage.remove('session-abc');
 
 Remove sessions older than `maxAge` milliseconds. Reads each session's `config.json` for the `created` timestamp. Sessions with missing or unparseable config are treated as stale and pruned. Returns an array of pruned session IDs.
 
-Called automatically at bootstrap when `cleanup.autoprune` is `true` (the default), using `cleanup.retention` as the max age.
+Called automatically at start when `cleanup.autoprune` is `true` (the default), using `cleanup.retention` as the max age.
 
 ```js
 const pruned = await storage.prune(12 * 60 * 60 * 1000); // 12 hours

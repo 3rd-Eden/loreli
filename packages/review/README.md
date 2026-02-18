@@ -69,6 +69,16 @@ review.reactor()
 
 These are called sequentially on every tick to drive the PR lifecycle. Risk handlers (`loreli/risk`) must be registered **before** review handlers so labels are applied before `scan()` checks for them.
 
+### Foreign Reviewer Eviction
+
+When `scan()` detects a PR tracked by a reviewer not in the local orchestrator's agents map, it uses the proof-of-life protocol before evicting:
+
+1. **Locally removed?** — If the reviewer is in `orchestrator._removed`, evict immediately (killed by our stall detection).
+2. **Proof-of-life check** — For truly foreign reviewers, `_checkForeignReviewer()` runs the four-gate protocol: recent activity → existing request → alive response → timeout expiry.
+3. **Evict or wait** — Only releases the tracking entry when the proof-of-life timeout expires with no response.
+
+This prevents reviewer duplication when multiple orchestrators watch the same repository. A restarted orchestrator sees existing review claims on GitHub and verifies liveness before reclaiming.
+
 ## Errors
 
 | Error | When | Resolution |

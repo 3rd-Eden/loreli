@@ -52,7 +52,7 @@ Only blocks CLI commands. No concept of architectural rules, dependency layers, 
 
 4. **R4: Taste invariant framework** — Target repos must be able to define "taste invariants" — rules about naming, file size, import style, logging format, etc. — that are checked mechanically, not by reviewer judgment.
 
-5. **R5: Scaffolded lint configuration** — Bootstrap should scaffold a baseline lint configuration when creating a new target repo, similar to how it scaffolds PR templates and issue templates.
+5. **R5: Scaffolded lint configuration** — Start should scaffold a baseline lint configuration when creating a new target repo, similar to how it scaffolds PR templates and issue templates.
 
 6. **R6: Custom lint extensibility** — Teams must be able to add project-specific lints beyond the baseline. The framework must support custom rules without modifying Loreli's core.
 
@@ -62,14 +62,14 @@ Only blocks CLI commands. No concept of architectural rules, dependency layers, 
 
 - **Open source mindset**: Prefer existing lint tools (ESLint, dependency-cruiser, oxlint) over building custom lint infrastructure. Loreli should configure existing tools, not replace them.
 - **MCP tools are the agent interface**: Lint results flow back through the `pr` tool's error responses (per PDR-002's validation gate). No separate "lint" tool is needed.
-- **Idempotent bootstrap**: Lint config scaffolding follows the discover-then-scaffold pattern.
+- **Idempotent start**: Lint config scaffolding follows the discover-then-scaffold pattern.
 - **GitHub is the single source of truth**: Rule definitions live in the target repo (`.eslintrc`, `dependency-cruiser` config, etc.), not in Loreli config.
 
 ## Proposed Solution
 
-### Bootstrap-scaffolded lint configuration
+### Start-scaffolded lint configuration
 
-Bootstrap gains awareness of common lint tools and scaffolds configuration when absent:
+Start gains awareness of common lint tools and scaffolds configuration when absent:
 
 | Tool | Config File | Purpose |
 |------|-------------|---------|
@@ -81,7 +81,7 @@ The scaffolded configs encode a sensible baseline. Teams extend them per-project
 
 ### Dependency layer enforcement via dependency-cruiser
 
-[dependency-cruiser](https://github.com/sverweij/dependency-cruiser) is a proven open-source tool for validating module dependency rules. Bootstrap scaffolds a baseline config:
+[dependency-cruiser](https://github.com/sverweij/dependency-cruiser) is a proven open-source tool for validating module dependency rules. Start scaffolds a baseline config:
 
 ```js
 // .dependency-cruiser.cjs (scaffolded baseline)
@@ -217,4 +217,4 @@ esac
 
 4. **Performance**: Running lint on every `pr create` call adds latency. Should lint results be cached or run incrementally (only on changed files)?
 
-5. **Bootstrapping existing repos**: How should bootstrap handle repos that already have `.eslintrc` or other lint configs? Merge? Skip? Suggest additions?
+5. **Starting existing repos**: How should start handle repos that already have `.eslintrc` or other lint configs? Merge? Skip? Suggest additions?

@@ -12,7 +12,7 @@ loreli mcp
 loreli tools list
 
 # Call a tool directly
-loreli tools bootstrap --repo owner/repo
+loreli tools start --repo owner/repo
 loreli tools team_status
 loreli tools health_check
 ```
@@ -23,7 +23,7 @@ All MCP tools are automatically available as CLI commands through `@mcp-layer/cl
 
 ### `Loreli` Class
 
-The main server class following the uprising bootstrap pattern.
+The main server class following the uprising start pattern.
 
 ```js
 import { Loreli } from 'loreli/mcp';
@@ -52,11 +52,11 @@ Start the server. Defaults to stdio transport.
 
 All tools are visible at all times. No progressive disclosure — every tool is available from the first connection.
 
-### Bootstrap & Environment
+### Start & Environment
 
 | Tool | Description |
 |------|-------------|
-| `bootstrap` | Initialize orchestration for a target GitHub repo. Validates access, discovers/scaffolds templates, creates project board. Idempotent — safe to re-run. |
+| `start` | Initialize orchestration for a target GitHub repo. Validates access, discovers/scaffolds templates, creates project board. Idempotent — safe to re-run. |
 | `environment` | Report detected environment: tmux, backends, providers, review strategy. |
 
 ### Team Management
@@ -85,9 +85,9 @@ All tools are visible at all times. No progressive disclosure — every tool is 
 | `shutdown_agent` | Graceful shutdown with timeout. Sends request, agent finishes current work, then cleanup. Escalates to force_kill. |
 | `force_kill` | Immediately terminate a stuck agent. Kills tmux pane, cleans up session. Last resort. |
 
-## Bootstrap Repair
+## Start Repair
 
-Bootstrap is an idempotent repair operation. Every invocation discovers which required files exist and scaffolds any that are missing. Safe to re-run.
+Start is an idempotent repair operation. Every invocation discovers which required files exist and scaffolds any that are missing. Safe to re-run.
 
 ```mermaid
 flowchart TD
@@ -134,7 +134,7 @@ The `Orchestrator` class manages the full lifecycle:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Init: bootstrap
+    [*] --> Init: start
     Init --> Planning: start_planning(objective)
     Planning --> Promoting: drafts approved
     Promoting --> Working: start_work
@@ -235,7 +235,7 @@ loreli mcp
 
 # All tools are available as subcommands
 loreli tools list
-loreli tools bootstrap --repo owner/repo
+loreli tools start --repo owner/repo
 loreli tools add_agent --provider anthropic --role action
 loreli tools team_status
 loreli tools health_check --name optimus-0
@@ -261,7 +261,7 @@ Invalid inputs throw immediately with descriptive error messages before any GitH
 
 ## Dynamic Tool Descriptions
 
-After bootstrap discovers available backends, the `add_agent` tool description is dynamically updated to list available backends, model aliases, and providers. MCP clients receive a `tools/list_changed` notification so they can refresh the tool list.
+After start discovers available backends, the `add_agent` tool description is dynamically updated to list available backends, model aliases, and providers. MCP clients receive a `tools/list_changed` notification so they can refresh the tool list.
 
 ## Client Detection
 

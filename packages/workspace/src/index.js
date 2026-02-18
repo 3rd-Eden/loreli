@@ -24,7 +24,7 @@ export const ENTRY = { command: 'npx', args: ['loreli', 'mcp'] };
  * MCP config for JSON-based CLI tools (Claude, Cursor).
  *
  * Points the loreli MCP server entry at `npx loreli mcp`, which is
- * the same content bootstrap writes to the target GitHub repo. By
+ * the same content start writes to the target GitHub repo. By
  * scaffolding it into the agent's cwd before spawn, the CLI backend
  * discovers Loreli tools immediately on startup.
  *

@@ -5,8 +5,8 @@
 - Add future utilities as new packages or subdirectories inside `packages/`, mirroring this layout.
 - Tests should live beside the code they exercise using a `*.test.js` suffix (e.g., `packages/connect/test/index.test.js`).
 - The `loreli/config` package centralizes all configurable values. When adding new configurable behavior, add a key to `packages/config/src/defaults.js`, update the schema in `packages/config/src/schema.js`, and document it in the config README.
-- Target repositories use a `loreli.yml` file for per-repo configuration. Bootstrap scaffolds this file if absent.
-- Bootstrap is idempotent — it discovers existing files and only scaffolds those that are missing. This repair behavior means bootstrap is safe to re-run at any time.
+- Target repositories use a `loreli.yml` file for per-repo configuration. Start scaffolds this file if absent.
+- Start is idempotent — it discovers existing files and only scaffolds those that are missing. This repair behavior means start is safe to re-run at any time.
 
 ## Build, Test, and Development Commands
 - `pnpm install` — install workspace dependencies and generate `pnpm-lock.yaml`.

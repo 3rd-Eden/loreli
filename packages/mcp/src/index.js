@@ -52,9 +52,9 @@ const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment']);
  * tool definitions use plain JSON Schema, not Zod. The low-level API
  * gives us full control over schema serialization and argument passing.
  *
- * Follows the uprising bootstrap pattern: constructor creates the
- * Server, _prepare() registers tools/resources/prompts, start()
- * connects a transport.
+ * Follows the uprising start pattern: constructor creates the
+   * Server, _prepare() registers tools/resources/prompts, start()
+   * connects a transport.
  *
  * @example
  * ```js
@@ -192,7 +192,7 @@ export class Loreli {
 
         try {
           // Pass ctx directly so tools can mutate shared state (e.g.
-          // bootstrap attaching ctx.hub and ctx.config). SDK extra is
+          // start attaching ctx.hub and ctx.config). SDK extra is
           // available as ctx._extra for tools that need protocol context.
           ctx._extra = extra;
           log.debug(`tool call: ${name}`, { args: request.params.arguments });
@@ -273,7 +273,7 @@ export class Loreli {
    * context, then register all tools.
    *
    * The ctx object is a live reference — tools that mutate it (e.g.
-   * bootstrap attaches ctx.hub and ctx.config at runtime) affect all
+   * start attaches ctx.hub and ctx.config at runtime) affect all
    * subsequent tool calls.
    *
    * @returns {Promise<void>}
@@ -374,8 +374,8 @@ export class Loreli {
     }
 
     // Agent MCP servers need a working hub for plan/pr/comment tools.
-    // The host process sets up the hub via bootstrap, but agent
-    // subprocesses never call bootstrap — they hydrate from env vars
+    // The host process sets up the hub via start, but agent
+    // subprocesses never call start — they hydrate from env vars
     // instead. Create the hub here so agent tools work immediately.
     await this._hydrateHub();
   }

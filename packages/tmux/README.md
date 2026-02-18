@@ -131,7 +131,7 @@ const killed = await tmux.prune('loreli');
 
 Check whether a session exists but was not created by this instance. A session is stale when it survives from a previous MCP server process — the current Tmux instance has no record of it because in-memory tracking is per-process. Stale sessions contain agent panes running with outdated environment variables (API keys, budgets, tokens).
 
-The following example shows the pattern bootstrap uses to detect leftover sessions before spawning new agents.
+The following example shows the pattern start uses to detect leftover sessions before spawning new agents.
 
 ```js
 const tmux = new Tmux();
@@ -142,11 +142,11 @@ if (await tmux.stale('loreli')) {
 
 #### `tmux.reap(name)` → `Promise<{killed: boolean, panes: number}>`
 
-Destroy a stale session and report what was killed. Only acts on sessions not owned by this instance — owned sessions are left untouched, preventing accidental self-destruction during a bootstrap re-run within the same process.
+Destroy a stale session and report what was killed. Only acts on sessions not owned by this instance — owned sessions are left untouched, preventing accidental self-destruction during a start re-run within the same process.
 
 Returns `{killed: true, panes: N}` when a stale session was destroyed, or `{killed: false, panes: 0}` when the session doesn't exist or belongs to this instance.
 
-The following example shows how bootstrap reaps stale tmux sessions during its cleanup phase. The pane count is logged so operators know how many ghost agents were terminated.
+The following example shows how start reaps stale tmux sessions during its cleanup phase. The pane count is logged so operators know how many ghost agents were terminated.
 
 ```js
 const tmux = new Tmux();
@@ -250,7 +250,7 @@ When used through Loreli's orchestration layer, the following tmux settings are 
 | `tmux.session` | `loreli` | Tmux session name used by `CliAgent` |
 | `tmux.capture` | `500` | Number of history lines captured by `capture()` |
 
-These values are resolved through `loreli/config`'s four-layer resolution (bootstrap params > `loreli.yml` > env vars > defaults). When using `loreli/tmux` directly without the orchestration layer, the defaults above apply.
+These values are resolved through `loreli/config`'s four-layer resolution (start params > `loreli.yml` > env vars > defaults). When using `loreli/tmux` directly without the orchestration layer, the defaults above apply.
 
 ## Testing
 

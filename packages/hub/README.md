@@ -79,7 +79,7 @@ All methods accept `repo` as an `"owner/name"` string.
 
 The `ensure` method is the primary label management API. It accepts an array of `{ name, color, description }` objects and creates only the labels that are missing. Existing labels are left unchanged.
 
-The following example shows how bootstrap uses `ensure` to create agent tracking labels:
+The following example shows how start uses `ensure` to create agent tracking labels:
 
 ```js
 import { definitions } from 'loreli/hub';

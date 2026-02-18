@@ -55,14 +55,61 @@ export class ActionWorkflow extends Workflow {
    * Determine if a claim is stale — the claimant agent is dead,
    * dormant, or unregistered and not in an active relay.
    *
+   * Returns `true` for local dead/dormant agents (immediate release),
+   * `'foreign'` for agents not in the local map (requires proof-of-life),
+   * or `false` if the agent is alive and working.
+   *
    * @param {string|null} claimer - Agent name from claim marker.
-   * @returns {boolean} True if the claim should be treated as released.
+   * @returns {boolean|string} true=stale, 'foreign'=needs proof-of-life, false=alive.
    */
   _stale(claimer) {
     if (!claimer) return false;
     if (this._relaying.has(claimer)) return false;
     const entry = this.orchestrator.agents.get(claimer);
-    return !entry || entry.state === 'dormant';
+    if (!entry) {
+      if (this.orchestrator._removed?.has(claimer)) return true;
+      return 'foreign';
+    }
+    return entry.state === 'dormant';
+  }
+
+  /**
+   * Evaluate a foreign claim through the proof-of-life protocol.
+   *
+   * Checks GitHub activity and existing proof-of-life markers to
+   * determine whether the foreign claim should be left alone, has a
+   * pending request, or can be released.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Issue number.
+   * @param {string} agent - Foreign agent name.
+   * @returns {Promise<string>} 'active'|'requested'|'pending'|'release'.
+   */
+  async _checkForeignClaim(repo, number, agent) {
+    const timeout = this.orchestrator.cfg?.get?.('proofOfLife.timeout') ?? 300000;
+
+    // Check for an existing proof-of-life request first — if one is
+    // in-flight, resolve it before checking activity (otherwise the
+    // request comment itself registers as "recent activity").
+    const existing = await this.findProofOfLifeRequest(repo, number, agent);
+
+    if (existing) {
+      const response = await this.findAliveResponse(repo, number, agent, Number(existing.ts));
+      if (response) return 'active';
+
+      const elapsed = Date.now() - Number(existing.ts);
+      if (elapsed > timeout) return 'release';
+
+      return 'pending';
+    }
+
+    // No request exists — check if claim has recent activity
+    const recent = await this.hasRecentActivity(repo, number, timeout);
+    if (recent) return 'active';
+
+    // Stale and no request yet — post one
+    await this.requestProofOfLife(repo, number, agent);
+    return 'requested';
   }
 
   /**
@@ -81,7 +128,7 @@ export class ActionWorkflow extends Workflow {
       if (issue.labels?.includes('loreli:parent')) continue;
       if (issue.labels?.includes('loreli:blocked')) continue;
       const claimer = await this.claimant(repo, issue.number);
-      if (!claimer || this._stale(claimer)) workload++;
+      if (!claimer || this._stale(claimer) === true) workload++;
     }
 
     const supply = this.agents().filter(function active(a) {
@@ -164,9 +211,25 @@ export class ActionWorkflow extends Workflow {
           unclaimed.push(issue);
           continue;
         }
-        // Detect stale claims from agents that died without releasing.
-        // Handles relay crashes, external kills, and reassign failures.
-        if (this._stale(claimer)) {
+        const stale = this._stale(claimer);
+
+        if (stale === 'foreign') {
+          // Foreign claim — use proof-of-life protocol instead of
+          // immediate release to prevent duplicate work in multi-
+          // orchestrator setups.
+          try {
+            const verdict = await this._checkForeignClaim(repo, issue.number, claimer);
+            if (verdict === 'release') {
+              log.info(`dispatch: proof-of-life expired for ${claimer} on #${issue.number} — releasing`);
+              const releaseMarker = mark('release', { agent: claimer });
+              await this.hub.as(this.orchestrator.clientIdentity, 'orchestrator')
+                .comment(repo, issue.number, `${releaseMarker}\nClaim released — no proof of life from \`${claimer}\`.`);
+              unclaimed.push(issue);
+            } else {
+              log.debug(`dispatch: foreign claim by ${claimer} on #${issue.number} — ${verdict}`);
+            }
+          } catch (err) { log.warn(`dispatch: foreign claim check failed for #${issue.number}: ${err.message}`); }
+        } else if (stale === true) {
           log.info(`dispatch: releasing stale claim from ${claimer} on #${issue.number}`);
           try {
             const releaseMarker = mark('release', { agent: claimer });

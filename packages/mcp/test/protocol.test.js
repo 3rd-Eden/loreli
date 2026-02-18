@@ -58,8 +58,8 @@ describe('MCP protocol integration', function mcpProtocol() {
     assert.ok(loreli.ctx.identityRegistry instanceof Registry);
     assert.ok(loreli.ctx.backendRegistry instanceof BackendRegistry);
     assert.ok(loreli.ctx.orchestrator instanceof Orchestrator);
-    assert.equal(loreli.ctx.hub, null, 'hub starts null before bootstrap');
-    assert.equal(loreli.ctx.config, null, 'config starts null before bootstrap');
+    assert.equal(loreli.ctx.hub, null, 'hub starts null before start');
+    assert.equal(loreli.ctx.config, null, 'config starts null before start');
   });
 
   it('accepts configuration in constructor', function configConstructor() {
@@ -73,7 +73,7 @@ describe('MCP protocol integration', function mcpProtocol() {
       const names = tools.map(function name(t) { return t.name; });
 
       for (const expected of [
-        'bootstrap', 'environment', 'add_agent', 'agents',
+        'start', 'environment', 'add_agent', 'agents',
         'start_planning', 'start_work', 'team_status',
         'hitl', 'watch', 'stop',
         'plan', 'pr', 'comment'
@@ -153,14 +153,14 @@ describe('MCP protocol integration', function mcpProtocol() {
     });
   });
 
-  describe('#callTool — pre-bootstrap errors', function preBootstrapErrors() {
+  describe('#callTool — pre-start errors', function preStartErrors() {
     it('start_planning returns error when hub not initialized', async function planningNoHub() {
       const result = await client.callTool({
         name: 'start_planning',
         arguments: { repo: 'owner/repo', objective: 'test' }
       });
       assert.ok(result.isError);
-      assert.ok(result.content[0].text.includes('bootstrap'));
+      assert.ok(result.content[0].text.includes('start'));
     });
 
     it('start_work returns error when hub not initialized', async function workNoHub() {
@@ -169,10 +169,10 @@ describe('MCP protocol integration', function mcpProtocol() {
         arguments: { repo: 'owner/repo' }
       });
       assert.ok(result.isError);
-      assert.ok(result.content[0].text.includes('bootstrap'));
+      assert.ok(result.content[0].text.includes('start'));
     });
 
-    it('plan tool returns hub-not-initialized error without bootstrap', async function planNoHub() {
+    it('plan tool returns hub-not-initialized error without start', async function planNoHub() {
       const result = await client.callTool({
         name: 'plan',
         arguments: { action: 'create', title: 'Bug', body: 'Details' }
@@ -304,7 +304,7 @@ describe('MCP protocol integration', function mcpProtocol() {
     it('returns dashboard text', async function teamStatus() {
       // Pass no repo — we're testing the protocol/dashboard format,
       // not GitHub integration. Passing repo without hub triggers
-      // the "run bootstrap first" guard.
+      // the "run start first" guard.
       const result = await client.callTool({
         name: 'team_status',
         arguments: {}

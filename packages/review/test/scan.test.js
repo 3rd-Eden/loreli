@@ -1,14 +1,14 @@
 /**
- * ReviewWorkflow.scan() eviction tests.
+ * ReviewWorkflow.scan() tests.
  *
- * Verifies that scan() quickly evicts tracked PRs whose reviewer is
- * dormant, preventing deadlocks when one-shot agents die without
- * submitting a review.
+ * Verifies eviction behavior and reviewer assignment exclusivity.
+ * Uses lightweight stubs — no real GitHub API calls or backends.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ReviewWorkflow } from '../src/index.js';
 import { Config } from 'loreli/config';
+import { side } from 'loreli/identity';
 
 /**
  * Create a minimal orchestrator stub.
@@ -113,6 +113,35 @@ describe('ReviewWorkflow', function reviewScanSuite() {
 
       assert.equal(wf._evictedRounds.get(42), 3,
         'should carry over 3 rounds so escalation threshold is eventually reached');
+    });
+  });
+
+  describe('#scan() reviewer exclusivity', function exclusivitySuite() {
+    it('does not assign a reviewer already watching another PR', async function busyReviewerSkipped() {
+      const orch = stubOrch([
+        { identity: { name: 'act-0', provider: 'openai' }, role: 'action', state: 'working' },
+        { identity: { name: 'rev-0', provider: 'anthropic' }, role: 'reviewer', state: 'working' }
+      ], { review: { skipRiskAssessment: true } });
+
+      orch.identityRegistry.pair = function pair(identity, candidates) {
+        if (!candidates.length) return null;
+        const mySide = side(identity.provider);
+        return candidates.find(function match(c) {
+          return side(c.identity?.provider) !== mySide;
+        }) ?? null;
+      };
+
+      const hub = stubHub({
+        prs: [{ number: 99, head: 'act-0/issue-99', base: 'main', title: 'New PR', body: '' }],
+        comments: []
+      });
+
+      const wf = new ReviewWorkflow(orch, hub);
+      wf._watched.set(1, { agent: 'act-0', reviewer: 'rev-0', rounds: 0, dispatchedAt: Date.now() });
+
+      const dispatched = await wf.scan('owner/repo');
+      assert.equal(dispatched.length, 0,
+        'scan() must not assign rev-0 to PR #99 — already reviewing PR #1');
     });
   });
 });

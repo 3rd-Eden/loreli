@@ -34,7 +34,7 @@ export default {
       const { repo, objective } = args;
 
       if (!ctx.hub) {
-        return { content: [{ type: 'text', text: 'Run bootstrap first to initialize the hub.' }], isError: true };
+        return { content: [{ type: 'text', text: 'Run start first to initialize the hub.' }], isError: true };
       }
 
       log.info(`start_planning: ${repo} — ${objective}`);
@@ -86,7 +86,7 @@ export default {
       const { repo } = args;
 
       if (!ctx.hub) {
-        return { content: [{ type: 'text', text: 'Run bootstrap first to initialize the hub.' }], isError: true };
+        return { content: [{ type: 'text', text: 'Run start first to initialize the hub.' }], isError: true };
       }
 
       log.info(`start_work: ${repo}`);

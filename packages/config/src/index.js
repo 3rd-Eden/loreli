@@ -29,7 +29,7 @@ export function loadEnv(path = '.env') {
  * Centralized configuration for Loreli.
  *
  * Resolution order (highest priority wins):
- * 1. Bootstrap tool params (via merge())
+ * 1. Start tool params (via merge())
  * 2. loreli.yml from target repo (via load())
  * 3. Environment variables
  * 4. Built-in defaults
@@ -48,7 +48,7 @@ export class Config {
     /** @type {object} Values from loreli.yml (validated). */
     this.file = {};
 
-    /** @type {object} Values from bootstrap params (overrides). */
+    /** @type {object} Values from start params (overrides). */
     this.overrides = {};
 
     /** @type {boolean} Whether loreli.yml was found in the repo. */
@@ -79,7 +79,7 @@ export class Config {
   }
 
   /**
-   * Merge bootstrap params or other overrides on top.
+   * Merge start params or other overrides on top.
    * Nested objects are shallow-merged one level deep.
    *
    * @param {object} overrides - Plain object of override values.

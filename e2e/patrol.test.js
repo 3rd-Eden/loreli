@@ -4,7 +4,7 @@
  * ┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
  * ┃                                                                      ┃
  * ┃  This test validates the REACTIVE AUTO-SPAWN behavior — agents       ┃
- * ┃  spawn automatically when work appears on GitHub after bootstrap.    ┃
+ * ┃  spawn automatically when work appears on GitHub after start.       ┃
  * ┃                                                                      ┃
  * ┃  EVERY failure is a bug in the system — not in the test.             ┃
  * ┃                                                                      ┃
@@ -56,15 +56,15 @@ describe('E2E: reactive auto-spawn (patrol)', function patrol() {
     client = result.client;
   });
 
-  // ── Setup: bootstrap only ─────────────────────────────
+  // ── Setup: start only ─────────────────────────────────
 
-  it('bootstraps the target repository with default config', async function bootstrap() {
+  it('starts the target repository with default config', async function start() {
     const result = await client.callTool({
-      name: 'bootstrap',
+      name: 'start',
       arguments: { repo: TEST_REPO }
     });
 
-    assert.ok(!result.isError, `bootstrap failed: ${result.content?.[0]?.text}`);
+    assert.ok(!result.isError, `start failed: ${result.content?.[0]?.text}`);
     assert.ok(result.content[0].text.includes('Bootstrapped'));
   });
 

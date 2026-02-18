@@ -164,6 +164,27 @@ describe('ReviewWorkflow', function reviewDemandSuite() {
       assert.equal(signal.workload, 2, 'all PRs count when risk gate is skipped');
     });
 
+    it('excludes reviewers already assigned in _watched from supply', async function excludesAssigned() {
+      const agents = [
+        { identity: { name: 'rev-1', provider: 'anthropic' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'act-1', provider: 'openai' }, role: 'action', state: 'working' }
+      ];
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:low-risk' }], head: 'act-1/issue-1' },
+        { number: 2, labels: [{ name: 'loreli:low-risk' }], head: 'act-1/issue-2' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(agents), stubHub(prs));
+      wf._watched.set(1, { reviewer: 'rev-1' });
+
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.supply, 0,
+        'reviewer already assigned to a PR must not count as available supply');
+      assert.equal(signal.workload, 1,
+        'only the unreviewed PR counts as workload');
+      assert.equal(signal.deficit, 1,
+        'deficit must signal need for a new reviewer');
+    });
+
     it('deficit is never negative', async function nonNegativeDeficit() {
       const agents = [
         { identity: { name: 'rev-1', provider: 'anthropic' }, role: 'reviewer', state: 'working' },

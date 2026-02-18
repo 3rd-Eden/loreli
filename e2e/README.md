@@ -31,7 +31,7 @@ The test suite is **completely isolated** from the unit/integration tests (`pnpm
 
 A hexadecimal code-golf challenge is submitted as a planning objective:
 
-1. **Bootstrap** — initialize the test repo with default config
+1. **Start** — initialize the test repo with default config
 2. **Plan** — planner agent creates a discussion in the Loreli category
 3. **Review** — antagonist reviewer applies `loreli:approved` or `loreli:changes-requested` label
 4. **Revise** (if needed) — planner addresses feedback, reviewer re-reviews
@@ -52,9 +52,9 @@ Simulates a human creating an issue directly (bypassing the planner). The issue 
 
 ### Patrol Test: Reactive Auto-Spawn
 
-Validates that bootstrap alone is sufficient to start the full work cycle — no `add_agent` or `start_work` calls. A `loreli`-labeled issue is created (simulating a human on github.com), and the reactor auto-spawns an agent to claim it:
+Validates that start alone is sufficient to start the full work cycle — no `add_agent` or `start_work` calls. A `loreli`-labeled issue is created (simulating a human on github.com), and the reactor auto-spawns an agent to claim it:
 
-1. **Bootstrap** — initialize the test repo (reactor starts automatically)
+1. **Start** — initialize the test repo (reactor starts automatically)
 2. **Create issue** — a `loreli`-labeled issue is created via the hub
 3. **Auto-spawn** — reactor detects unclaimed issue, spawns an action agent
 4. **Claim** through **Cleanup** — same autonomous cycle as the workflow tests

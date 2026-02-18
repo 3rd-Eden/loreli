@@ -17,13 +17,13 @@ The article explicitly warns against the "one big AGENTS.md" approach, noting th
 - Provides non-guidance when everything is "important"
 - Crowds out the task, code, and relevant docs from the agent's context
 
-Loreli today scaffolds a minimal set of files into target repos via bootstrap (`packages/mcp/src/tools/bootstrap.js`): PR template, issue templates, `loreli.yml`, MCP configs, and `package.json` with the loreli dependency. Plans live ephemerally in GitHub Discussions (`packages/planner/src/index.js`) — when a plan is approved, it is promoted to issues, but the plan discussion itself is not versioned into the repo as a permanent artifact. There is no structured knowledge directory, no quality scoring, no doc freshness enforcement, and no doc-gardening mechanism.
+Loreli today scaffolds a minimal set of files into target repos via start (`packages/mcp/src/tools/start.js`): PR template, issue templates, `loreli.yml`, MCP configs, and `package.json` with the loreli dependency. Plans live ephemerally in GitHub Discussions (`packages/planner/src/index.js`) — when a plan is approved, it is promoted to issues, but the plan discussion itself is not versioned into the repo as a permanent artifact. There is no structured knowledge directory, no quality scoring, no doc freshness enforcement, and no doc-gardening mechanism.
 
 Agents operating on target repos receive context from their prompts (`packages/*/prompts/*.md`) and whatever the target repo already has (its own AGENTS.md, README, etc.). Loreli does not shape or scaffold the target repo's knowledge structure.
 
 ## Current State
 
-### Bootstrap scaffolding (`packages/mcp/src/tools/bootstrap.js`)
+### Start scaffolding (`packages/mcp/src/tools/start.js`)
 
 The `REQUIRED` manifest currently scaffolds:
 - `.github/pull_request_template.md` (from `scaffolding/pull-request.md`)
@@ -51,34 +51,34 @@ Five Mustache templates: `planner.md`, `plan-reviewer.md`, `tiebreaker-reviewer.
 
 ## Requirements
 
-1. **R1: Structured docs/ scaffold** — Bootstrap must scaffold a `docs/` directory structure into target repos, following the progressive disclosure pattern: a root index, subdirectories for design docs, execution plans, quality grades, and references.
+1. **R1: Structured docs/ scaffold** — Start must scaffold a `docs/` directory structure into target repos, following the progressive disclosure pattern: a root index, subdirectories for design docs, execution plans, quality grades, and references.
 
-2. **R2: AGENTS.md as table of contents** — Bootstrap must scaffold a concise AGENTS.md (~100 lines) that serves as a map pointing to `docs/` subdirectories, not an encyclopedia. If an AGENTS.md already exists, bootstrap must not overwrite it (idempotent discovery).
+2. **R2: AGENTS.md as table of contents** — Start must scaffold a concise AGENTS.md (~100 lines) that serves as a map pointing to `docs/` subdirectories, not an encyclopedia. If an AGENTS.md already exists, start must not overwrite it (idempotent discovery).
 
 3. **R3: Execution plans as versioned artifacts** — When the planner promotes a plan from Discussion to issues, it must also commit the plan content as a markdown file under `docs/exec-plans/active/`. When all issues from a plan are merged, the plan must be moved to `docs/exec-plans/completed/`.
 
-4. **R4: Quality grades** — Bootstrap must scaffold a `docs/QUALITY.md` template that defines a grading structure (domains, layers, letter grades or numeric scores). Agents and humans can update grades as the codebase evolves.
+4. **R4: Quality grades** — Start must scaffold a `docs/QUALITY.md` template that defines a grading structure (domains, layers, letter grades or numeric scores). Agents and humans can update grades as the codebase evolves.
 
 5. **R5: Doc-gardening mechanism** — Loreli must provide a way to scan the knowledge base for staleness and inconsistency. This can be a new agent role (`gardener`), a recurring scheduled task, or a tool that the planner invokes after a planning cycle.
 
-6. **R6: Cross-link validation** — Links within the `docs/` structure must be mechanically validatable. Bootstrap should scaffold a CI job or script that checks for broken internal links and missing referenced files.
+6. **R6: Cross-link validation** — Links within the `docs/` structure must be mechanically validatable. Start should scaffold a CI job or script that checks for broken internal links and missing referenced files.
 
 7. **R7: Progressive disclosure in agent context** — Agent prompts should reference the target repo's knowledge structure. When a `docs/` directory exists, action agents should be directed to consult it before implementing.
 
-8. **R8: Idempotent scaffolding** — All knowledge scaffolding must follow the existing bootstrap pattern: discover what exists, scaffold only what's missing. Running bootstrap twice must not duplicate or overwrite files.
+8. **R8: Idempotent scaffolding** — All knowledge scaffolding must follow the existing start pattern: discover what exists, scaffold only what's missing. Running start twice must not duplicate or overwrite files.
 
 ## Design Constraints
 
 - **GitHub is the single source of truth**: All knowledge artifacts are committed to the target repo, not stored in Loreli's session storage or local files.
-- **Idempotent bootstrap**: Bootstrap discovers existing files and only creates missing ones. Existing AGENTS.md, docs/, or quality grades are preserved.
+- **Idempotent start**: Start discovers existing files and only creates missing ones. Existing AGENTS.md, docs/, or quality grades are preserved.
 - **Open source mindset**: The scaffolded knowledge structure should be useful independently of Loreli — it should benefit any team using the target repo, not just Loreli-orchestrated agents.
 - **MCP tools are the agent interface**: Plan promotion to versioned files uses the `plan` tool's promote flow, which already uses `hub.write()` for GitHub file creation.
 
 ## Proposed Solution
 
-### Extended bootstrap scaffolding
+### Extended start scaffolding
 
-Add new entries to the `REQUIRED` manifest in `packages/mcp/src/tools/bootstrap.js`:
+Add new entries to the `REQUIRED` manifest in `packages/mcp/src/tools/start.js`:
 
 ```
 scaffolding/
@@ -163,7 +163,7 @@ This reuses the existing planner infrastructure (GitHub Discussions for planning
 
 ## Effort Estimate
 
-**L** — Requires new scaffolding templates, bootstrap manifest extension, planner promote flow changes, gardener role design, quality grade template, and documentation. Estimated 1-2 weeks.
+**L** — Requires new scaffolding templates, start manifest extension, planner promote flow changes, gardener role design, quality grade template, and documentation. Estimated 1-2 weeks.
 
 ## Open Questions
 
@@ -171,7 +171,7 @@ This reuses the existing planner infrastructure (GitHub Discussions for planning
 
 2. **Plan file format**: Should plan files be plain markdown or structured frontmatter (YAML header with metadata, markdown body)? Frontmatter enables programmatic queries but adds parsing complexity.
 
-3. **Quality grade granularity**: How many domains and layers should the template define? Too many creates busywork; too few loses signal. Should the template be generic or ask the user to define domains during bootstrap?
+3. **Quality grade granularity**: How many domains and layers should the template define? Too many creates busywork; too few loses signal. Should the template be generic or ask the user to define domains during start?
 
 4. **Gardener scheduling**: How often should the gardener run? Options: after every merge, on a cron schedule, or manually via `start_planning` with a gardening objective. The article mentions "regular cadence" but doesn't specify.
 

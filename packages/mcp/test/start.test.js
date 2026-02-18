@@ -1,7 +1,7 @@
 /**
- * Bootstrap tool integration tests — real GitHub, no mocks.
+ * Start tool integration tests — real GitHub, no mocks.
  *
- * Exercises the bootstrap tool against the test repository using
+ * Exercises the start tool against the test repository using
  * real GitHubHub, real Config, and real BackendRegistry.
  */
 import { describe, it, before, after } from 'node:test';
@@ -14,7 +14,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Loreli } from '../src/index.js';
 import { TEST_REPO, skipWithoutToken } from './helpers.js';
 
-describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set' }, function bootstrapGitHub() {
+describe('start (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set' }, function startGitHub() {
   let client;
   let loreli;
   let tmpDir;
@@ -24,7 +24,7 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
     loreli = new Loreli({ home: tmpDir });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await loreli.start(st);
-    client = new Client({ name: 'bootstrap-test', version: '0.0.0' });
+    client = new Client({ name: 'start-test', version: '0.0.0' });
     await client.connect(ct);
   });
 
@@ -33,12 +33,12 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
     if (tmpDir) await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('initializes a real repository', async function bootstrapReal() {
+  it('initializes a real repository', async function startReal() {
     const result = await client.callTool({
-      name: 'bootstrap',
+      name: 'start',
       arguments: { repo: TEST_REPO, theme: 'pokemon' }
     });
-    assert.ok(!result.isError, `Bootstrap failed: ${result.content?.[0]?.text}`);
+    assert.ok(!result.isError, `Start failed: ${result.content?.[0]?.text}`);
     const text = result.content[0].text;
     assert.ok(text.includes('Bootstrapped'));
     assert.ok(text.includes(TEST_REPO));
@@ -61,7 +61,7 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
 
   it('ensures .gitignore contains loreli artifact rules', async function ensuresGitignore() {
     const file = await loreli.ctx.hub.read(TEST_REPO, '.gitignore');
-    assert.ok(file, '.gitignore should exist after bootstrap');
+    assert.ok(file, '.gitignore should exist after start');
     assert.ok(file.content.includes('.loreli/'), '.gitignore should ignore .loreli/ directory');
     assert.ok(file.content.includes('.claude/'), '.gitignore should ignore .claude/ directory');
     assert.ok(file.content.includes('.cursor/hooks.json'), '.gitignore should ignore .cursor/hooks.json');
@@ -70,10 +70,10 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
 
   it('is idempotent on re-run', async function idempotent() {
     const result = await client.callTool({
-      name: 'bootstrap',
+      name: 'start',
       arguments: { repo: TEST_REPO, theme: 'pokemon' }
     });
-    assert.ok(!result.isError, `Re-bootstrap failed: ${result.content?.[0]?.text}`);
+    assert.ok(!result.isError, `Re-start failed: ${result.content?.[0]?.text}`);
     assert.ok(result.content[0].text.includes('Bootstrapped'));
   });
 
@@ -84,17 +84,17 @@ describe('bootstrap (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB
     loreli.ctx.agentName = 'megatron-0';
 
     const result = await client.callTool({
-      name: 'bootstrap',
+      name: 'start',
       arguments: { repo: TEST_REPO }
     });
 
-    assert.ok(!result.isError, `Bootstrap should not error: ${result.content?.[0]?.text}`);
+    assert.ok(!result.isError, `Start should not error: ${result.content?.[0]?.text}`);
     const text = result.content[0].text;
     assert.ok(text.includes('agent server'), 'Should indicate this is an agent server');
 
     // Session ID should NOT have been overwritten
     assert.equal(loreli.ctx.sessionId, 'agent-hydrated-session-12345',
-      'Bootstrap should not overwrite the hydrated session ID');
+      'Start should not overwrite the hydrated session ID');
 
     // Restore original state for subsequent tests
     loreli.ctx.sessionId = originalSessionId;

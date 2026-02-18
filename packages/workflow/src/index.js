@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import Mustache from 'mustache';
 import { mark, has, parse } from 'loreli/marker';
 
+export { responder } from './proof-of-life.js';
+
 /**
  * Abstract base class for role-specific workflow packages.
  *
@@ -168,6 +170,97 @@ export class Workflow {
   async dispatch(agent, vars) {
     const prompt = await this.render(vars);
     await agent.send(prompt);
+  }
+
+  // ── Proof of Life ───────────────────────────────────
+
+  /**
+   * Post an invisible proof-of-life request marker on an issue/PR.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Issue or PR number.
+   * @param {string} agent - Name of the agent being checked.
+   * @returns {Promise<void>}
+   */
+  async requestProofOfLife(repo, number, agent) {
+    const body = mark('proof-of-life', { agent, ts: String(Date.now()) });
+    await this.hub.comment(repo, number, body);
+  }
+
+  /**
+   * Post a themed alive response with an embedded machine-readable marker.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Issue or PR number.
+   * @param {object} identity - Agent identity for hub scoping.
+   * @param {string} role - Agent role for hub scoping.
+   * @param {{alive: boolean, status: string, details: string, outputLength?: number}} verdict - Health check result.
+   * @returns {Promise<void>}
+   */
+  async respondProofOfLife(repo, number, identity, role, verdict) {
+    const marker = mark('alive', {
+      agent: identity.name,
+      ts: String(Date.now()),
+      status: verdict.status
+    });
+    const visible = `**${identity.name}** is **${verdict.status}** — ${verdict.details}`;
+    const body = `${visible}\n\n${marker}`;
+    const scoped = this.hub.as(identity, role);
+    await scoped.comment(repo, number, body);
+  }
+
+  /**
+   * Find a pending proof-of-life request for a specific agent.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Issue or PR number.
+   * @param {string} agent - Agent name to search for.
+   * @returns {Promise<{agent: string, ts: string}|null>} Parsed request data, or null.
+   */
+  async findProofOfLifeRequest(repo, number, agent) {
+    const comments = await this.hub.comments(repo, number);
+    for (const c of comments) {
+      if (!has(c.body, 'proof-of-life')) continue;
+      const data = parse(c.body, 'proof-of-life');
+      if (data?.agent === agent) return data;
+    }
+    return null;
+  }
+
+  /**
+   * Find an alive response for a specific agent posted after a given timestamp.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Issue or PR number.
+   * @param {string} agent - Agent name to search for.
+   * @param {number} after - Only match responses with ts greater than this epoch ms.
+   * @returns {Promise<{agent: string, ts: string, status: string}|null>} Parsed response, or null.
+   */
+  async findAliveResponse(repo, number, agent, after) {
+    const comments = await this.hub.comments(repo, number);
+    for (const c of comments) {
+      if (!has(c.body, 'alive')) continue;
+      const data = parse(c.body, 'alive');
+      if (data?.agent !== agent) continue;
+      if (Number(data.ts) > after) return data;
+    }
+    return null;
+  }
+
+  /**
+   * Check whether an issue/PR has any GitHub comment within the timeout window.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Issue or PR number.
+   * @param {number} timeout - Maximum age in ms for activity to be considered recent.
+   * @returns {Promise<boolean>}
+   */
+  async hasRecentActivity(repo, number, timeout) {
+    const comments = await this.hub.comments(repo, number);
+    const cutoff = Date.now() - timeout;
+    return comments.some(function recent(c) {
+      return new Date(c.created_at).getTime() > cutoff;
+    });
   }
 
   // ── Optimistic Claim ─────────────────────────────────

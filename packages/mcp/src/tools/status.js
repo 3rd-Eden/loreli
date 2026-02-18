@@ -21,12 +21,12 @@ export default {
       if (args.repo) check.repo(args.repo);
 
       // When the user explicitly requests a repo but hub is not initialized,
-      // tell them to run bootstrap. This matches the pattern in start_work
+      // tell them to run start. This matches the pattern in start_work
       // and start_planning. We only guard on args.repo (explicit request),
-      // not ctx.repo (set during bootstrap) — agent/storage status still
+      // not ctx.repo (set during start) — agent/storage status still
       // works without GitHub.
       if (args.repo && !ctx.hub) {
-        return { content: [{ type: 'text', text: 'Run bootstrap first to initialize the hub.' }], isError: true };
+        return { content: [{ type: 'text', text: 'Run start first to initialize the hub.' }], isError: true };
       }
 
       const repo = args.repo ?? ctx.repo;

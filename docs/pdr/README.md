@@ -10,7 +10,7 @@ Every proposed solution honors these Loreli principles:
 - **MCP tools are the agent interface** — agents interact through Loreli's MCP tool surface, not direct CLI
 - **Deny hooks enforce boundaries** — agents operate within controlled tool surfaces
 - **Open source mindset** — reuse existing packages, extract reusable features into new packages
-- **Idempotent bootstrap** — discover what exists, scaffold what's missing, safe to re-run
+- **Idempotent start** — discover what exists, scaffold what's missing, safe to re-run
 - **Cross-provider adversarial review** — yin/yang pairing creates quality checks
 - **No mocks** — test against real implementations and public APIs
 - **Themed identity** — agents have distinct identities for attribution and auditability

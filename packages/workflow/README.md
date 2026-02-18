@@ -131,6 +131,88 @@ Send a rendered prompt to an agent. Renders this workflow's template and dispatc
 | `agent` | `Agent` | Target agent |
 | `vars` | `object` | Template variables |
 
+### Proof-of-Life Methods
+
+These methods implement the distributed coordination protocol. Workflows use them to verify whether foreign agents (from other orchestrator instances) are still alive before evicting their claims.
+
+#### `workflow.requestProofOfLife(repo, number, agent)` → Promise\<void\>
+
+Post an invisible proof-of-life request marker on an issue or PR. The request embeds a timestamp and the target agent's name as a machine-readable HTML comment.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `repo` | `string` | Repository in "owner/name" format |
+| `number` | `number` | Issue or PR number |
+| `agent` | `string` | Name of the agent being checked |
+
+#### `workflow.respondProofOfLife(repo, number, identity, role, verdict)` → Promise\<void\>
+
+Post a themed alive response with an embedded machine-readable marker. The response includes the agent's identity branding and the health check result.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `repo` | `string` | Repository in "owner/name" format |
+| `number` | `number` | Issue or PR number |
+| `identity` | `Identity` | Agent identity for hub scoping and branding |
+| `role` | `string` | Agent role for hub scoping |
+| `verdict` | `object` | Health check result: `{ alive, status, details, outputLength? }` |
+
+#### `workflow.findProofOfLifeRequest(repo, number, agent)` → Promise\<object|null\>
+
+Find a pending proof-of-life request for a specific agent by scanning comments for `proof-of-life` markers.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `repo` | `string` | Repository in "owner/name" format |
+| `number` | `number` | Issue or PR number |
+| `agent` | `string` | Agent name to search for |
+
+**Returns**: `{ agent, ts }` or `null` if no request exists.
+
+#### `workflow.findAliveResponse(repo, number, agent, after)` → Promise\<object|null\>
+
+Find an alive response for a specific agent posted after a given timestamp.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `repo` | `string` | Repository in "owner/name" format |
+| `number` | `number` | Issue or PR number |
+| `agent` | `string` | Agent name to search for |
+| `after` | `number` | Only match responses with timestamp greater than this epoch ms |
+
+**Returns**: `{ agent, ts, status }` or `null` if no matching response exists.
+
+#### `workflow.hasRecentActivity(repo, number, timeout)` → Promise\<boolean\>
+
+Check whether an issue or PR has any GitHub comment within the timeout window.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `repo` | `string` | Repository in "owner/name" format |
+| `number` | `number` | Issue or PR number |
+| `timeout` | `number` | Maximum age in ms for activity to be considered recent |
+
+**Returns**: `true` if any comment was posted within the timeout window.
+
+### `responder(orchestrator, hub)` → Function
+
+Factory that creates the proof-of-life reactor handler. The handler scans all open `loreli`-labeled issues and PRs for proof-of-life request markers targeting agents in the local orchestrator's agents map, runs `health()` checks, and posts themed alive responses.
+
+Registered once during start and runs on every reactor tick. Ignores requests for agents not in the local map — only the managing orchestrator responds.
+
+```js
+import { responder } from 'loreli/workflow';
+
+orchestrator.register('proof-of-life', responder(orchestrator, hub));
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `orchestrator` | `Orchestrator` | Orchestrator with `agents` map and `health()` method |
+| `hub` | `BaseHub` | GitHub hub for reading/posting comments |
+
+**Returns**: `async function(repo)` — Reactor handler.
+
 ## Errors
 
 | Error | When | Resolution |
@@ -140,6 +222,6 @@ Send a rendered prompt to an agent. Renders this workflow's template and dispatc
 
 ## Scope Boundary
 
-**In scope**: Role-based agent filtering, prompt template rendering, reactor/event registration contracts, demand signals for scaling, optimistic claim protocol.
+**In scope**: Role-based agent filtering, prompt template rendering, reactor/event registration contracts, demand signals for scaling, optimistic claim protocol, proof-of-life coordination protocol.
 
 **Out of scope**: Agent lifecycle (orchestrator), GitHub API calls (hub), process management (tmux), agent spawning (handled centrally by `orchestrator.scale()`).

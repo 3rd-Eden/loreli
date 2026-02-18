@@ -453,7 +453,7 @@ describe('loreli/hub', function loreliHub() {
       it('lists existing labels in the repo', async function listLabels() {
         const list = await h.labels(TEST_REPO);
         assert.ok(Array.isArray(list));
-        // The test repo always has labels (bootstrap ensures loreli, role:* labels)
+        // The test repo always has labels (start ensures loreli, role:* labels)
         assert.ok(list.length > 0, 'Test repo should have at least one label');
         assert.equal(typeof list[0].name, 'string');
         assert.equal(typeof list[0].color, 'string');

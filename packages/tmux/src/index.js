@@ -226,7 +226,7 @@ export class Tmux {
    *
    * Only acts on sessions not owned by this instance. Owned sessions
    * are left untouched — this prevents accidental self-destruction
-   * during a bootstrap re-run within the same process.
+   * during a start re-run within the same process.
    *
    * @param {string} name - Session name to reap.
    * @returns {Promise<{killed: boolean, panes: number}>} Whether the

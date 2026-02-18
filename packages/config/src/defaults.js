@@ -93,6 +93,9 @@ export default {
   agents: {
     disallowedTools: ['gh', 'curl']
   },
+  proofOfLife: {
+    timeout: ms('5m')
+  },
   cleanup: {
     retention: ms('12h'),
     autoprune: true

@@ -1,12 +1,12 @@
 # loreli/config
 
-Centralized configuration for Loreli. Reads `loreli.yml` from target repositories, merges with bootstrap parameters and environment variables, and provides typed defaults for every configurable value in the system.
+Centralized configuration for Loreli. Reads `loreli.yml` from target repositories, merges with start parameters and environment variables, and provides typed defaults for every configurable value in the system.
 
 ## How It Works
 
 ```mermaid
 flowchart TD
-  BP["Bootstrap Params"] --> Merge["Config.merge()"]
+  BP["Start Params"] --> Merge["Config.merge()"]
   YML["loreli.yml (repo)"] --> Load["Config.load()"]
   Load --> Resolve["Config.get(path)"]
   Merge --> Resolve
@@ -19,7 +19,7 @@ flowchart TD
 
 Config values are resolved through four layers, highest priority first:
 
-1. **Bootstrap tool params** -- explicit per-invocation overrides via `config.merge()`
+1. **Start tool params** -- explicit per-invocation overrides via `config.merge()`
 2. **`loreli.yml`** -- repo-level config read via `hub.read()` during `config.load()`
 3. **Environment variables** -- shell env and `.env` file (via `loadEnv()`)
 4. **Built-in defaults** -- hardcoded in `defaults.js`
@@ -34,7 +34,7 @@ Creates a config instance with empty layers. All `get()` calls return built-in d
 
 Read `loreli.yml` from the target repo root via `hub.read()`. Returns `true` if the file was found, `false` otherwise. When the file is missing, defaults apply gracefully.
 
-The following example demonstrates loading config from a repo, which is the first step in bootstrap:
+The following example demonstrates loading config from a repo, which is the first step in start:
 
 ```js
 import { Config } from 'loreli/config';
@@ -48,7 +48,7 @@ const found = await config.load(hub, 'owner/repo');
 
 Apply a plain object on top of all other layers. Nested objects are shallow-merged one level deep. Values are validated through the schema -- invalid types are silently discarded.
 
-The following example shows how bootstrap params override file-level config:
+The following example shows how start params override file-level config:
 
 ```js
 config.merge({ theme: 'pokemon', reviewers: ['alice'] });
@@ -74,7 +74,7 @@ Serialize the fully resolved config to a plain object, walking every default key
 
 ### `config.found` -> `boolean`
 
-Whether `loreli.yml` was found during the last `load()` call. Used by bootstrap to decide if the file needs scaffolding.
+Whether `loreli.yml` was found during the last `load()` call. Used by start to decide if the file needs scaffolding.
 
 ### `loadEnv(path?)` -> `boolean`
 
@@ -106,7 +106,7 @@ const found = loadEnv('/path/to/project/.env.test');
 
 ## `loreli.yml` Schema
 
-This file lives in the **target repository** root (the repo agents work on). It is scaffolded by bootstrap if absent.
+This file lives in the **target repository** root (the repo agents work on). It is scaffolded by start if absent.
 
 ```yaml
 # loreli.yml — repo-level orchestration config
@@ -175,10 +175,14 @@ timeouts:
   shutdown: 60000            # 1 min — graceful shutdown before force kill
   poll: 2000                 # poll interval during shutdown
 
+# --- Proof of Life ---
+proofOfLife:
+  timeout: 5m                  # how long to wait for alive response before evicting foreign claims
+
 # --- Cleanup ---
 cleanup:
   retention: 12h               # prune sessions older than this
-  autoprune: true              # run at bootstrap
+  autoprune: true              # run at start
 
 # --- Logging ---
 log:
@@ -228,8 +232,9 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `log.level` | `info` | Console log level |
 | `log.maxSize` | `10485760` | Max log file size (bytes) |
 | `log.maxFiles` | `3` | Rotated log file count |
+| `proofOfLife.timeout` | `300000` | Proof-of-life response timeout (ms, default 5m) |
 | `cleanup.retention` | `43200000` | Prune sessions older than this (ms, default 12h) |
-| `cleanup.autoprune` | `true` | Run prune at bootstrap |
+| `cleanup.autoprune` | `true` | Run prune at start |
 | `tmux.session` | `loreli` | Tmux session name |
 | `tmux.capture` | `500` | Pane capture history lines |
 

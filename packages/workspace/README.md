@@ -2,7 +2,7 @@
 
 Agent environment lifecycle management. Handles local filesystem preparation for CLI-backed agents — creating working directories, scaffolding MCP configs, managing git worktrees, and cleaning up after agent removal.
 
-This package owns the **local** side of agent environments. It does NOT handle remote GitHub scaffolding (that's bootstrap's concern). The distinction: workspace prepares the agent's machine-local working directory; bootstrap scaffolds files in the GitHub repository.
+This package owns the **local** side of agent environments. It does NOT handle remote GitHub scaffolding (that's start's concern). The distinction: workspace prepares the agent's machine-local working directory; start scaffolds files in the GitHub repository.
 
 ## Research Findings
 
@@ -119,7 +119,7 @@ await clean('optimus-0');
 
 Remove workspaces that do not belong to the current session. Reads the `.loreli/session` marker inside each `loreli-*` directory under the workspace root. Workspaces whose marker does not match `sessionId` — or that have no marker (legacy) — are removed. Non-loreli directories are left untouched.
 
-Called automatically at bootstrap when `cleanup.autoprune` is `true`.
+Called automatically at start when `cleanup.autoprune` is `true`.
 
 ```js
 import { prune } from 'loreli/workspace';

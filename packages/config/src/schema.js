@@ -184,6 +184,14 @@ export function validate(raw) {
     if (Object.keys(agents).length) out.agents = agents;
   }
 
+  if (raw.proofOfLife && typeof raw.proofOfLife === 'object') {
+    out.proofOfLife = {};
+    const t = raw.proofOfLife.timeout;
+    if (t != null) {
+      try { out.proofOfLife.timeout = typeof t === 'number' ? t : ms(t); } catch { /* invalid — falls to default */ }
+    }
+  }
+
   if (raw.cleanup && typeof raw.cleanup === 'object') {
     out.cleanup = {};
     const ret = raw.cleanup.retention;

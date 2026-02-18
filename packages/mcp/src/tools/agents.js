@@ -128,7 +128,7 @@ export default {
       }];
 
       try {
-        // Ensure model-specific labels exist (model labels are not known at bootstrap)
+        // Ensure model-specific labels exist (model labels are not known at start)
         if (ctx.hub && repo && ctx.config?.get?.('labels.track') !== false) {
           await ctx.hub.ensure(repo, definitions(identity.labels(role)));
           // Labels are idempotent — no meaningful undo needed

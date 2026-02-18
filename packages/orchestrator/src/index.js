@@ -118,15 +118,24 @@ export class Orchestrator extends EventEmitter {
     this.takenNames = new Set();
 
     /**
+     * Agents we've removed locally (killed or shut down). Used to
+     * distinguish "we killed this agent" from "a foreign orchestrator
+     * owns this agent" during proof-of-life decisions.
+     *
+     * @type {Set<string>}
+     */
+    this._removed = new Set();
+
+    /**
      * MCP server reference for internal LLM sampling.
-     * Wired during bootstrap via `ctx.orchestrator._server = ctx.server?.server`.
+     * Wired during start via `ctx.orchestrator._server = ctx.server?.server`.
      *
      * @type {object|null}
      */
     this._server = null;
 
     /**
-     * Registered workflows by role. Populated during bootstrap so
+     * Registered workflows by role. Populated during start so
      * scale() can collect demand signals from each workflow.
      *
      * @type {Map<string, object>}
@@ -367,6 +376,7 @@ export class Orchestrator extends EventEmitter {
 
     this.agents.delete(name);
     this._lastActivity.delete(name);
+    this._removed.add(name);
     this.identityRegistry.release(agent.identity);
     log.info(`agent shut down: ${name}`);
 
@@ -407,6 +417,7 @@ export class Orchestrator extends EventEmitter {
 
     this.agents.delete(name);
     this._lastActivity.delete(name);
+    this._removed.add(name);
     this.identityRegistry.release(agent.identity);
 
     this.emit('removed', { name, reason: 'killed', agent });
@@ -517,6 +528,41 @@ export class Orchestrator extends EventEmitter {
     } catch { return null; }
   }
 
+  // ── Health ───────────────────────────────────────────
+
+  /**
+   * Multi-signal health assessment for a named agent.
+   *
+   * Evaluates: tmux/process liveness, agent state machine, activity
+   * recency (last orchestrator interaction), and captured output length.
+   *
+   * @param {string} name - Agent identity name.
+   * @returns {Promise<{alive: boolean, status: string, details: string, outputLength?: number}>}
+   */
+  async health(name) {
+    const agent = this.agents.get(name);
+    if (!agent) return { alive: false, status: 'not-found', details: `agent ${name} not registered` };
+
+    if (agent.state === 'dormant')
+      return { alive: false, status: 'unhealthy', details: `agent ${name} is dormant` };
+
+    const paneAlive = await agent.alive();
+    if (!paneAlive)
+      return { alive: false, status: 'unhealthy', details: `agent ${name} pane is dead` };
+
+    const output = await agent.capture().catch(function noop() { return ''; });
+    const outputLength = output.length;
+
+    const lastTs = this._lastActivity.get(name);
+    if (lastTs) {
+      const elapsed = Date.now() - new Date(lastTs).getTime();
+      if (elapsed > this.stallTimeout)
+        return { alive: true, status: 'unhealthy', details: `agent ${name} activity is stale (${Math.round(elapsed / 1000)}s)`, outputLength };
+    }
+
+    return { alive: true, status: 'healthy', details: `agent ${name} is active`, outputLength };
+  }
+
   // ── Scaling ──────────────────────────────────────────
 
   /**
@@ -584,7 +630,8 @@ export class Orchestrator extends EventEmitter {
 
       const { role } = signal;
       const roleCap = maxPerRole[role] ?? Infinity;
-      const current = signal.supply;
+      const current = [...this.agents.values()]
+        .filter(function liveRole(a) { return a.role === role && a.state !== 'dormant'; }).length;
 
       // Per-role cap
       if (current >= roleCap) {

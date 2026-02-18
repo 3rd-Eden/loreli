@@ -155,7 +155,7 @@ Codex reads `GITHUB_TOKEN` from the shell environment. Set it in your shell prof
 
 ### 5. Prepare Your Repository
 
-Before Loreli can orchestrate work on a repo, three things need to be in place: GitHub Discussions enabled, a "Loreli" discussion category, and a bootstrap run.
+Before Loreli can orchestrate work on a repo, three things need to be in place: GitHub Discussions enabled, a "Loreli" discussion category, and a start run.
 
 **Step 1: Enable GitHub Discussions**
 
@@ -177,21 +177,21 @@ Loreli uses a dedicated discussion category for planning. GitHub's API does not 
    - **Discussion Format**: Open-ended discussion
 5. Click **Create**
 
-**Step 3: Bootstrap the repository**
+**Step 3: Start the repository**
 
-With your MCP client connected, call the `bootstrap` tool:
+With your MCP client connected, call the `start` tool:
 
 ```
-bootstrap({ repo: "owner/repo-name" })
+start({ repo: "owner/repo-name" })
 ```
 
 Or from the CLI:
 
 ```bash
-loreli tools bootstrap --repo owner/repo-name
+loreli tools start --repo owner/repo-name
 ```
 
-Bootstrap is idempotent — safe to re-run at any time. It discovers existing files and only creates what's missing. Here's what it does:
+Start is idempotent — safe to re-run at any time. It discovers existing files and only creates what's missing. Here's what it does:
 
 | Action | Details |
 |--------|---------|
@@ -202,7 +202,7 @@ Bootstrap is idempotent — safe to re-run at any time. It discovers existing fi
 | **Updates .gitignore** | Adds rules for `.loreli/`, `.claude/`, `.cursor/hooks.json` |
 | **Starts reactor** | Begins the orchestration loop that watches for work |
 
-After bootstrap, you'll see a summary of the session, detected backends, review strategy, and any files that were scaffolded.
+After start, you'll see a summary of the session, detected backends, review strategy, and any files that were scaffolded.
 
 ### 6. Your First Run
 
@@ -294,7 +294,7 @@ The monorepo is structured as internal packages exposed via Node.js `exports` (e
 
 ## Agent Workflow
 
-Bootstrap starts the reactor loop automatically. Once bootstrapped, the system is fully reactive — agents are spawned on demand when work appears on GitHub and reaped when idle. Any machine running a Loreli MCP is part of the distributed system.
+Start starts the reactor loop automatically. Once started, the system is fully reactive — agents are spawned on demand when work appears on GitHub and reaped when idle. Any machine running a Loreli MCP is part of the distributed system.
 
 ```mermaid
 sequenceDiagram
@@ -305,7 +305,7 @@ sequenceDiagram
     participant R as Review Agent
     participant GH as GitHub
 
-    User->>L: bootstrap(repo)
+    User->>L: start(repo)
     L->>GH: discover + scaffold
     Note over Orch: Reactor starts (60s tick)
     User->>GH: Create issue with loreli label
@@ -327,7 +327,7 @@ sequenceDiagram
     Note over Orch: Next tick — repeat
 ```
 
-1. **Bootstrap** — Point Loreli at a GitHub repo. It discovers existing files, scaffolds any missing ones, and starts the reactor loop. This is idempotent — safe to re-run. Starting the MCP means joining the distributed system.
+1. **Start** — Point Loreli at a GitHub repo. It discovers existing files, scaffolds any missing ones, and starts the reactor loop. This is idempotent — safe to re-run. Starting the MCP means joining the distributed system.
 2. **Reactive dispatch** — The reactor tick (every 60s) checks for unclaimed `loreli`-labeled issues. When work is found and no agents are available, an action agent is auto-spawned. Humans or agents can call `add_agent` for additional capacity.
 3. **Action** — Action agents claim issues (first-comment-wins), create git worktree branches, implement work, and open PRs. One-shot backends (Codex) have output relayed via the orchestrator.
 4. **Review** — Cross-provider reviewers (OpenAI vs Anthropic) are auto-enlisted when PRs appear. Feedback loops iterate until dual sign-off is reached.
@@ -353,7 +353,7 @@ When cross-provider review isn't possible (e.g., only `cursor-agent` is availabl
 
 ## Configuration
 
-Each target repository can have a `loreli.yml` in its root. If absent, bootstrap scaffolds a default one with all options documented.
+Each target repository can have a `loreli.yml` in its root. If absent, start scaffolds a default one with all options documented.
 
 ```yaml
 # loreli.yml — key settings
@@ -392,7 +392,7 @@ Config values are resolved through four layers (highest priority first):
 
 ```mermaid
 flowchart LR
-  BP["Bootstrap Params"] --> YML["loreli.yml"]
+  BP["Start Params"] --> YML["loreli.yml"]
   YML --> ENV["Env Vars"]
   ENV --> DEF["Built-in Defaults"]
 ```
@@ -445,6 +445,78 @@ When `theme` is set to a list of themes in `loreli.yml`, Loreli picks one at ran
 
 When cross-provider review isn't possible, the system falls back to cross-model, then fresh-instance review.
 
+## Distributed Coordination
+
+Multiple Loreli MCP instances can run against the same repository simultaneously. GitHub is the single source of truth — there are no local coordination files or locks. The proof-of-life system prevents duplicate work when an orchestrator restarts or crashes.
+
+### The Problem
+
+When orchestrator A crashes while its agents hold claims on issues or PRs, orchestrator B (started later or running in parallel) sees those claims but has no local record of the agents. Without coordination, B would either:
+- **Evict immediately** — releasing claims and causing duplicate work if A's agents are still alive
+- **Wait forever** — never reclaiming work from genuinely dead agents
+
+### Proof-of-Life Protocol
+
+Loreli uses an on-demand request-response protocol via GitHub comments to verify agent liveness across orchestrators. No constant heartbeat — requests are only posted when a foreign claim is detected.
+
+```mermaid
+sequenceDiagram
+    participant B as Orchestrator B
+    participant GH as GitHub
+    participant A as Orchestrator A
+
+    B->>GH: Detects claim by agent unknown to B
+    Note over B: Check recent GitHub activity first
+    alt recent activity found
+        Note over B: Skip — agent is probably alive
+    else no recent activity
+        B->>GH: Post proof-of-life request marker
+        Note over A: Reactor tick detects request
+        A->>A: Run health(agent) check
+        A->>GH: Post alive response (healthy/unhealthy)
+        B->>GH: Read alive response on next tick
+        alt alive response found
+            Note over B: Skip — agent confirmed alive
+        else no response within timeout
+            B->>GH: Release claim, dispatch new agent
+        end
+    end
+```
+
+The protocol uses invisible HTML comment markers (`proof-of-life` and `alive`) that don't clutter the visible GitHub conversation.
+
+### Four-Gate Eviction
+
+Before evicting a foreign agent's claim, the detecting workflow runs four checks in order:
+
+1. **Local removal check** — Was this agent killed by our own stall detection? If yes, evict immediately (no network call needed).
+2. **Recent activity check** — Has anyone commented on this issue/PR within the `proofOfLife.timeout` window? If yes, the agent is likely alive.
+3. **Existing request check** — Is there already a pending proof-of-life request? If yes, check for a response or wait for the timeout.
+4. **Post request** — No activity and no pending request → post a new proof-of-life request and wait until the next reactor tick.
+
+### Health Check
+
+The `health()` method on the orchestrator evaluates multiple signals when responding to a proof-of-life request:
+
+| Signal | Check | Result |
+|--------|-------|--------|
+| **Process** | Is the tmux pane alive? | `unhealthy` if dead |
+| **State** | Is the agent dormant? | `unhealthy` if dormant |
+| **Activity** | Last orchestrator interaction within stall timeout? | `unhealthy` if stale |
+| **Output** | Captured terminal output length | Included for diagnostics |
+
+### Configuration
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `proofOfLife.timeout` | `5m` | How long to wait for an alive response before evicting |
+
+```yaml
+# loreli.yml
+proofOfLife:
+  timeout: 5m    # time window for proof-of-life responses
+```
+
 ## Label Tracking
 
 Every agent-created artifact (issue, PR, or discussion) gets labeled for tracking and attribution:
@@ -458,7 +530,7 @@ Every agent-created artifact (issue, PR, or discussion) gets labeled for trackin
 | `loreli:approved` | `loreli:approved` | Plan or PR approved |
 | `loreli:changes-requested` | `loreli:changes-requested` | Revision required |
 
-Bootstrap creates base labels (`loreli`, `loreli:planner`, `loreli:action`, `loreli:reviewer`, etc.), and `add_agent` ensures model-specific labels exist. Set `labels.track: false` in `loreli.yml` to disable label tracking. Use `labels.extra` to add custom labels to all agent artifacts.
+Start creates base labels (`loreli`, `loreli:planner`, `loreli:action`, `loreli:reviewer`, etc.), and `add_agent` ensures model-specific labels exist. Set `labels.track: false` in `loreli.yml` to disable label tracking. Use `labels.extra` to add custom labels to all agent artifacts.
 
 ## Machine-Readable Markers
 
@@ -470,7 +542,7 @@ Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed m
 
 | Tool | Description |
 |------|-------------|
-| `bootstrap` | Initialize repo — discover/scaffold files, MCP configs, labels, load config, create session |
+| `start` | Initialize repo — discover/scaffold files, MCP configs, labels, load config, create session |
 | `environment` | Report tmux, backends, providers, review strategy |
 | `add_agent` | Spawn agent with identity, backend, model, role |
 | `agents` | Query agent team — `list` all agents or `check` health of one/all |

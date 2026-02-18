@@ -72,14 +72,14 @@ Each role handoff drops information that was available to the preceding role:
 
 ### Fixed workflow order
 
-The reactor handler chain is registered at bootstrap in `packages/mcp/src/tools/bootstrap.js` (lines 238-269):
+The reactor handler chain is registered at start in `packages/mcp/src/tools/start.js` (lines 238-269):
 
 1. Review handlers: `scan`, `forward`, `land` (lines 239-244)
 2. Planner handlers: `unblock`, `revise`, `review`, `promote`, `link` (lines 247-252)
 3. Action handlers: `dispatch` (lines 255-260)
 4. Global: `reap` (lines 265-269)
 
-This order is fixed at code level. `loreli.yml` cannot change the handler set, order, or enable/disable individual handlers. There is no mechanism for a repository to define a review-only workflow (skip planning) or a plan-only workflow (no action dispatch). Every bootstrapped repository runs the full handler chain.
+This order is fixed at code level. `loreli.yml` cannot change the handler set, order, or enable/disable individual handlers. There is no mechanism for a repository to define a review-only workflow (skip planning) or a plan-only workflow (no action dispatch). Every started repository runs the full handler chain.
 
 ### Limited observability
 
@@ -119,7 +119,7 @@ The action workflow assigns issues to agents via round-robin (`packages/action/s
 - **MCP tools are the agent interface**: Outcome events are emitted by the orchestrator and workflow packages, not by agents. Agents continue to communicate through GitHub via MCP tools. The outcome protocol is an orchestrator-side observability mechanism.
 - **No mocks**: Tests for retry policies must exercise real failure scenarios (e.g. hub calls that return 409). Tests for checkpointing must verify actual file persistence and hydration.
 - **Open source mindset**: Retry policies, event emission, and checkpoint serialization should be extracted into focused utility packages if their scope warrants reuse.
-- **Idempotent bootstrap**: Checkpoint hydration on restart must be idempotent — re-running bootstrap with an existing checkpoint must produce the same state as the original session.
+- **Idempotent start**: Checkpoint hydration on restart must be idempotent — re-running start with an existing checkpoint must produce the same state as the original session.
 
 ## Proposed Solution
 
@@ -135,7 +135,7 @@ await this.checkpoint.save('review', {
   evictedRounds: Object.fromEntries(this._evictedRounds)
 });
 
-// On bootstrap hydration:
+// On start hydration:
 const state = await this.checkpoint.load('review');
 if (state) {
   this._watched = new Map(Object.entries(state.watched));
@@ -234,7 +234,7 @@ workflow:
     review: true       # Default
 ```
 
-In bootstrap, skip handler registration for disabled workflow groups:
+In start, skip handler registration for disabled workflow groups:
 
 ```js
 if (ctx.config?.get?.('workflow.handlers.review') !== false && ctx.review && ctx.orchestrator) {
@@ -294,7 +294,7 @@ Implement in `reap()` and the action workflow. `first_success`: when any agent's
 
 ## Effort Estimate
 
-**L** — 8 requirements spanning orchestrator, all 3 workflow packages, config schema, session/checkpoint storage, and prompt templates. Requirements are individually small (S-M each) but the breadth is wide. Recommended implementation order: R3/R7 (events — enables observability immediately), R1 (checkpoint — highest impact on resilience), R2 (retry — reduces failure rate), R4 (context enrichment — prompt-level change), R5 (model config — schema change), R6 (handler config — bootstrap change), R8 (join policies — least urgent). Estimated 2-3 weeks.
+**L** — 8 requirements spanning orchestrator, all 3 workflow packages, config schema, session/checkpoint storage, and prompt templates. Requirements are individually small (S-M each) but the breadth is wide. Recommended implementation order: R3/R7 (events — enables observability immediately), R1 (checkpoint — highest impact on resilience), R2 (retry — reduces failure rate), R4 (context enrichment — prompt-level change), R5 (model config — schema change), R6 (handler config — start change), R8 (join policies — least urgent). Estimated 2-3 weeks.
 
 ## Open Questions
 

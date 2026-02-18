@@ -38,7 +38,7 @@ No config keys related to quality grades, golden principles, gardening cadence, 
 
 ## Requirements
 
-1. **R1: Golden principles artifact** — Target repos must have a place to encode opinionated, mechanical rules that keep the codebase consistent. Bootstrap should scaffold a `docs/golden-principles.md` (or similar) that lists the project's invariants. These are not style guides — they are enforceable, scannable rules.
+1. **R1: Golden principles artifact** — Target repos must have a place to encode opinionated, mechanical rules that keep the codebase consistent. Start should scaffold a `docs/golden-principles.md` (or similar) that lists the project's invariants. These are not style guides — they are enforceable, scannable rules.
 
 2. **R2: Gardener agent role** — Loreli must support a `gardener` role that can be dispatched to scan the codebase for deviations from golden principles and open targeted fix-up PRs.
 
@@ -141,7 +141,7 @@ mechanical rule that can be verified by scanning code.
 ### Integration with existing workflows
 
 - **Review `land()` handler**: After merging a PR, increment a counter. When the counter reaches `gardening.merge_threshold`, dispatch a gardening cycle.
-- **New MCP tool `start_gardening`**: Manually trigger a gardening cycle. Uses the same bootstrap/add_agent/dispatch pattern as planning and work.
+- **New MCP tool `start_gardening`**: Manually trigger a gardening cycle. Uses the same start/add_agent/dispatch pattern as planning and work.
 - **Label tracking**: Gardening PRs get `loreli:gardener` label for filtering and dedup.
 
 ## Alternatives Considered
