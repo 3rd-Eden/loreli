@@ -56,33 +56,21 @@ export class CodexBackend extends CliAgent {
   }
 
   /**
-   * Spawn the Codex CLI in a tmux pane.
+   * Spawn a bare shell pane for the Codex agent.
    *
-   * Writes the full command to a launcher script to avoid `tmux send-keys`
-   * length limitations — Codex commands include inline MCP config flags
-   * that easily exceed terminal line buffers.
-   *
-   * Uses the safe oneshot pattern: launch a bare `/bin/sh`, set
-   * `remain-on-exit`, then send a short `sh script.sh` command.
+   * Does NOT run `codex exec` yet — Codex is one-shot and requires a
+   * prompt. The pane stays alive as an idle shell until {@link send}
+   * provides a task. This prevents "No prompt provided" exits and
+   * avoids the rapid-death detection marking Codex as degraded
+   * before the orchestrator has a chance to dispatch work.
    *
    * @returns {Promise<void>}
    */
   async spawn() {
-    const cmd = this._shell(`exec ${this.command}`, this._env);
-    const dir = join(this.cwd, '.loreli');
-    await mkdir(dir, { recursive: true });
-    const script = join(dir, `launch-${this.identity?.name ?? 'codex'}.sh`);
-    await writeFile(script, `#!/bin/sh\n${cmd}\n`, { mode: 0o755 });
-
     this.paneId = await this._launch('/bin/sh');
     await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
-    // `exec` replaces the parent shell so the pane's PID becomes the
-    // script's process. When codex exits, pane_dead=1 and relay()
-    // detects completion. Without exec, the parent shell survives
-    // and alive() never returns false.
-    await this.tmux.send(this.paneId, `exec sh '${script}'`);
 
-    log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
+    log.info(`spawned ${this.identity?.name ?? '?'} in pane ${this.paneId} (awaiting task)`);
     this.transition('spawned');
   }
 
@@ -92,9 +80,9 @@ export class CodexBackend extends CliAgent {
    * One-shot backends can't receive messages via tmux send-keys after
    * the initial command exits. Each send():
    *  1. Writes the prompt to a file in the cwd
-   *  2. Kills the old pane (previous codex already exited)
-   *  3. Builds an inline command and spawns a fresh tmux window
-   *  4. Pipes the prompt file via stdin (avoids shell injection)
+   *  2. Reuses the existing pane if alive (first call after spawn),
+   *     or creates a fresh pane if the previous codex process exited
+   *  3. Pipes the prompt file via stdin (avoids shell injection)
    *
    * Using `- < file` instead of `"$(cat file)"` prevents expansion
    * of special characters like `$(whoami)` in the prompt text.
@@ -111,26 +99,21 @@ export class CodexBackend extends CliAgent {
     const file = join(dir, `prompt-${Date.now()}.md`);
     await writeFile(file, message, 'utf8');
 
-    try { await this.tmux.killPane(this.paneId); } catch { /* may already be dead */ }
-
-    // Stdin piping: `codex exec ... - < file` reads prompt from stdin.
-    // Safe from shell injection — file content is never interpolated.
     const cmd = this._shell(`exec ${this.command} - < '${file}'`, this._env);
-    log.info(`${this.identity?.name ?? '?'} re-sending via ${file}`);
 
-    // Write full command to launcher script to avoid tmux send-keys
-    // length limitations — the command with env exports and -c flags
-    // easily exceeds terminal line buffers.
     const script = join(dir, `launch-${this.identity?.name ?? 'codex'}.sh`);
     await writeFile(script, `#!/bin/sh\n${cmd}\n`, { mode: 0o755 });
 
-    // Safe oneshot pattern: bare shell, set remain-on-exit, then send.
-    // Uses _launch() instead of tmux.window() because killing the old
-    // pane may have destroyed the last window in the session — _launch
-    // recreates the session when needed.
-    this.paneId = await this._launch('/bin/sh');
-    await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
-    // exec replaces parent shell — pane dies when codex exits
+    // Reuse the idle shell pane from spawn() when it's still alive.
+    // On subsequent sends the previous codex process has exited and
+    // the pane is dead — create a fresh one.
+    const live = await this.alive();
+    if (!live) {
+      this.paneId = await this._launch('/bin/sh');
+      await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
+    }
+
+    log.info(`${this.identity?.name ?? '?'} sending via ${file}`);
     await this.tmux.send(this.paneId, `exec sh '${script}'`);
   }
 }

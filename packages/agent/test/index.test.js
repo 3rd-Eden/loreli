@@ -1301,7 +1301,7 @@ describe('loreli/agent', function loreliAgent() {
         'should not include LORELI_SESSION without context');
     });
 
-    it('spawn writes a launcher script to avoid tmux send-keys length limits', async function launcherScript(t) {
+    it('spawn creates a bare pane without running codex (awaits task)', async function spawnBarePane(t) {
       if (!Tmux.available()) { t.skip('tmux not available'); return; }
 
       const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-launch-'));
@@ -1312,11 +1312,36 @@ describe('loreli/agent', function loreliAgent() {
         });
         await a.spawn();
         assert.equal(a.state, 'spawned');
+        assert.ok(a.paneId, 'should have a tmux pane ID');
+
+        const alive = await a.alive();
+        assert.equal(alive, true, 'pane should be alive (bare shell waiting for task)');
+
+        await a.stop();
+      } finally {
+        await rm(tmpCwd, { recursive: true, force: true });
+      }
+    });
+
+    it('send writes a launcher script and runs codex with prompt', async function sendLauncherScript(t) {
+      if (!Tmux.available()) { t.skip('tmux not available'); return; }
+
+      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-send-'));
+      try {
+        const a = new CodexBackend({
+          identity: identity('codex-send', 0), role: 'action', cwd: tmpCwd,
+          session: SESSION
+        });
+        await a.spawn();
+        await a.send('test prompt');
 
         const files = await readdir(join(tmpCwd, '.loreli'));
         const scripts = files.filter(function isSh(f) { return f.endsWith('.sh'); });
-        assert.ok(scripts.some(function isLaunch(f) { return f.includes('launch-codex-launch'); }),
-          'should create a launcher script under .loreli/ with agent identity');
+        assert.ok(scripts.some(function isLaunch(f) { return f.includes('launch-codex-send'); }),
+          'send() should create a launcher script under .loreli/ with agent identity');
+
+        const prompts = files.filter(function isMd(f) { return f.endsWith('.md'); });
+        assert.ok(prompts.length > 0, 'send() should write prompt to a file');
 
         await a.stop();
       } finally {
