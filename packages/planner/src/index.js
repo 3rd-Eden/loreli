@@ -1,5 +1,7 @@
 import { join, dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import Mustache from 'mustache';
 import { Workflow } from 'loreli/workflow';
 import { Identity } from 'loreli/identity';
 import { mark, has, parse } from 'loreli/marker';
@@ -23,6 +25,14 @@ const PLAN_REVIEWER_TEMPLATE = join(__dirname, '..', 'prompts', 'plan-reviewer.m
  * @type {string}
  */
 const TIEBREAKER_TEMPLATE = join(__dirname, '..', 'prompts', 'tiebreaker-reviewer.md');
+
+/**
+ * Path to the classify-refs prompt template. Used by classifyRefs() to
+ * determine which issue/PR references are blockers vs informational.
+ *
+ * @type {string}
+ */
+const CLASSIFY_REFS_TEMPLATE = join(__dirname, '..', 'prompts', 'classify-refs.md');
 
 /**
  * Extract unique issue/PR number references from discussion comments.
@@ -56,19 +66,9 @@ async function classifyRefs(comments, refs, sampleFn) {
     return `${c.author}: ${c.body}`;
   }).join('\n');
 
-  const prompt = [
-    'Classify each GitHub issue/PR reference in the following discussion comments.',
-    'A "blocker" is a reference where the work CANNOT proceed until that issue/PR is resolved or merged.',
-    'An "informational" reference is mentioned for context, prior art, or background — not as a prerequisite.',
-    '',
-    'Comments:',
-    context,
-    '',
-    `References to classify: ${refs.map(function hash(n) { return '#' + n; }).join(', ')}`,
-    '',
-    'Respond with ONLY valid JSON: { "blockers": [numbers], "references": [numbers] }',
-    'Every reference must appear in exactly one array.'
-  ].join('\n');
+  const refList = refs.map(function hash(n) { return '#' + n; }).join(', ');
+  const template = await readFile(CLASSIFY_REFS_TEMPLATE, 'utf8');
+  const prompt = Mustache.render(template, { comments: context, refs: refList });
 
   try {
     const raw = await sampleFn(prompt);
@@ -863,7 +863,7 @@ export class PlannerWorkflow extends Workflow {
    * Flow:
    * 1. Scan for existing parent issue (loreli:parent label + marker)
    * 2. Deduplicate racing parents (keep lowest issue number)
-   * 3. Discover unlinked child issues (loreli-labeled, not parent)
+   * 3. Discover unlinked child issues (loreli-labeled, agent-stamped, not parent)
    * 4. Create parent if >= 2 children and no parent exists
    * 5. Link unlinked children via sub-issues API
    *
@@ -910,10 +910,12 @@ export class PlannerWorkflow extends Workflow {
       parent = parents[0];
     }
 
-    // Discover child issues: loreli-labeled open issues that are NOT the parent
+    // Discover child issues: agent-stamped loreli issues that are NOT the parent.
+    // The agent marker guards against human-created issues being linked as
+    // sub-issues — only issues promoted from plans carry the stamp.
     const all = await this.hub.issues(repo, { state: 'open', labels: ['loreli'] });
     const children = all.filter(function isChild(i) {
-      return !has(i.body, 'parent') && i.number !== parent?.number;
+      return has(i.body, 'agent') && !has(i.body, 'parent') && i.number !== parent?.number;
     });
 
     if (children.length < 2 && !parent) {
