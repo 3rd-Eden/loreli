@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\nMachinedramon has processed. {mentions} — human override requested.',
       '**Human review required**\n\nThe Digimon Emperor yields to mortal judgment. {mentions} — the merge gate awaits.'
     ]
+  },
+  council: {
+    name: 'Yggdrasil',
+    proofOfLife: [
+      'Yggdrasil queries **{agent}** — confirm your data integrity.',
+      'The Digital World demands a signal from **{agent}**.',
+      'Yggdrasil scans for **{agent}** — are you still processing?',
+      'The host computer requests proof of life from **{agent}**.',
+      'Yggdrasil\'s network pings **{agent}** — respond.',
+      'The Digital World watches. **{agent}**, confirm your status.',
+      'Yggdrasil detects silence from **{agent}** — report immediately.',
+      'The world-tree reaches out to **{agent}** — are you operational?',
+      'Yggdrasil demands an answer from **{agent}**.',
+      'A pulse from the Digital World — **{agent}**, are you intact?'
+    ],
+    signoffs: [
+      'The Digital World is in order.',
+      'Yggdrasil has computed.',
+      'Data integrity confirmed.',
+      'The world-tree watches.',
+      'Processing complete.'
+    ]
   }
 };

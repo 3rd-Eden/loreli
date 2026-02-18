@@ -137,7 +137,9 @@ These methods implement the distributed coordination protocol. Workflows use the
 
 #### `workflow.requestProofOfLife(repo, number, agent)` → Promise\<void\>
 
-Post an invisible proof-of-life request marker on an issue or PR. The request embeds a timestamp and the target agent's name as a machine-readable HTML comment.
+Post a themed proof-of-life request on an issue or PR. When the orchestrator has a `clientIdentity`, the comment includes a visible council-themed message (from the identity's theme) and is posted via a scoped hub (`hub.as(identity, 'orchestrator')`), which appends the orchestrator's signature. The machine-readable marker is embedded alongside the visible text.
+
+Falls back to an unscoped invisible marker when no `clientIdentity` is available.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|

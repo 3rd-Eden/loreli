@@ -54,7 +54,14 @@ export function display(model) {
  */
 
 /**
- * @typedef {{yang: FactionData, yin: FactionData}} ThemeData
+ * @typedef {object} CouncilData
+ * @property {string} name - The authority's name.
+ * @property {string[]} proofOfLife - Themed proof-of-life messages (use `{agent}` placeholder).
+ * @property {string[]} [signoffs] - Sign-off messages for council-level comments.
+ */
+
+/**
+ * @typedef {{yang: FactionData, yin: FactionData, council?: CouncilData}} ThemeData
  */
 
 /**
@@ -147,6 +154,16 @@ export function pick(value) {
 }
 
 /**
+ * Get the council authority name for a given theme.
+ *
+ * @param {string} theme - Theme name (e.g. 'transformers').
+ * @returns {string} Council name (e.g. 'The Allspark'), or 'Council' as fallback.
+ */
+export function council(theme) {
+  return themes[theme]?.council?.name ?? 'Council';
+}
+
+/**
  * Reverse mapping: given a provider, return the opposing provider.
  *
  * Native CLI providers oppose each other directly. The `cursor-*`
@@ -173,24 +190,28 @@ export class Identity {
   /**
    * @param {object} opts
    * @param {string} opts.name - Character name (e.g. 'optimus').
-   * @param {number} opts.instance - Instance counter.
+   * @param {number} [opts.instance] - Instance counter. Omit for singleton identities (e.g. council).
    * @param {string} opts.faction - Faction name (e.g. 'autobots').
    * @param {string} opts.provider - AI provider ('openai' | 'anthropic').
    * @param {string} opts.model - Model identifier.
    * @param {string} opts.theme - Theme name.
+   * @param {boolean} [opts.council] - Council identity — signoffs and proofOfLife read from the theme's council section.
    */
-  constructor({ name, instance, faction, provider, model, theme }) {
+  constructor({ name, instance, faction, provider, model, theme, council }) {
     /** @type {string} The raw character name without instance suffix. */
     this.character = name;
 
-    /** @type {number} Instance counter for this character. */
+    /** @type {number|undefined} Instance counter for this character. */
     this.instance = instance;
 
-    /** @type {string} Full identity name: `{character}-{instance}`. */
-    this.name = `${name}-${instance}`;
+    /** @type {string} Full identity name: `{character}-{instance}` or just `{character}` for council. */
+    this.name = instance != null ? `${name}-${instance}` : name;
 
-    /** @type {string} Faction name (e.g. 'autobots', 'decepticons'). */
+    /** @type {string} Faction name (e.g. 'autobots', 'decepticons', or council name). */
     this.faction = faction;
+
+    /** @type {boolean} Whether this is a council-level identity. */
+    this.council = council ?? false;
 
     /** @type {string} AI provider ('openai' | 'anthropic'). */
     this.provider = provider;
@@ -208,7 +229,7 @@ export class Identity {
    * @returns {object} Plain object representation.
    */
   toJSON() {
-    return {
+    const json = {
       name: this.name,
       character: this.character,
       instance: this.instance,
@@ -217,6 +238,8 @@ export class Identity {
       model: this.model,
       theme: this.theme
     };
+    if (this.council) json.council = true;
+    return json;
   }
 
   /**
@@ -245,6 +268,12 @@ export class Identity {
   signoff() {
     const data = themes[this.theme];
     if (!data) return `— **${this.name}**`;
+
+    if (this.council) {
+      const arr = data.council?.signoffs;
+      if (!arr?.length) return `— **${this.name}**`;
+      return arr[Math.floor(Math.random() * arr.length)];
+    }
 
     const faction = data[side(this.provider)];
     if (!faction?.signoffs?.length) return `— **${this.name}**`;
@@ -324,6 +353,25 @@ export class Identity {
 
     const index = Math.floor(Math.random() * arr.length);
     return arr[index].replace('{mentions}', mentions).replace('{name}', this.name);
+  }
+
+  /**
+   * Pick a random themed proof-of-life request message from the
+   * council (central authority) section of the theme.
+   *
+   * Reads from `council.proofOfLife` — not from a faction — because
+   * proof-of-life is an orchestrator-level action that transcends
+   * the yang/yin split.
+   *
+   * @param {string} agent - Name of the agent being checked.
+   * @returns {string} A themed proof-of-life request message.
+   */
+  proofOfLife(agent) {
+    const data = themes[this.theme];
+    const arr = data?.council?.proofOfLife;
+    if (!arr?.length) return `Requesting proof of life from **${agent}**`;
+    const index = Math.floor(Math.random() * arr.length);
+    return arr[index].replace('{agent}', agent);
   }
 
   /**

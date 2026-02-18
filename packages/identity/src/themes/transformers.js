@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\nThe conquerors have spoken. {mentions} — the final verdict is yours.',
       '**Human review required**\n\nDecepticon sign-off complete. {mentions} — deliver the final verdict.'
     ]
+  },
+  council: {
+    name: 'The Allspark',
+    proofOfLife: [
+      'The Allspark calls upon **{agent}** — report your status.',
+      'By the light of Primus, **{agent}**, are you operational?',
+      'The Matrix of Leadership demands an answer — **{agent}**, respond.',
+      'Primus watches. **{agent}**, confirm you still function.',
+      'The Allspark senses silence from **{agent}** — speak now.',
+      'By Cybertron\'s core, **{agent}**, are you still in the fight?',
+      'The will of Primus compels you, **{agent}** — report.',
+      'The Allspark reaches out to **{agent}** — are you online?',
+      'Primus demands proof of life from **{agent}**.',
+      'The Allspark flickers — **{agent}**, confirm your spark endures.'
+    ],
+    signoffs: [
+      'Till all are one.',
+      'The Matrix has spoken.',
+      'By the will of Primus.',
+      'The Allspark endures.',
+      'So it is written in the Covenant of Primus.'
+    ]
   }
 };

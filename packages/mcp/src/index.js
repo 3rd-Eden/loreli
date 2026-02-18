@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { allTools } from './tools/index.js';
-import { Identity, Registry, side, infer } from 'loreli/identity';
+import { Identity, Registry, side, infer, council, pick } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
 import { Orchestrator } from 'loreli/orchestrator';
@@ -456,20 +456,18 @@ export class Loreli {
       ctx.clientName = name;
       ctx.clientVersion = ver;
 
-      // Build a lightweight identity from the connecting client info
-      const provider = infer(name);
-      const theme = ctx.config?.get?.('theme') ?? 'transformers';
+      const theme = pick(ctx.config?.get?.('theme'));
 
       ctx.clientIdentity = new Identity({
-        name: name.toLowerCase().replace(/\s+/g, '-'),
-        instance: 0,
-        provider,
-        model: name,
+        name: 'Loreli',
+        provider: 'loreli',
+        model: 'mcp',
         theme,
-        faction: side(provider) === 'yin' ? 'yin' : 'yang'
+        faction: council(theme),
+        council: true
       });
 
-      log.info(`client identity set: ${ctx.clientIdentity.name} (${provider})`);
+      log.info(`client identity set: ${ctx.clientIdentity.name} (${council(theme)})`);
 
       // Write a readiness marker so CLI backends (Claude, Cursor) can
       // detect that MCP tools are discoverable. Without this, the backend

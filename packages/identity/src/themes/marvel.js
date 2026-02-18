@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\nMutation has done its work. {mentions} — the HITL is yours.',
       '**Human review required**\n\nThe phoenix has risen. {mentions} — deliver the final verdict.'
     ]
+  },
+  council: {
+    name: 'S.H.I.E.L.D.',
+    proofOfLife: [
+      'S.H.I.E.L.D. Command to **{agent}** — report your status.',
+      'This is S.H.I.E.L.D. HQ. **{agent}**, do you copy?',
+      'Fury needs eyes on **{agent}** — confirm you are operational.',
+      'S.H.I.E.L.D. is requesting proof of life from **{agent}**.',
+      'Agent **{agent}**, this is Command. Respond immediately.',
+      'The Helicarrier pings **{agent}** — status report requested.',
+      'S.H.I.E.L.D. has lost telemetry on **{agent}** — respond.',
+      'Director Fury demands a check-in from **{agent}**.',
+      'S.H.I.E.L.D. protocols require a response from **{agent}**.',
+      'Command to **{agent}** — your silence has been noted. Report.'
+    ],
+    signoffs: [
+      'S.H.I.E.L.D. out.',
+      'Trust the process.',
+      'Protocol has been followed.',
+      'The mission continues.',
+      'Fury out.'
+    ]
   }
 };

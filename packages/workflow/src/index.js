@@ -175,7 +175,12 @@ export class Workflow {
   // ── Proof of Life ───────────────────────────────────
 
   /**
-   * Post an invisible proof-of-life request marker on an issue/PR.
+   * Post a themed proof-of-life request on an issue/PR.
+   *
+   * Uses the orchestrator's client identity for scoping and the
+   * council-level themed message from the identity's theme. Falls
+   * back to an unscoped invisible marker when no client identity
+   * is available (e.g. in tests with bare stubs).
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} number - Issue or PR number.
@@ -183,8 +188,16 @@ export class Workflow {
    * @returns {Promise<void>}
    */
   async requestProofOfLife(repo, number, agent) {
-    const body = mark('proof-of-life', { agent, ts: String(Date.now()) });
-    await this.hub.comment(repo, number, body);
+    const marker = mark('proof-of-life', { agent, ts: String(Date.now()) });
+    const identity = this.orchestrator.clientIdentity;
+    if (!identity) {
+      await this.hub.comment(repo, number, marker);
+      return;
+    }
+    const visible = identity.proofOfLife(agent);
+    const body = `${visible}\n\n${marker}`;
+    const scoped = this.hub.as(identity, 'orchestrator');
+    await scoped.comment(repo, number, body);
   }
 
   /**

@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\nVillain sign-off complete. {mentions} — deliver the final verdict.',
       '**Human review required**\n\nThe strongest have spoken. {mentions} — it\'s your turn to decide.'
     ]
+  },
+  council: {
+    name: 'Grand Zeno',
+    proofOfLife: [
+      'Grand Zeno asks — **{agent}**, are you still fighting?',
+      'King Kai reaches out to **{agent}** — report your power level.',
+      'Grand Zeno demands a response from **{agent}**.',
+      'The Omni-King watches. **{agent}**, confirm your status.',
+      'King Kai\'s antennae twitch — **{agent}**, are you there?',
+      'Grand Zeno requests proof of life from **{agent}**.',
+      'A message from Other World — **{agent}**, are you operational?',
+      'The Omni-King senses silence from **{agent}** — respond now.',
+      'King Kai calls across the cosmos — **{agent}**, report.',
+      'Grand Zeno grows curious about **{agent}** — speak.'
+    ],
+    signoffs: [
+      'Grand Zeno has decided.',
+      'The Omni-King watches over all.',
+      'Power levels confirmed.',
+      'King Kai out.',
+      'The tournament continues.'
+    ]
   }
 };

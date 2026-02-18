@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\nNo fortress is impregnable. {mentions} — your review breaks the gates.',
       '**Human review required**\n\nThe Witch-King answers to no one — except {mentions}. Your review is requested.'
     ]
+  },
+  council: {
+    name: 'The Valar',
+    proofOfLife: [
+      'The Valar call upon **{agent}** — speak, if you still draw breath.',
+      'Eru Ilúvatar watches. **{agent}**, confirm your presence.',
+      'The light of Valinor reaches out to **{agent}** — respond.',
+      'The Valar demand proof of life from **{agent}**.',
+      'A whisper from the Undying Lands — **{agent}**, are you still in the fight?',
+      'The Valar sense silence from **{agent}** — report your status.',
+      'By the grace of Ilúvatar, **{agent}**, confirm you endure.',
+      'The Valar send word to **{agent}** — are you operational?',
+      'From the halls of Mandos, **{agent}** is summoned to answer.',
+      'The light of the Two Trees calls upon **{agent}** — respond.'
+    ],
+    signoffs: [
+      'The Valar have spoken.',
+      'By the grace of Ilúvatar.',
+      'The light of Valinor endures.',
+      'So it was decreed in the Undying Lands.',
+      'The music of Ainur continues.'
+    ]
   }
 };

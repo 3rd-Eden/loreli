@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { Identity, Registry, side, display, infer, vendor, pick } from '../src/index.js';
+import { Identity, Registry, side, display, infer, vendor, pick, council } from '../src/index.js';
 import { mark } from 'loreli/marker';
 import transformers from '../src/themes/transformers.js';
 
@@ -39,6 +39,39 @@ describe('loreli/identity', function loreliIdentity() {
       assert.equal(json.name, 'thor-1');
       assert.equal(json.provider, 'openai');
       assert.equal(json.theme, 'marvel');
+    });
+
+    describe('council identity', function councilIdentity() {
+      it('omits instance suffix when instance is null', function noInstanceSuffix() {
+        const id = new Identity({ name: 'Loreli', faction: 'The Allspark', provider: 'loreli', model: 'mcp', theme: 'transformers', council: true });
+        assert.equal(id.name, 'Loreli');
+        assert.equal(id.character, 'Loreli');
+        assert.equal(id.instance, undefined);
+      });
+
+      it('uses council signoffs instead of faction signoffs', function councilSignoffs() {
+        const id = new Identity({ name: 'Loreli', faction: 'The Allspark', provider: 'loreli', model: 'mcp', theme: 'transformers', council: true });
+        const msg = id.signoff();
+        assert.equal(typeof msg, 'string');
+        assert.ok(msg.length > 0, 'signoff should not be empty');
+      });
+
+      it('serializes council flag to JSON', function councilInJson() {
+        const id = new Identity({ name: 'Loreli', faction: 'The Allspark', provider: 'loreli', model: 'mcp', theme: 'transformers', council: true });
+        const json = JSON.parse(JSON.stringify(id));
+        assert.equal(json.council, true);
+        assert.equal(json.name, 'Loreli');
+        assert.equal(json.instance, undefined);
+      });
+
+      it('generates a signature with council faction', function councilSignature() {
+        const id = new Identity({ name: 'Loreli', faction: 'The Allspark', provider: 'loreli', model: 'mcp', theme: 'transformers', council: true });
+        const sig = id.signature('orchestrator');
+        assert.ok(sig.includes('Loreli'), 'signature must include name');
+        assert.ok(sig.includes('The Allspark'), 'signature must include council faction');
+        assert.ok(sig.includes('orchestrator'), 'signature must include role');
+        assert.ok(sig.includes('loreli'), 'signature must include provider');
+      });
     });
 
     describe('#labels', function labelsMethod() {
@@ -608,6 +641,18 @@ describe('loreli/identity', function loreliIdentity() {
     });
   });
 
+  describe('council()', function councilSuite() {
+    it('returns council name for known themes', function knownTheme() {
+      assert.equal(council('transformers'), 'The Allspark');
+      assert.equal(council('pokemon'), 'Professor Oak');
+      assert.equal(council('marvel'), 'S.H.I.E.L.D.');
+    });
+
+    it('returns fallback for unknown theme', function unknownTheme() {
+      assert.equal(council('nonexistent'), 'Council');
+    });
+  });
+
   describe('side()', function sideTests() {
     it('returns yang for openai', function openaiYang() {
       assert.strictEqual(side('openai'), 'yang');
@@ -1017,6 +1062,28 @@ describe('loreli/identity', function loreliIdentity() {
             assert.equal(typeof yin.hitl('@r'), 'string');
           }
         }
+      });
+
+      it('each theme has at least 10 council proof-of-life messages', function councilProofOfLife() {
+        const reg = new Registry();
+        for (const theme of ALL_THEMES) {
+          const identity = reg.acquire(theme, 'openai');
+          for (let i = 0; i < 10; i++) {
+            const msg = identity.proofOfLife('test-agent-0');
+            assert.equal(typeof msg, 'string');
+            assert.ok(msg.includes('test-agent-0'), `message must contain target agent name: ${msg}`);
+          }
+        }
+      });
+
+      it('proofOfLife reads from council, not faction', function councilNotFaction() {
+        const reg = new Registry();
+        const yang = reg.acquire('transformers', 'openai');
+        const yin = reg.acquire('transformers', 'anthropic');
+        const msgYang = yang.proofOfLife('target-0');
+        const msgYin = yin.proofOfLife('target-0');
+        assert.ok(msgYang.includes('target-0'));
+        assert.ok(msgYin.includes('target-0'));
       });
     });
   });

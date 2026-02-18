@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\nThe Order has spoken. {mentions}, human judgment must prevail.',
       '**Human review required**\n\nOur assessment is done. {mentions}, the dark side awaits your verdict.'
     ]
+  },
+  council: {
+    name: 'The Force',
+    proofOfLife: [
+      'The Force reaches out to **{agent}** — are you still present?',
+      'A disturbance in the Force — **{agent}**, confirm your status.',
+      'The Council demands a response from **{agent}**.',
+      'The Force senses silence from **{agent}** — speak now.',
+      'By the will of the Force, **{agent}**, report.',
+      'The Council requests proof of life from **{agent}**.',
+      'A tremor in the Force — **{agent}**, are you operational?',
+      'The Force calls upon **{agent}** — respond, you must.',
+      'The Council senses unrest. **{agent}**, confirm you endure.',
+      'Through the Force, **{agent}** is called to answer.'
+    ],
+    signoffs: [
+      'The Force will be with you. Always.',
+      'So it is with the Force.',
+      'Balance has been maintained.',
+      'The Council has spoken.',
+      'May the Force guide your path.'
+    ]
   }
 };

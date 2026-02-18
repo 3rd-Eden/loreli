@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\nFlow sealed. {mentions} — your review, please.',
       '**Human review required**\n\nHydro verdict in. {mentions} — human eyes required.'
     ]
+  },
+  council: {
+    name: 'Professor Oak',
+    proofOfLife: [
+      'Professor Oak checks in — **{agent}**, are you still out there?',
+      'The Pokédex pings **{agent}** — trainer status requested.',
+      'Professor Oak calls from the lab — **{agent}**, report your status.',
+      'The Pokémon League requests a status update from **{agent}**.',
+      'Now is not the time to be silent, **{agent}**! Report in.',
+      'Professor Oak adjusts his spectacles — **{agent}**, are you active?',
+      'The League demands proof of life from **{agent}**.',
+      'A message from Pallet Town — **{agent}**, confirm your status.',
+      'Professor Oak wonders about **{agent}** — are you still training?',
+      'The Pokédex has lost signal from **{agent}** — please respond.'
+    ],
+    signoffs: [
+      'There is a time and place for everything.',
+      'The world of Pokémon awaits.',
+      'Every journey starts with a single step.',
+      'The Pokédex has spoken.',
+      'Research is its own reward.'
+    ]
   }
 };

@@ -429,17 +429,19 @@ sequenceDiagram
 
 Loreli pairs agents from opposing AI providers for adversarial review. OpenAI agents create work that Anthropic agents review, and vice versa. Themed identities make agent teams visually distinct — each theme has a yang faction (mapped to OpenAI) and a yin faction (mapped to Anthropic).
 
-| Theme | Yang (OpenAI) | Yin (Anthropic) |
-|-------|---------------|-----------------|
-| Transformers | Autobots | Decepticons |
-| Pokemon | Fire types | Water types |
-| Marvel | Avengers | X-Men |
-| Digimon | Vaccine | Virus |
-| Star Wars | Jedi | Sith |
-| Lord of the Rings | Fellowship | Mordor |
-| Dragon Ball | Z Fighters | Villains |
-| Avatar | Benders | Fire Nation |
-| Zelda | Hyrule | Shadow |
+| Theme | Yang (OpenAI) | Yin (Anthropic) | Council |
+|-------|---------------|-----------------|---------|
+| Transformers | Autobots | Decepticons | The Allspark |
+| Pokemon | Fire types | Water types | Professor Oak |
+| Marvel | Avengers | X-Men | S.H.I.E.L.D. |
+| Digimon | Vaccine | Virus | Yggdrasil |
+| Star Wars | Jedi | Sith | The Force |
+| Lord of the Rings | Fellowship | Mordor | The Valar |
+| Dragon Ball | Z Fighters | Villains | Grand Zeno |
+| Avatar | Benders | Fire Nation | Raava |
+| Zelda | Hyrule | Shadow | Hylia |
+
+Each theme also has a **council** — a central authority that transcends the yang/yin split. The council identity is used for orchestrator-level actions like proof-of-life requests, where messages should come from the system itself rather than a faction.
 
 When `theme` is set to a list of themes in `loreli.yml`, Loreli picks one at random for each work item. All agents within that work item (action + reviewer, planner + reviewer) share the same theme so antagonist pairs remain coherent -- Autobots always face Decepticons, never Team Rocket.
 
@@ -470,10 +472,10 @@ sequenceDiagram
     alt recent activity found
         Note over B: Skip — agent is probably alive
     else no recent activity
-        B->>GH: Post proof-of-life request marker
+        B->>GH: Post themed proof-of-life request (council identity)
         Note over A: Reactor tick detects request
         A->>A: Run health(agent) check
-        A->>GH: Post alive response (healthy/unhealthy)
+        A->>GH: Post themed alive response (agent identity)
         B->>GH: Read alive response on next tick
         alt alive response found
             Note over B: Skip — agent confirmed alive
@@ -483,7 +485,7 @@ sequenceDiagram
     end
 ```
 
-The protocol uses invisible HTML comment markers (`proof-of-life` and `alive`) that don't clutter the visible GitHub conversation.
+Both request and response comments are **themed**. Requests use the theme's **council** identity — a central authority that transcends the yang/yin faction split (e.g. "The Allspark" for Transformers, "Professor Oak" for Pokemon). Responses use the target agent's own faction identity. Machine-readable markers are embedded alongside the visible themed text.
 
 ### Four-Gate Eviction
 

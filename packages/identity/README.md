@@ -46,6 +46,19 @@ pick(null);                             // 'transformers'
 pick(undefined);                        // 'transformers'
 ```
 
+### `council(theme)` → string
+
+Get the council authority name for a given theme. Returns `'Council'` as fallback for unknown themes.
+
+```js
+import { council } from 'loreli/identity';
+
+council('transformers'); // 'The Allspark'
+council('pokemon');      // 'Professor Oak'
+council('marvel');       // 'S.H.I.E.L.D.'
+council('unknown');      // 'Council'
+```
+
 ### `Identity`
 
 Represents a unique, themed agent identity.
@@ -67,6 +80,27 @@ id.labels();   // ['loreli', 'provider:openai', 'model:gpt-4o']
 id.labels('action'); // ['loreli', 'provider:openai', 'model:gpt-4o', 'role:action']
 id.signoff();  // 'Autobots, roll out!'
 id.signature('action'); // full markdown signature block (see below)
+```
+
+#### Council Identity
+
+For orchestrator-level interactions, create a council identity by omitting `instance` and setting `council: true`. Council identities use the theme's central authority for signoffs and produce names without instance suffixes.
+
+```js
+import { Identity, council } from 'loreli/identity';
+
+const id = new Identity({
+  name: 'Loreli',
+  provider: 'loreli',
+  model: 'mcp',
+  theme: 'transformers',
+  faction: council('transformers'), // 'The Allspark'
+  council: true
+});
+
+id.name;      // 'Loreli' (no instance suffix)
+id.faction;   // 'The Allspark'
+id.signoff(); // 'Till all are one.' (council signoff, not faction)
 ```
 
 #### `identity.labels(role?)` → string[]
@@ -153,6 +187,44 @@ const reviewers = [
 const match = registry.pair(action, reviewers);
 // → the anthropic reviewer (opposing provider)
 ```
+
+#### `identity.proofOfLife(agent)` → string
+
+Returns a randomly selected proof-of-life request message from the theme's **council** — the central authority that transcends the yang/yin faction split. The `{agent}` placeholder in the theme message is replaced with the provided agent name.
+
+Proof-of-life is an orchestrator-level concern (the system checking on its agents), so messages come from the council rather than a faction. Each theme has a named council authority and at least 10 unique messages.
+
+```js
+const id = new Identity({
+  name: 'optimus', instance: 0, faction: 'autobots',
+  provider: 'openai', model: 'gpt-4o', theme: 'transformers'
+});
+
+id.proofOfLife('megatron-0');
+// 'The Allspark calls upon **megatron-0** — report your status.'
+```
+
+Falls back to a plain `Requesting proof of life from **{agent}**` when theme data is missing.
+
+## Council
+
+Each theme includes a `council` section representing the central authority that oversees both factions. The council is used for orchestrator-level interactions like proof-of-life checks, where messages should not be faction-specific. Each council provides:
+
+- `name` — The authority's display name
+- `proofOfLife` — 10 themed messages for liveness checks (use `{agent}` placeholder)
+- `signoffs` — 5 sign-off messages for council-level GitHub comments
+
+| Theme | Council Authority |
+|-------|-------------------|
+| Transformers | The Allspark |
+| Pokemon | Professor Oak |
+| Marvel | S.H.I.E.L.D. |
+| Digimon | Yggdrasil |
+| Star Wars | The Force |
+| LOTR | The Valar |
+| Dragon Ball | Grand Zeno |
+| Avatar | Raava |
+| Zelda | Hylia |
 
 ## Themes
 

@@ -56,19 +56,39 @@ function stubHub(preset = []) {
 describe('Workflow', { concurrency: 1 }, function workflowProofOfLifeSuite() {
   describe('#requestProofOfLife()', function requestSuite() {
 
-    it('posts an invisible proof-of-life marker on the issue', async function postsRequest() {
+    it('posts a themed scoped comment when clientIdentity is present', async function themedRequest() {
+      const identity = {
+        name: 'orchestrator-0',
+        proofOfLife(agent) { return `Council checks on **${agent}**`; }
+      };
+      const orch = stubOrch();
+      orch.clientIdentity = identity;
+      const hub = stubHub();
+      const wf = new TestWorkflow(orch, hub);
+
+      await wf.requestProofOfLife('owner/repo', 5, 'megatron-0');
+
+      assert.equal(hub.posted.length, 1);
+      const { body, number, scoped } = hub.posted[0];
+      assert.equal(number, 5);
+      assert.equal(scoped, true, 'comment must be posted via scoped hub');
+      assert.ok(body.includes('Council checks on **megatron-0**'), 'body must contain themed visible text');
+      assert.ok(has(body, 'proof-of-life'), 'body must contain proof-of-life marker');
+      const data = parse(body, 'proof-of-life');
+      assert.equal(data.agent, 'megatron-0');
+      assert.ok(data.ts, 'marker must include timestamp');
+    });
+
+    it('falls back to unscoped invisible marker without clientIdentity', async function fallbackRequest() {
       const hub = stubHub();
       const wf = new TestWorkflow(stubOrch(), hub);
 
       await wf.requestProofOfLife('owner/repo', 5, 'megatron-0');
 
       assert.equal(hub.posted.length, 1);
-      const { body, number } = hub.posted[0];
-      assert.equal(number, 5);
+      const { body, scoped } = hub.posted[0];
+      assert.equal(scoped, undefined, 'should not be scoped');
       assert.ok(has(body, 'proof-of-life'), 'body must contain proof-of-life marker');
-      const data = parse(body, 'proof-of-life');
-      assert.equal(data.agent, 'megatron-0');
-      assert.ok(data.ts, 'marker must include timestamp');
     });
   });
 

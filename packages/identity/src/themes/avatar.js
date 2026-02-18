@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\n**{name}** has ruled. {mentions} — the divine right to merge rests with you.',
       '**Human review required**\n\n**{name}** has delivered the verdict. {mentions} — the final authority is yours.'
     ]
+  },
+  council: {
+    name: 'Raava',
+    proofOfLife: [
+      'Raava calls upon **{agent}** — are you still in balance?',
+      'The Spirit World reaches out to **{agent}** — respond.',
+      'Raava senses silence from **{agent}** — report your status.',
+      'The spirits demand proof of life from **{agent}**.',
+      'By the light of Raava, **{agent}**, confirm you endure.',
+      'The Spirit World watches. **{agent}**, are you operational?',
+      'Raava\'s light searches for **{agent}** — are you there?',
+      'The balance trembles — **{agent}**, respond to Raava.',
+      'A vision from the Spirit World — **{agent}**, report.',
+      'Raava demands an answer from **{agent}**.'
+    ],
+    signoffs: [
+      'Balance must be maintained.',
+      'Raava endures.',
+      'The spirits have spoken.',
+      'Harmony above all.',
+      'Light persists through every age.'
+    ]
   }
 };

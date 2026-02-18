@@ -191,5 +191,27 @@ export default {
       '**Human review required**\n\n**{name}** has delivered judgment. {mentions} — the darkness seeks your guidance.',
       '**Human review required**\n\n**{name}** has claimed this code. {mentions} — the final word is yours.'
     ]
+  },
+  council: {
+    name: 'Hylia',
+    proofOfLife: [
+      'The Goddess Hylia calls upon **{agent}** — report your status.',
+      'The Triforce pulses — **{agent}**, are you still in the fight?',
+      'Hylia demands proof of life from **{agent}**.',
+      'The light of the Triforce reaches out to **{agent}** — respond.',
+      'Hylia senses silence from **{agent}** — speak, champion.',
+      'The Goddess watches. **{agent}**, confirm you endure.',
+      'A prayer from the Sacred Realm — **{agent}**, are you operational?',
+      'The Triforce demands an answer from **{agent}**.',
+      'Hylia\'s light searches for **{agent}** — report.',
+      'From the Sacred Realm, **{agent}** is called to answer.'
+    ],
+    signoffs: [
+      'The Goddess watches over Hyrule.',
+      'The Triforce has spoken.',
+      'Courage, wisdom, power — in balance.',
+      'By the light of the Sacred Realm.',
+      'Hylia endures.'
+    ]
   }
 };
