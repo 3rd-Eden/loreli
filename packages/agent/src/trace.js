@@ -151,8 +151,8 @@ export function format(name, data = {}) {
 
   if (usage || model || duration != null) {
     const rows = [];
-    if (usage?.input) rows.push(`| Input tokens | ${usage.input.toLocaleString()} |`);
-    if (usage?.output) rows.push(`| Output tokens | ${usage.output.toLocaleString()} |`);
+    if (usage?.input != null) rows.push(`| Input tokens | ${usage.input.toLocaleString()} |`);
+    if (usage?.output != null) rows.push(`| Output tokens | ${usage.output.toLocaleString()} |`);
     if (model) rows.push(`| Model | ${model} |`);
     if (duration != null) {
       const secs = Math.round(duration / 1000);
@@ -163,8 +163,7 @@ export function format(name, data = {}) {
     }
     if (rows.length) {
       sections.push('### Usage\n');
-      sections.push('| Metric | Value |\n|--------|-------|');
-      sections.push(rows.join('\n'));
+      sections.push(`| Metric | Value |\n|--------|-------|\n${rows.join('\n')}`);
     }
   }
 

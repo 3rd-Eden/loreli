@@ -552,6 +552,7 @@ export class ActionWorkflow extends Workflow {
         const traceBlock = trace.format(agent.identity.name, {
           output: cleaned,
           usage,
+          model: agent.identity.model,
           duration: elapsed
         });
         const body = traceBlock
@@ -597,6 +598,7 @@ export class ActionWorkflow extends Workflow {
             const traceBlock = trace.format(agent.identity.name, {
               output: cleaned,
               usage,
+              model: agent.identity.model,
               duration: elapsed
             });
             const body = traceBlock

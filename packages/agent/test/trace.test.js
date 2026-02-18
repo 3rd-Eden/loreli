@@ -176,6 +176,39 @@ describe('loreli/agent/trace', function loreliAgentTrace() {
       assert.ok(!result.includes('<!-- loreli:hack -->'), 'should strip marker from output');
     });
 
+    it('produces a contiguous markdown table with no blank lines between rows', function contiguousTable() {
+      const result = format('bee-0', {
+        usage: { input: 500, output: 1000 },
+        model: 'gpt-5',
+        duration: 120000
+      });
+      const tableStart = result.indexOf('| Metric | Value |');
+      assert.ok(tableStart !== -1, 'should contain table header');
+      const detailsEnd = result.indexOf('</details>');
+      const tableBlock = result.slice(tableStart, detailsEnd).trim();
+      const lines = tableBlock.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        assert.ok(lines[i].trim() !== '', `table line ${i} should not be blank: ${JSON.stringify(lines)}`);
+      }
+    });
+
+    it('includes input tokens row when input is zero', function zeroInput() {
+      const result = format('bee-0', {
+        usage: { input: 0, output: 12345 }
+      });
+      assert.ok(result.includes('Input tokens'), 'should show Input tokens row even when value is 0');
+      assert.ok(result.includes('0'), 'should show 0 value');
+      assert.ok(result.includes('Output tokens'), 'should show Output tokens row');
+    });
+
+    it('includes output tokens row when output is zero', function zeroOutput() {
+      const result = format('bee-0', {
+        usage: { input: 500, output: 0 }
+      });
+      assert.ok(result.includes('Output tokens'), 'should show Output tokens row even when value is 0');
+      assert.ok(result.includes('Input tokens'), 'should show Input tokens row');
+    });
+
     it('handles all sections together', function allSections() {
       const result = format('bee-0', {
         reasoning: 'My approach',

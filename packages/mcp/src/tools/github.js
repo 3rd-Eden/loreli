@@ -434,7 +434,8 @@ export default {
         const traceBlock = trace.format(agent.identity.name, {
           reasoning: args.reasoning,
           output: captured || undefined,
-          usage
+          usage,
+          model: agent.identity.model
         });
         if (traceBlock) body = `${body}\n\n${traceBlock}`;
 
