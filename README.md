@@ -80,25 +80,9 @@ loreli tools list    # should print all available MCP tools
 
 ### 4. Configure Your MCP Client
 
-Loreli runs as an MCP server over stdio. Your IDE or MCP client needs a config entry that tells it how to start Loreli.
+Loreli runs as an MCP server over stdio. Your IDE or MCP client needs a config entry that tells it how to start Loreli. Add this to your **global** (user-level) MCP settings so the token stays out of project files.
 
-**Cursor / VS Code** — add to `.cursor/mcp.json` in your project root (or your user-level MCP settings):
-
-```json
-{
-  "mcpServers": {
-    "loreli": {
-      "command": "npx",
-      "args": ["loreli", "mcp"],
-      "env": {
-        "GITHUB_TOKEN": "ghp_your_token_here"
-      }
-    }
-  }
-}
-```
-
-**Claude Code (CLI)** — add to `.mcp.json` in your project root:
+**Cursor / VS Code** — open **Settings** > search **MCP** > **Edit in settings.json**, or add directly to your user-level `~/.cursor/mcp.json`:
 
 ```json
 {
@@ -114,7 +98,23 @@ Loreli runs as an MCP server over stdio. Your IDE or MCP client needs a config e
 }
 ```
 
-The `env` block is optional if `GITHUB_TOKEN` is already set in your shell environment. Loreli reads `process.env.GITHUB_TOKEN` at startup.
+**Claude Code (CLI)** — add to your user-level config at `~/.claude/.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "loreli": {
+      "command": "npx",
+      "args": ["loreli", "mcp"],
+      "env": {
+        "GITHUB_TOKEN": "ghp_your_token_here"
+      }
+    }
+  }
+}
+```
+
+The `env` block keeps the token scoped to Loreli's process. Alternatively, if `GITHUB_TOKEN` is already exported in your shell profile, you can omit the `env` block entirely — Loreli reads `process.env.GITHUB_TOKEN` at startup.
 
 <details>
 <summary>Claude Desktop</summary>
@@ -142,7 +142,7 @@ Add to your Claude Desktop config file:
 <details>
 <summary>Codex CLI</summary>
 
-Add to `.codex/config.toml` in your project root:
+Add to `~/.codex/config.toml` (user-level):
 
 ```toml
 [mcp_servers.loreli]
@@ -150,7 +150,7 @@ command = "npx"
 args = ["loreli", "mcp"]
 ```
 
-Codex reads `GITHUB_TOKEN` from the shell environment. Set it before running `codex`.
+Codex reads `GITHUB_TOKEN` from the shell environment. Set it in your shell profile before running `codex`.
 </details>
 
 ### 5. Prepare Your Repository
