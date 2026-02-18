@@ -70,31 +70,85 @@ The monorepo is structured as internal packages exposed via Node.js `exports` (e
 | [`loreli/marker`](packages/marker/README.md) | Machine-readable HTML comment markers for GitHub content (`<!-- loreli:TYPE key="value" -->`) |
 | [`loreli/test-utils`](packages/test-utils/README.md) | Shared integration test infrastructure — skip guards, cleanup, agent helpers |
 
-## Quick Start
+## Getting Started
+
+This guide walks you through setting up Loreli from scratch — from creating a GitHub token to watching your first agent team work on an issue.
+
+### 1. Prerequisites
+
+Before installing Loreli, make sure you have the following:
+
+| Requirement | How to check | Install |
+|-------------|-------------|---------|
+| **Node.js >= 24** | `node --version` | `nvm install 24` or `brew install node@24` |
+| **tmux** | `tmux -V` | `brew install tmux` (macOS) or `apt install tmux` (Linux) |
+| **At least one agent backend** | See table below | Depends on provider |
+
+tmux is required for CLI-based agent backends (Claude, Codex, Cursor). If you only plan to use MCP sampling, tmux is optional.
+
+**Agent backend CLIs** — install one or more depending on which AI providers you want to use:
+
+| Backend | Binary | Install | Provider |
+|---------|--------|---------|----------|
+| Claude | `claude` | [Anthropic CLI](https://docs.anthropic.com/en/docs/claude-code/overview) | Anthropic |
+| Codex | `codex` | [OpenAI Codex CLI](https://github.com/openai/codex) | OpenAI |
+| Cursor | `cursor-agent` | [Cursor Agent](https://docs.cursor.com/agent) | Multi-provider |
+
+Loreli auto-discovers which backends are available on your `PATH` at startup. If none are found, the MCP sampling fallback is always available.
+
+### 2. Create a GitHub Token
+
+Loreli needs a GitHub Personal Access Token (PAT) with permission to manage issues, pull requests, discussions, labels, and repository contents.
+
+**Create a classic PAT:**
+
+1. Go to [github.com/settings/tokens](https://github.com/settings/tokens)
+2. Click **Generate new token** > **Generate new token (classic)**
+3. Give it a descriptive name (e.g. `loreli-orchestration`)
+4. Set an expiration (or "No expiration" for long-running setups)
+5. Under **Select scopes**, check **`repo`** — this single scope covers everything Loreli needs: issues, PRs, labels, discussions, reviews, repo contents, and merge
+6. Click **Generate token** and copy it immediately — GitHub will not show it again
+
+**Set the token in your environment:**
 
 ```bash
-# Prerequisites
-node --version  # >= 24
-tmux -V         # any recent version
-echo $GITHUB_TOKEN  # must be set
-
-# Install
-npm install -g loreli
-
-# Start the MCP server (stdio transport)
-loreli mcp
-
-# List available tools
-loreli tools list
-
-# Call a tool directly from the CLI
-loreli tools bootstrap --repo owner/repo
-loreli tools team_status
+export GITHUB_TOKEN=ghp_your_token_here
 ```
 
-## MCP Setup
+To persist it, add the export to your shell profile (`~/.zshrc`, `~/.bashrc`) or create a `.env` file in the project root. Never commit tokens to version control.
 
-Add Loreli to your IDE or MCP client by adding an entry to your `.mcp.json` (Cursor, VS Code) or `claude_desktop_config.json` (Claude Desktop):
+<details>
+<summary>Using a fine-grained token instead</summary>
+
+Fine-grained PATs work but require enabling each permission explicitly. Go to [github.com/settings/personal-access-tokens/new](https://github.com/settings/personal-access-tokens/new) and grant **Read and Write** access for:
+
+- **Contents** — reading/writing repo files
+- **Issues** — creating/managing issues and comments
+- **Pull requests** — creating PRs, requesting reviews, merging
+- **Discussions** — creating plan discussions and comments
+- **Metadata** — read-only (required by GitHub for all fine-grained tokens)
+
+Set the **Resource owner** and **Repository access** to match the repos you plan to orchestrate.
+</details>
+
+### 3. Install Loreli
+
+```bash
+npm install -g loreli
+```
+
+Verify the installation:
+
+```bash
+loreli --version
+loreli tools list    # should print all available MCP tools
+```
+
+### 4. Configure Your MCP Client
+
+Loreli runs as an MCP server over stdio. Your IDE or MCP client needs a config entry that tells it how to start Loreli.
+
+**Cursor / VS Code** — add to `.cursor/mcp.json` in your project root (or your user-level MCP settings):
 
 ```json
 {
@@ -103,16 +157,140 @@ Add Loreli to your IDE or MCP client by adding an entry to your `.mcp.json` (Cur
       "command": "npx",
       "args": ["loreli", "mcp"],
       "env": {
-        "GITHUB_TOKEN": "ghp_..."
+        "GITHUB_TOKEN": "ghp_your_token_here"
       }
     }
   }
 }
 ```
 
-`GITHUB_TOKEN` is required — it needs `repo` scope for full orchestration access. The `npx loreli mcp` command starts the MCP server with stdio transport, which the IDE connects to automatically.
+**Claude Code (CLI)** — add to `.mcp.json` in your project root:
 
-This config works with any MCP-compatible client: Cursor, VS Code, Claude Desktop, Windsurf, and others.
+```json
+{
+  "mcpServers": {
+    "loreli": {
+      "command": "npx",
+      "args": ["loreli", "mcp"],
+      "env": {
+        "GITHUB_TOKEN": "ghp_your_token_here"
+      }
+    }
+  }
+}
+```
+
+The `env` block is optional if `GITHUB_TOKEN` is already set in your shell environment. Loreli reads `process.env.GITHUB_TOKEN` at startup.
+
+<details>
+<summary>Claude Desktop</summary>
+
+Add to your Claude Desktop config file:
+
+- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
+
+```json
+{
+  "mcpServers": {
+    "loreli": {
+      "command": "npx",
+      "args": ["loreli", "mcp"],
+      "env": {
+        "GITHUB_TOKEN": "ghp_your_token_here"
+      }
+    }
+  }
+}
+```
+</details>
+
+<details>
+<summary>Codex CLI</summary>
+
+Add to `.codex/config.toml` in your project root:
+
+```toml
+[mcp_servers.loreli]
+command = "npx"
+args = ["loreli", "mcp"]
+```
+
+Codex reads `GITHUB_TOKEN` from the shell environment. Set it before running `codex`.
+</details>
+
+### 5. Prepare Your Repository
+
+Before Loreli can orchestrate work on a repo, three things need to be in place: GitHub Discussions enabled, a "Loreli" discussion category, and a bootstrap run.
+
+**Step 1: Enable GitHub Discussions**
+
+1. Go to your repository on GitHub
+2. Navigate to **Settings** > **General**
+3. Scroll down to the **Features** section
+4. Check the **Discussions** checkbox
+
+**Step 2: Create the "Loreli" discussion category**
+
+Loreli uses a dedicated discussion category for planning. GitHub's API does not support creating discussion categories, so this is the one manual step that cannot be automated.
+
+1. Go to your repository's **Discussions** tab
+2. Click the pencil icon next to **Categories** in the left sidebar
+3. Click **New category**
+4. Fill in the form:
+   - **Category name**: `Loreli` (exact spelling, case-sensitive)
+   - **Description**: `Loreli agent orchestration plans`
+   - **Discussion Format**: Open-ended discussion
+5. Click **Create**
+
+**Step 3: Bootstrap the repository**
+
+With your MCP client connected, call the `bootstrap` tool:
+
+```
+bootstrap({ repo: "owner/repo-name" })
+```
+
+Or from the CLI:
+
+```bash
+loreli tools bootstrap --repo owner/repo-name
+```
+
+Bootstrap is idempotent — safe to re-run at any time. It discovers existing files and only creates what's missing. Here's what it does:
+
+| Action | Details |
+|--------|---------|
+| **Scaffolds templates** | PR template, issue templates, `loreli.yml` config |
+| **Configures MCP** | Adds loreli server entry to `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml` |
+| **Creates labels** | `loreli`, `loreli:planner`, `loreli:action`, `loreli:reviewer`, `loreli:approved`, `loreli:changes-requested`, plus per-provider labels |
+| **Adds dependency** | Ensures `loreli` is in `devDependencies` of `package.json` |
+| **Updates .gitignore** | Adds rules for `.loreli/`, `.claude/`, `.cursor/hooks.json` |
+| **Starts reactor** | Begins the orchestration loop that watches for work |
+
+After bootstrap, you'll see a summary of the session, detected backends, review strategy, and any files that were scaffolded.
+
+### 6. Your First Run
+
+With everything set up, here's the quickest path to seeing Loreli in action:
+
+**Create a labeled issue** on your repository with the `loreli` label. The issue body should describe a task — for example:
+
+> **Title**: Add a hello world endpoint
+>
+> **Body**: Create a simple `/hello` endpoint that returns `{ "message": "Hello, world!" }`. Add a basic test.
+>
+> **Label**: `loreli`
+
+**Watch the system react.** The reactor loop (every 60 seconds) detects the unclaimed issue, spawns an action agent, and assigns it. Use `team_status` to monitor progress:
+
+```
+team_status()
+```
+
+The action agent claims the issue, creates a branch, implements the work, and opens a PR. A reviewer agent is auto-spawned from the opposing AI provider. After dual sign-off, the PR is either auto-merged or handed to human reviewers (depending on your `loreli.yml` configuration).
+
+For planning-driven work, use `start_planning` with an objective instead — Loreli will create plan discussions, run adversarial review, and promote approved plans into issues that enter the same reactive loop.
 
 ## Agent Workflow
 
