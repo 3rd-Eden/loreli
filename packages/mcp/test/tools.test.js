@@ -1015,6 +1015,42 @@ describe('tool handlers (direct exec)', function directToolExec() {
       assert.ok(result.content[0].text.includes('discussionId'));
     });
 
+    it('verdict rejects reviewer who did not claim the discussion', async function verdictNonClaimer() {
+      const { mark } = await import('loreli/marker');
+
+      const hub = {
+        discussion: async () => ({
+          id: 'D_42', number: 42, title: 'Test Plan',
+          body: 'Plan content',
+          comments: [
+            { id: 'c1', body: `${mark('review-claim', { agent: 'megatron-0' })}\nClaimed.`, author: 'test' }
+          ]
+        }),
+        as: () => ({
+          discussionComment: async () => {}
+        }),
+        applyDiscussionLabels: async () => {}
+      };
+
+      const sid = `plan-verdict-claim-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'ironhide-0', {
+        identity: { name: 'ironhide-0', character: 'ironhide', instance: 0, provider: 'openai', faction: 'autobots', model: 'test', theme: 'transformers' },
+        role: 'reviewer', repo: TEST_REPO,
+        task: { type: 'review_discussion', discussion: 42, discussionId: 'D_42' }
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: 'ironhide-0' };
+      const result = await tools.plan.exec(
+        { action: 'verdict', decision: 'approved', comment: 'Looks good' },
+        ctx
+      );
+
+      assert.ok(result.isError, 'verdict from non-claiming reviewer should be rejected');
+      assert.ok(result.content[0].text.includes('claimed'),
+        'error message should mention claim ownership');
+    });
+
     it('create creates a discussion (real GitHub)', async function createDiscussion(t) {
       if (skipWithoutToken(t)) return;
       const hub = createHub();

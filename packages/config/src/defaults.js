@@ -93,6 +93,10 @@ export default {
   agents: {
     disallowedTools: ['gh', 'curl']
   },
+  cleanup: {
+    retention: ms('12h'),
+    autoprune: true
+  },
   github: {
     token: undefined
   }

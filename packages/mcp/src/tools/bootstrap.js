@@ -5,7 +5,8 @@ import { Config, check } from 'loreli/config';
 import { hub as createHub, definitions } from 'loreli/hub';
 import { logger, bind } from 'loreli/log';
 import { models } from 'loreli/agent';
-import { ENTRY, CODEX_TOML, CONFIGS } from 'loreli/workspace';
+import { ENTRY, CODEX_TOML, CONFIGS, prune as pruneWorkspaces } from 'loreli/workspace';
+import { Tmux } from 'loreli/tmux';
 
 const log = logger('bootstrap');
 
@@ -205,7 +206,35 @@ export default {
       const sessionId = `${repo.replace('/', '-')}-${Date.now()}`;
       await ctx.storage.init(sessionId, config.toJSON());
 
-      // 8. Bind the logging subsystem to this session and config
+      // 8. Prune stale sessions, orphaned workspaces, and stale tmux sessions
+      if (config.get('cleanup.autoprune') !== false) {
+        const retention = config.get('cleanup.retention');
+        try {
+          const pruned = await ctx.storage.prune(retention);
+          if (pruned.length) log.info(`pruned ${pruned.length} stale sessions`);
+          const wsRemoved = await pruneWorkspaces(sessionId);
+          if (wsRemoved.length) log.info(`pruned ${wsRemoved.length} orphaned workspaces`);
+          const swept = await ctx.storage.sweep();
+          if (swept.length) log.info(`swept ${swept.length} stray files: ${swept.join(', ')}`);
+
+          // Destroy tmux sessions left behind by a previous MCP server.
+          // A stale tmux session contains agent panes running with outdated
+          // env (API keys, budgets, tokens). Spawning new agents into it
+          // inherits that stale env from the tmux server process.
+          if (Tmux.available()) {
+            const tmux = new Tmux();
+            const sessionName = config.get('tmux.session');
+            const result = await tmux.reap(sessionName);
+            if (result.killed) {
+              log.info(`reaped stale tmux session "${sessionName}" (${result.panes} panes)`);
+            }
+          }
+        } catch (err) {
+          log.warn(`cleanup failed (non-fatal): ${err.message}`);
+        }
+      }
+
+      // 9. Bind the logging subsystem to this session and config
       bind({ session: sessionId, config });
       log.info(`session initialized: ${sessionId}`);
 
@@ -335,7 +364,7 @@ export default {
         });
       }
 
-      // 8. Build found list
+      // 10. Build found list
       const found = Object.entries(templates)
         .filter(function exists([, v]) { return v; })
         .map(function entry([k]) { return k; });

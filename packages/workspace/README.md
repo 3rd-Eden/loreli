@@ -115,6 +115,26 @@ await clean('optimus-0');
 
 **Throws**: Only on unexpected filesystem errors. Missing directories are silently ignored.
 
+### `prune(sessionId, root?)`
+
+Remove workspaces that do not belong to the current session. Reads the `.loreli/session` marker inside each `loreli-*` directory under the workspace root. Workspaces whose marker does not match `sessionId` — or that have no marker (legacy) — are removed. Non-loreli directories are left untouched.
+
+Called automatically at bootstrap when `cleanup.autoprune` is `true`.
+
+```js
+import { prune } from 'loreli/workspace';
+
+const removed = await prune('current-session-id');
+// ['stale-agent-0', 'old-agent-1']
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `sessionId` | `string` | — | Current session ID to keep |
+| `root` | `string` | `DEFAULT_ROOT` | Base directory for workspaces |
+
+**Returns**: `Promise<string[]>` — Agent names whose workspaces were removed.
+
 ### Template Constants
 
 Pre-built config content strings exported for both local workspace scaffolding and remote GitHub scaffolding.

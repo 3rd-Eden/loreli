@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, rm, access } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm, access, readdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -533,6 +533,52 @@ export async function clean(name, root = DEFAULT_ROOT) {
   }
 
   await rm(cwd, { recursive: true, force: true });
+}
+
+/**
+ * Prune workspaces that do not belong to the current session.
+ *
+ * Reads the `.loreli/session` marker inside each `loreli-*` directory
+ * under the workspace root. Workspaces whose marker does not match
+ * `sessionId` — or that have no marker — are removed via `clean()`.
+ *
+ * Non-loreli directories are left untouched.
+ *
+ * @param {string} sessionId - Current session ID to keep.
+ * @param {string} [root] - Base directory for workspaces.
+ * @returns {Promise<string[]>} Agent names whose workspaces were removed.
+ */
+export async function prune(sessionId, root = DEFAULT_ROOT) {
+  let entries;
+  try {
+    entries = await readdir(root);
+  } catch {
+    return [];
+  }
+
+  const PREFIX = 'loreli-';
+  const pruned = [];
+
+  for (const entry of entries) {
+    if (!entry.startsWith(PREFIX)) continue;
+
+    const name = entry.slice(PREFIX.length);
+    const marker = join(root, entry, '.loreli', 'session');
+
+    let owner = '';
+    try {
+      owner = (await readFile(marker, 'utf8')).trim();
+    } catch {
+      // No marker — legacy or broken workspace
+    }
+
+    if (owner !== sessionId) {
+      await rm(join(root, entry), { recursive: true, force: true });
+      pruned.push(name);
+    }
+  }
+
+  return pruned;
 }
 
 /**

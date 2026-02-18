@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-import { prepare, pathFor, create, clean, reset, checkout, mirror, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS, denyScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
+import { prepare, pathFor, create, clean, reset, checkout, mirror, prune, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS, denyScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
 
 describe('loreli/workspace', function loreliWorkspace() {
   let root;
@@ -1158,6 +1158,94 @@ describe('loreli/workspace', function loreliWorkspace() {
         { code: 'ENOENT' },
         'Worktree directory should be removed'
       );
+    });
+  });
+
+  describe('#prune', function pruneSuite() {
+    it('removes workspaces whose session marker does not match', async function removesStale() {
+      const wsRoot = join(root, 'workspaces');
+
+      // Create workspace with stale session marker
+      const stale = join(wsRoot, 'loreli-stale-0');
+      await mkdir(join(stale, '.loreli'), { recursive: true });
+      await writeFile(join(stale, '.loreli', 'session'), 'old-session-id');
+
+      // Create workspace with current session marker
+      const current = join(wsRoot, 'loreli-current-0');
+      await mkdir(join(current, '.loreli'), { recursive: true });
+      await writeFile(join(current, '.loreli', 'session'), 'current-session-id');
+
+      const removed = await prune('current-session-id', wsRoot);
+
+      assert.ok(removed.includes('stale-0'), 'stale workspace should be pruned');
+      assert.ok(!removed.includes('current-0'), 'current workspace should survive');
+
+      await assert.rejects(stat(stale), { code: 'ENOENT' });
+      assert.ok((await stat(current)).isDirectory());
+    });
+
+    it('removes workspaces with no session marker (legacy)', async function removesLegacy() {
+      const wsRoot = join(root, 'workspaces-legacy');
+
+      // Create workspace with no .loreli/session file
+      const legacy = join(wsRoot, 'loreli-legacy-0');
+      await mkdir(legacy, { recursive: true });
+      await writeFile(join(legacy, 'README.md'), 'old');
+
+      const removed = await prune('any-session', wsRoot);
+
+      assert.ok(removed.includes('legacy-0'), 'legacy workspace should be pruned');
+      await assert.rejects(stat(legacy), { code: 'ENOENT' });
+    });
+
+    it('returns empty array when no workspaces exist', async function noWorkspaces() {
+      const wsRoot = join(root, 'empty-ws');
+      await mkdir(wsRoot, { recursive: true });
+
+      const removed = await prune('s1', wsRoot);
+      assert.deepEqual(removed, []);
+    });
+
+    it('ignores non-loreli directories', async function ignoresNonLoreli() {
+      const wsRoot = join(root, 'mixed-ws');
+
+      // Create a non-loreli directory that should be left alone
+      const other = join(wsRoot, 'other-project');
+      await mkdir(other, { recursive: true });
+      await writeFile(join(other, 'file.txt'), 'keep');
+
+      // Create a loreli workspace with stale session
+      const stale = join(wsRoot, 'loreli-agent-0');
+      await mkdir(join(stale, '.loreli'), { recursive: true });
+      await writeFile(join(stale, '.loreli', 'session'), 'old');
+
+      const removed = await prune('current', wsRoot);
+
+      assert.ok(removed.includes('agent-0'), 'stale loreli workspace should be pruned');
+      assert.ok((await stat(other)).isDirectory(), 'non-loreli directory should survive');
+    });
+
+    it('returns empty array when workspaces directory does not exist', async function missingDir() {
+      const removed = await prune('s1', join(root, 'nonexistent'));
+      assert.deepEqual(removed, []);
+    });
+
+    it('prunes multiple stale workspaces in one call', async function pruneBatch() {
+      const wsRoot = join(root, 'batch-ws');
+
+      for (const name of ['agent-0', 'agent-1', 'agent-2']) {
+        const dir = join(wsRoot, `loreli-${name}`);
+        await mkdir(join(dir, '.loreli'), { recursive: true });
+        await writeFile(join(dir, '.loreli', 'session'), 'old-session');
+      }
+
+      const keeper = join(wsRoot, 'loreli-keeper-0');
+      await mkdir(join(keeper, '.loreli'), { recursive: true });
+      await writeFile(join(keeper, '.loreli', 'session'), 'current');
+
+      const removed = await prune('current', wsRoot);
+      assert.equal(removed.length, 3);
+      assert.ok((await stat(keeper)).isDirectory());
     });
   });
 

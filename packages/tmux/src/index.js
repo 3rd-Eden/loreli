@@ -201,6 +201,53 @@ export class Tmux {
     return killed;
   }
 
+  // ── Stale Session Detection ─────────────────────────────
+
+  /**
+   * Check whether a session exists but was not created by this instance.
+   *
+   * A session is stale when it survives from a previous MCP server
+   * process. The current Tmux instance has no record of it because
+   * in-memory tracking is per-process. Stale sessions contain agent
+   * panes running with outdated environment variables (API keys,
+   * budgets, tokens) — spawning new agents into them inherits the
+   * old environment from the tmux server.
+   *
+   * @param {string} name - Session name to check.
+   * @returns {Promise<boolean>} True when the session exists and is unowned.
+   */
+  async stale(name) {
+    if (this.#sessions.has(name)) return false;
+    return this.has(name);
+  }
+
+  /**
+   * Destroy a stale session and report what was killed.
+   *
+   * Only acts on sessions not owned by this instance. Owned sessions
+   * are left untouched — this prevents accidental self-destruction
+   * during a bootstrap re-run within the same process.
+   *
+   * @param {string} name - Session name to reap.
+   * @returns {Promise<{killed: boolean, panes: number}>} Whether the
+   *   session was destroyed and how many panes it contained.
+   */
+  async reap(name) {
+    if (this.#sessions.has(name)) return { killed: false, panes: 0 };
+    if (!await this.has(name)) return { killed: false, panes: 0 };
+
+    let paneCount = 0;
+    try {
+      // -s lists panes across ALL windows in the session, not just the active one
+      const fmt = '#{pane_id}';
+      const output = await this.#exec(['list-panes', '-s', '-t', name, '-F', fmt]);
+      paneCount = output.split('\n').filter(Boolean).length;
+    } catch { /* session may be in a bad state — kill it anyway */ }
+
+    await this.kill(name);
+    return { killed: true, panes: paneCount };
+  }
+
   // ── Pane Management ─────────────────────────────────────
 
   /**

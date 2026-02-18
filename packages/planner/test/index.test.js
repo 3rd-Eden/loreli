@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { PlannerWorkflow } from '../src/index.js';
 import { Orchestrator } from 'loreli/orchestrator';
-import { Registry } from 'loreli/identity';
+import { Registry, side } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
 import { Config } from 'loreli/config';
@@ -515,6 +515,53 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       // Cleanup the newly spawned reviewer
       const agents = [...orch.agents.values()];
       for (const a of agents) await orch.kill(a.identity.name);
+    });
+
+    it('selects adversarial reviewer when planner is dead by reading agent stamp from discussion body', async function adversarialFallback(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const plannerProvider = 'anthropic';
+      const agentStamp = mark('agent', { name: 'dead-planner', role: 'planner', provider: plannerProvider });
+      const discussionBody = `Plan content\n${agentStamp}`;
+
+      const hub = discussionClaimAware({
+        discussions: async () => [
+          { number: 42, closed: false, labels: [] }
+        ],
+        discussion: async () => ({
+          id: 'D_42', number: 42, title: 'Test Plan',
+          body: discussionBody, comments: []
+        })
+      });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      // Register two reviewers from opposite sides but NO planner.
+      // Yin-side reviewer registered first so it's reviewers[0] — the
+      // fallback path in the current code would pick it (same side = bug).
+      const yinReviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      const yangReviewer = await createAgent(backends, registry, 'reviewer', 'openai');
+      await orch.spawn(yinReviewer);
+      await orch.spawn(yangReviewer);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      const result = await workflow.review('owner/repo');
+      assert.equal(result.discussions, 1, 'should dispatch for the discussion');
+
+      const dispatched = orch.agents.get(result.reviewer);
+      assert.ok(dispatched, 'dispatched reviewer should be in agents map');
+
+      const dispatchedSide = side(dispatched.identity.provider);
+      const plannerSide = side(plannerProvider);
+      assert.notEqual(dispatchedSide, plannerSide,
+        `dispatched reviewer (${dispatched.identity.provider}, ${dispatchedSide}) must oppose planner (${plannerProvider}, ${plannerSide})`);
+
+      for (const a of orch.agents.values()) await orch.kill(a.identity.name);
     });
   });
 

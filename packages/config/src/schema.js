@@ -184,6 +184,15 @@ export function validate(raw) {
     if (Object.keys(agents).length) out.agents = agents;
   }
 
+  if (raw.cleanup && typeof raw.cleanup === 'object') {
+    out.cleanup = {};
+    const ret = raw.cleanup.retention;
+    if (ret != null) {
+      try { out.cleanup.retention = typeof ret === 'number' ? ret : ms(ret); } catch { /* invalid — falls to default */ }
+    }
+    if (typeof raw.cleanup.autoprune === 'boolean') out.cleanup.autoprune = raw.cleanup.autoprune;
+  }
+
   if (raw.github && typeof raw.github === 'object') {
     out.github = {};
     if (typeof raw.github.token === 'string') out.github.token = raw.github.token;

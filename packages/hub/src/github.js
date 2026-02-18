@@ -402,7 +402,7 @@ export class GitHubHub extends BaseHub {
   _stamp(body) {
     const sig = this._identity?.signature?.(this._role) ?? '';
     if (!sig) return body;
-    const agentMarker = mark('agent', { name: this._identity.name, role: this._role });
+    const agentMarker = mark('agent', { name: this._identity.name, role: this._role, provider: this._identity.provider });
     return `${body}\n${agentMarker}${sig}`;
   }
 

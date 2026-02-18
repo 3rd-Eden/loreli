@@ -175,6 +175,11 @@ timeouts:
   shutdown: 60000            # 1 min — graceful shutdown before force kill
   poll: 2000                 # poll interval during shutdown
 
+# --- Cleanup ---
+cleanup:
+  retention: 12h               # prune sessions older than this
+  autoprune: true              # run at bootstrap
+
 # --- Logging ---
 log:
   level: info                # error | warn | info | debug | trace
@@ -223,6 +228,8 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `log.level` | `info` | Console log level |
 | `log.maxSize` | `10485760` | Max log file size (bytes) |
 | `log.maxFiles` | `3` | Rotated log file count |
+| `cleanup.retention` | `43200000` | Prune sessions older than this (ms, default 12h) |
+| `cleanup.autoprune` | `true` | Run prune at bootstrap |
 | `tmux.session` | `loreli` | Tmux session name |
 | `tmux.capture` | `500` | Pane capture history lines |
 

@@ -1,4 +1,4 @@
-import { mkdir, writeFile, readFile, readdir, rename } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, readdir, rename, rm, unlink, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -40,11 +40,17 @@ export class Storage {
     await mkdir(join(dir, 'agents'), { recursive: true });
     await mkdir(join(dir, 'logs'), { recursive: true });
 
+    const safe = { ...config };
+    if (safe.github) {
+      safe.github = { ...safe.github };
+      delete safe.github.token;
+    }
+
     const configPath = join(dir, 'config.json');
     await this.atomic(configPath, JSON.stringify({
       id,
       created: new Date().toISOString(),
-      ...config
+      ...safe
     }, null, 2));
 
     return id;
@@ -119,6 +125,79 @@ export class Storage {
    */
   sessionDir(id) {
     return join(this.home, 'sessions', id);
+  }
+
+  /**
+   * Remove a single session and all its contents.
+   *
+   * @param {string} id - Session ID to remove.
+   * @returns {Promise<void>}
+   */
+  async remove(id) {
+    await rm(this.sessionDir(id), { recursive: true, force: true });
+  }
+
+  /**
+   * Prune sessions older than a given age.
+   *
+   * Reads each session's `config.json` for the `created` timestamp.
+   * Sessions older than `maxAge` milliseconds are removed. Sessions
+   * with missing or unparseable config are treated as stale and pruned.
+   *
+   * @param {number} maxAge - Maximum age in milliseconds.
+   * @returns {Promise<string[]>} IDs of pruned sessions.
+   */
+  async prune(maxAge) {
+    const ids = await this.sessions();
+    const now = Date.now();
+    const pruned = [];
+
+    for (const id of ids) {
+      let created = 0;
+      try {
+        const raw = await readFile(join(this.sessionDir(id), 'config.json'), 'utf8');
+        const config = JSON.parse(raw);
+        created = new Date(config.created).getTime();
+      } catch {
+        // Missing or invalid config — treat as infinitely old
+      }
+
+      if (now - created > maxAge) {
+        await this.remove(id);
+        pruned.push(id);
+      }
+    }
+
+    return pruned;
+  }
+
+  /**
+   * Remove known stray files from the loreli home root.
+   *
+   * Files like `mcp-ready` can end up at the home root level when
+   * the MCP server's cwd happens to be `~/.loreli`. This sweeps
+   * only files from a known allowlist — directories and unknown
+   * files are left untouched.
+   *
+   * @returns {Promise<string[]>} Names of removed files.
+   */
+  async sweep() {
+    const STRAYS = ['mcp-ready'];
+    const removed = [];
+
+    for (const name of STRAYS) {
+      const path = join(this.home, name);
+      try {
+        const s = await stat(path);
+        if (!s.isFile()) continue;
+        await unlink(path);
+        removed.push(name);
+      } catch {
+        // File doesn't exist — nothing to sweep
+      }
+    }
+
+    return removed;
   }
 
   /**

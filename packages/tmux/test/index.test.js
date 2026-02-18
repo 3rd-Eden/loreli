@@ -677,6 +677,76 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
     });
   });
 
+  // ── Stale session detection ─────────────────────────────
+  //
+  // When the MCP server restarts, a tmux session from the previous run
+  // may still exist with live agent panes. The new Tmux instance has
+  // no record of it (owned() is empty). stale() detects this gap.
+
+  describe('#stale', function staleSuite() {
+    afterEach(async function teardown() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+    });
+
+    it('returns true when session exists but was not created by this instance', async function detectsOrphan() {
+      // Simulate a session left behind by a previous MCP server run:
+      // create it with a different Tmux instance (previous process).
+      const previous = new Tmux();
+      await previous.create(SESSION);
+
+      // New instance (current process) should detect the session as stale
+      const fresh = new Tmux();
+      const result = await fresh.stale(SESSION);
+      assert.equal(result, true);
+    });
+
+    it('returns false when session was created by this instance', async function ownSessionNotStale() {
+      await tmux.create(SESSION);
+      const result = await tmux.stale(SESSION);
+      assert.equal(result, false);
+    });
+
+    it('returns false when session does not exist', async function noSessionNotStale() {
+      const result = await tmux.stale('nonexistent-session-loreli-test');
+      assert.equal(result, false);
+    });
+  });
+
+  describe('#reap', function reapSuite() {
+    afterEach(async function teardown() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+    });
+
+    it('destroys a stale session and returns killed pane count', async function reapsStaleSession() {
+      const previous = new Tmux();
+      const paneId = await previous.create(SESSION, {
+        command: '/bin/sleep 30'
+      });
+      // Add a second agent window
+      await previous.window(SESSION, { command: '/bin/sleep 30' });
+
+      const fresh = new Tmux();
+      const result = await fresh.reap(SESSION);
+
+      assert.equal(result.killed, true);
+      assert.equal(result.panes, 2);
+      assert.equal(await fresh.has(SESSION), false);
+    });
+
+    it('returns killed false when session does not exist', async function noopWhenMissing() {
+      const result = await tmux.reap('nonexistent-session-loreli-test');
+      assert.equal(result.killed, false);
+      assert.equal(result.panes, 0);
+    });
+
+    it('returns killed false when session belongs to this instance', async function skipsOwnSession() {
+      await tmux.create(SESSION, { command: '/bin/sleep 30' });
+      const result = await tmux.reap(SESSION);
+      assert.equal(result.killed, false);
+      assert.equal(await tmux.has(SESSION), true);
+    });
+  });
+
   // ── Edge cases ──────────────────────────────────────────
 
   describe('edge cases', function edgeCases() {

@@ -775,7 +775,14 @@ export class PlannerWorkflow extends Workflow {
         reviewer = await this.enlist(opposing.provider, 'reviewer');
       }
     } else {
-      reviewer = reviewers[0] ?? null;
+      // Planner died (budget, crash) — infer the planner's side from
+      // the discussion body's agent stamp to maintain adversarial pairing.
+      const prefetch = await this.hub.discussion(repo, needsReview[0].number);
+      const stamp = parse(prefetch?.body, 'agent');
+      if (stamp?.provider) {
+        reviewer = this.pair({ provider: stamp.provider }, reviewers);
+      }
+      if (!reviewer) reviewer = reviewers[0] ?? null;
     }
 
     if (!reviewer) {

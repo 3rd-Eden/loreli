@@ -125,6 +125,37 @@ const killed = await tmux.prune('loreli');
 // ['loreli', 'loreli-debug', 'loreli-agent-test-12345']
 ```
 
+### Stale Session Detection
+
+#### `tmux.stale(name)` → `Promise<boolean>`
+
+Check whether a session exists but was not created by this instance. A session is stale when it survives from a previous MCP server process — the current Tmux instance has no record of it because in-memory tracking is per-process. Stale sessions contain agent panes running with outdated environment variables (API keys, budgets, tokens).
+
+The following example shows the pattern bootstrap uses to detect leftover sessions before spawning new agents.
+
+```js
+const tmux = new Tmux();
+if (await tmux.stale('loreli')) {
+  // Session exists from a dead MCP server — agents inside have stale env
+}
+```
+
+#### `tmux.reap(name)` → `Promise<{killed: boolean, panes: number}>`
+
+Destroy a stale session and report what was killed. Only acts on sessions not owned by this instance — owned sessions are left untouched, preventing accidental self-destruction during a bootstrap re-run within the same process.
+
+Returns `{killed: true, panes: N}` when a stale session was destroyed, or `{killed: false, panes: 0}` when the session doesn't exist or belongs to this instance.
+
+The following example shows how bootstrap reaps stale tmux sessions during its cleanup phase. The pane count is logged so operators know how many ghost agents were terminated.
+
+```js
+const tmux = new Tmux();
+const result = await tmux.reap('loreli');
+if (result.killed) {
+  console.log(`reaped stale session (${result.panes} panes)`);
+}
+```
+
 ### Window Management
 
 #### `tmux.window(session, opts?)` → `Promise<string>`

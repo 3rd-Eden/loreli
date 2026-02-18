@@ -1,7 +1,7 @@
 import { Identity } from 'loreli/identity';
 import { commitAndPush, pathFor } from 'loreli/workspace';
 import { logger } from 'loreli/log';
-import { mark, excise } from 'loreli/marker';
+import { mark, excise, has, parse } from 'loreli/marker';
 import { trace, output } from 'loreli/agent';
 
 const log = logger('github-tools');
@@ -237,6 +237,26 @@ export default {
         const discussionId = agent.task?.discussionId;
         if (!discussionId) {
           return { content: [{ type: 'text', text: 'No discussion assigned. Task context missing discussionId.' }], isError: true };
+        }
+
+        // Verify this reviewer is the one who claimed the discussion.
+        // Prevents agents dispatched through degraded fallback paths
+        // from overriding the original claimer's review.
+        const discNumber = agent.task?.discussion;
+        if (discNumber && ctx.hub.discussion) {
+          try {
+            const disc = await ctx.hub.discussion(agent.repo, discNumber);
+            const claimComment = disc.comments?.find(function isClaim(c) { return has(c.body, 'review-claim'); });
+            const claimedBy = parse(claimComment?.body, 'review-claim')?.agent;
+            if (claimedBy && claimedBy !== agent.identity.name) {
+              return {
+                content: [{ type: 'text', text: `Verdict rejected: discussion claimed by ${claimedBy}, not ${agent.identity.name}.` }],
+                isError: true
+              };
+            }
+          } catch (err) {
+            log.warn(`plan/verdict: claim check failed — ${err.message}`);
+          }
         }
 
         const scoped = ctx.hub.as(agent.identity, agent.role);

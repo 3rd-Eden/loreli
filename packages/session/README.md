@@ -54,7 +54,7 @@ const envStorage = new Storage(); // uses /opt/loreli
 
 Initialize a session directory. Creates the `agents/` and `logs/` subdirectories and writes `config.json` with the session ID, creation timestamp, and any additional config fields. Returns the session ID.
 
-Safe to call multiple times (idempotent) — existing directories are preserved.
+Safe to call multiple times (idempotent) — existing directories are preserved. The `github.token` field is automatically stripped from the persisted `config.json` to prevent plaintext credential storage on disk.
 
 ```js
 const id = await storage.init('session-abc', { repo: 'owner/repo', theme: 'transformers' });
@@ -113,6 +113,34 @@ storage.sessionDir('session-abc');
 // '/Users/you/.loreli/sessions/session-abc'
 ```
 
+### `storage.remove(id)` → `Promise<void>`
+
+Remove a single session and all its contents (agents, logs, config). Does not throw when the session does not exist.
+
+```js
+await storage.remove('session-abc');
+```
+
+### `storage.prune(maxAge)` → `Promise<string[]>`
+
+Remove sessions older than `maxAge` milliseconds. Reads each session's `config.json` for the `created` timestamp. Sessions with missing or unparseable config are treated as stale and pruned. Returns an array of pruned session IDs.
+
+Called automatically at bootstrap when `cleanup.autoprune` is `true` (the default), using `cleanup.retention` as the max age.
+
+```js
+const pruned = await storage.prune(12 * 60 * 60 * 1000); // 12 hours
+// ['old-session-1', 'old-session-2']
+```
+
+### `storage.sweep()` → `Promise<string[]>`
+
+Remove known stray files from the loreli home root directory. Files like `mcp-ready` can end up at the root level when the MCP server's working directory happens to be `~/.loreli`. Returns an array of removed file names.
+
+```js
+const swept = await storage.sweep();
+// ['mcp-ready']
+```
+
 ### `storage.atomic(filePath, content)` → `Promise<void>`
 
 Write a file atomically using temp file + rename. Used internally by `save()` and `init()`, but exposed for custom state files that need crash-safe writes.
@@ -122,7 +150,10 @@ Write a file atomically using temp file + rename. Used internally by `save()` an
 | Scenario | Behavior |
 |----------|----------|
 | Session directory missing | `load()` and `agents()` return `null` / `[]` — no throw |
-| No sessions directory | `sessions()` returns `[]` — no throw |
+| No sessions directory | `sessions()` and `prune()` return `[]` — no throw |
+| Missing session for `remove()` | Silent no-op |
+| Missing/invalid `config.json` during prune | Session treated as stale and pruned |
+| `github.token` in config | Automatically stripped during `init()` |
 | File write interrupted | Atomic writes prevent partial files from appearing at the target path |
 
 ## Testing
