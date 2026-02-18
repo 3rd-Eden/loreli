@@ -461,7 +461,10 @@ export class ReviewWorkflow extends Workflow {
       // Also allow re-claim when the claim has a matching review-release
       // marker — the previous reviewer was evicted (possibly by a
       // different orchestrator session) and the PR is available.
+      // `wasReleased` tracks this so claimFirst is also skipped — the
+      // old claim comment still exists and would win the race otherwise.
       const wasEvicted = this._evictedRounds.has(pr.number);
+      let wasReleased = false;
       if (!wasEvicted) {
         const prComments = await this.hub.comments(repo, pr.number);
         const claim = prComments.find(function isClaimed(c) { return has(c.body, 'review-claim'); });
@@ -476,6 +479,7 @@ export class ReviewWorkflow extends Workflow {
             continue;
           }
           log.info(`scan: PR #${pr.number} claim by ${claimedAgent} was released — allowing re-claim`);
+          wasReleased = true;
         }
       }
 
@@ -565,10 +569,11 @@ export class ReviewWorkflow extends Workflow {
       // Optimistic claim: post a review-claim marker on the PR,
       // then verify this agent was first. Prevents two reactors
       // from both dispatching reviewers for the same PR.
-      // Skip for evicted PRs — we are re-assigning within this process;
-      // the old claim was from the evicted reviewer.
+      // Skip for evicted PRs and released claims — the old claim
+      // comment still exists on GitHub and would win the first-
+      // comment race. We already verified the claim is dead above.
       const claimIdentity = reviewer.identity ?? this.orchestrator.clientIdentity;
-      if (claimIdentity && !wasEvicted) {
+      if (claimIdentity && !wasEvicted && !wasReleased) {
         const visible = reviewer.identity?.claim?.() ?? `Claimed by **${claimIdentity.name}**`;
         const won = await this.claimFirst(repo, pr.number, 'review-claim', claimIdentity, 'reviewer', visible);
         if (!won) {
