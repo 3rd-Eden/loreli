@@ -4,72 +4,6 @@ Agentic team orchestration via GitHub.
 
 Loreli is an MCP server that coordinates AI agents using GitHub's native collaboration primitives — issues for tasks, pull requests for deliverables, discussions for plans, comments for communication, and reviews for quality gates. The name combines **Lore** (creating project lore through GitHub artifacts) and **CLI** (exposed as a command-line tool via MCP).
 
-## Architecture
-
-```mermaid
-graph TD
-  User["User / Parent Agent"] -->|"MCP tools"| Server["loreli/mcp"]
-  Server -->|"spawns via tmux"| Claude["Claude Backend"]
-  Server -->|"spawns via tmux"| Cursor["Cursor Backend"]
-  Server -->|"spawns via tmux"| Codex["Codex Backend"]
-  Server -->|"MCP sampling"| Sampling["Sampling Backend"]
-  Server --> Orch["loreli/orchestrator"]
-  Orch --> Planner["loreli/planner"]
-  Orch --> Action["loreli/action"]
-  Orch --> Review["loreli/review"]
-  Planner -->|"Discussions"| GH["GitHub API"]
-  Action -->|"Issues + PRs"| GH
-  Review -->|"PR Reviews"| GH
-  Server -->|"reads"| Config["loreli/config"]
-  Config -->|"loreli.yml"| GH
-  Server -->|"loreli/hub"| GH
-  Claude -->|"interactive"| GH
-  Cursor -->|"interactive, multi-provider"| GH
-  Codex -->|"one-shot"| GH
-```
-
-GitHub is the single source of truth. Any machine with a `GITHUB_TOKEN` can participate in orchestration. No local state files, no file locking — just GitHub.
-
-## Packages
-
-The monorepo is structured as internal packages exposed via Node.js `exports` (e.g. `import { Tmux } from 'loreli/tmux'`).
-
-### Core
-
-| Package | Purpose |
-|---------|---------|
-| [`loreli/mcp`](packages/mcp/README.md) | MCP server with orchestration tools, workflow engine, CLI entry |
-| [`loreli/orchestrator`](packages/orchestrator/README.md) | Generic agent lifecycle coordination — spawn, shutdown, reactor polling, stall detection |
-| [`loreli/config`](packages/config/README.md) | Centralized configuration — reads `loreli.yml` from target repos, merges layers |
-| [`loreli/hub`](packages/hub/README.md) | Provider-agnostic git hosting abstraction (GitHub REST + GraphQL) with rate limit tracking and automatic 429 backoff |
-
-### Agent Infrastructure
-
-| Package | Purpose |
-|---------|---------|
-| [`loreli/agent`](packages/agent/README.md) | Agent lifecycle, pluggable backends (Claude, Cursor, Codex, Sampling), session state machine |
-| [`loreli/identity`](packages/identity/README.md) | Themed agent naming with provider-based yin/yang pairing (9 themes) |
-| [`loreli/tmux`](packages/tmux/README.md) | Zero-dependency Node.js tmux wrapper with pane-level control |
-| [`loreli/workspace`](packages/workspace/README.md) | Agent environment lifecycle — worktrees, MCP config scaffolding, deny hooks, git operations |
-| [`loreli/session`](packages/session/README.md) | Persistent session storage for detached agents (`~/.loreli/sessions/`) |
-| [`loreli/log`](packages/log/README.md) | Structured, session-aware logging with per-agent log files |
-
-### Role Workflows
-
-| Package | Purpose |
-|---------|---------|
-| [`loreli/workflow`](packages/workflow/README.md) | Abstract base class for role-specific workflows — reactor, dispatch, prompt rendering |
-| [`loreli/planner`](packages/planner/README.md) | Planning workflow — GitHub Discussions, adversarial plan review, revision, promotion to issues |
-| [`loreli/action`](packages/action/README.md) | Action workflow — issue claiming, work dispatch, one-shot relay, rework from human feedback |
-| [`loreli/review`](packages/review/README.md) | Review workflow — PR scanning, cross-provider review, merge/HITL landing, signoff protocol |
-
-### Utilities
-
-| Package | Purpose |
-|---------|---------|
-| [`loreli/marker`](packages/marker/README.md) | Machine-readable HTML comment markers for GitHub content (`<!-- loreli:TYPE key="value" -->`) |
-| [`loreli/test-utils`](packages/test-utils/README.md) | Shared integration test infrastructure — skip guards, cleanup, agent helpers |
-
 ## Getting Started
 
 This guide walks you through setting up Loreli from scratch — from creating a GitHub token to watching your first agent team work on an issue.
@@ -291,6 +225,72 @@ team_status()
 The action agent claims the issue, creates a branch, implements the work, and opens a PR. A reviewer agent is auto-spawned from the opposing AI provider. After dual sign-off, the PR is either auto-merged or handed to human reviewers (depending on your `loreli.yml` configuration).
 
 For planning-driven work, use `start_planning` with an objective instead — Loreli will create plan discussions, run adversarial review, and promote approved plans into issues that enter the same reactive loop.
+
+## Architecture
+
+```mermaid
+graph TD
+  User["User / Parent Agent"] -->|"MCP tools"| Server["loreli/mcp"]
+  Server -->|"spawns via tmux"| Claude["Claude Backend"]
+  Server -->|"spawns via tmux"| Cursor["Cursor Backend"]
+  Server -->|"spawns via tmux"| Codex["Codex Backend"]
+  Server -->|"MCP sampling"| Sampling["Sampling Backend"]
+  Server --> Orch["loreli/orchestrator"]
+  Orch --> Planner["loreli/planner"]
+  Orch --> Action["loreli/action"]
+  Orch --> Review["loreli/review"]
+  Planner -->|"Discussions"| GH["GitHub API"]
+  Action -->|"Issues + PRs"| GH
+  Review -->|"PR Reviews"| GH
+  Server -->|"reads"| Config["loreli/config"]
+  Config -->|"loreli.yml"| GH
+  Server -->|"loreli/hub"| GH
+  Claude -->|"interactive"| GH
+  Cursor -->|"interactive, multi-provider"| GH
+  Codex -->|"one-shot"| GH
+```
+
+GitHub is the single source of truth. Any machine with a `GITHUB_TOKEN` can participate in orchestration. No local state files, no file locking — just GitHub.
+
+## Packages
+
+The monorepo is structured as internal packages exposed via Node.js `exports` (e.g. `import { Tmux } from 'loreli/tmux'`).
+
+### Core
+
+| Package | Purpose |
+|---------|---------|
+| [`loreli/mcp`](packages/mcp/README.md) | MCP server with orchestration tools, workflow engine, CLI entry |
+| [`loreli/orchestrator`](packages/orchestrator/README.md) | Generic agent lifecycle coordination — spawn, shutdown, reactor polling, stall detection |
+| [`loreli/config`](packages/config/README.md) | Centralized configuration — reads `loreli.yml` from target repos, merges layers |
+| [`loreli/hub`](packages/hub/README.md) | Provider-agnostic git hosting abstraction (GitHub REST + GraphQL) with rate limit tracking and automatic 429 backoff |
+
+### Agent Infrastructure
+
+| Package | Purpose |
+|---------|---------|
+| [`loreli/agent`](packages/agent/README.md) | Agent lifecycle, pluggable backends (Claude, Cursor, Codex, Sampling), session state machine |
+| [`loreli/identity`](packages/identity/README.md) | Themed agent naming with provider-based yin/yang pairing (9 themes) |
+| [`loreli/tmux`](packages/tmux/README.md) | Zero-dependency Node.js tmux wrapper with pane-level control |
+| [`loreli/workspace`](packages/workspace/README.md) | Agent environment lifecycle — worktrees, MCP config scaffolding, deny hooks, git operations |
+| [`loreli/session`](packages/session/README.md) | Persistent session storage for detached agents (`~/.loreli/sessions/`) |
+| [`loreli/log`](packages/log/README.md) | Structured, session-aware logging with per-agent log files |
+
+### Role Workflows
+
+| Package | Purpose |
+|---------|---------|
+| [`loreli/workflow`](packages/workflow/README.md) | Abstract base class for role-specific workflows — reactor, dispatch, prompt rendering |
+| [`loreli/planner`](packages/planner/README.md) | Planning workflow — GitHub Discussions, adversarial plan review, revision, promotion to issues |
+| [`loreli/action`](packages/action/README.md) | Action workflow — issue claiming, work dispatch, one-shot relay, rework from human feedback |
+| [`loreli/review`](packages/review/README.md) | Review workflow — PR scanning, cross-provider review, merge/HITL landing, signoff protocol |
+
+### Utilities
+
+| Package | Purpose |
+|---------|---------|
+| [`loreli/marker`](packages/marker/README.md) | Machine-readable HTML comment markers for GitHub content (`<!-- loreli:TYPE key="value" -->`) |
+| [`loreli/test-utils`](packages/test-utils/README.md) | Shared integration test infrastructure — skip guards, cleanup, agent helpers |
 
 ## Agent Workflow
 
