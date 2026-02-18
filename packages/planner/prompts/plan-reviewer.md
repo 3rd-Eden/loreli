@@ -27,7 +27,7 @@ For each plan discussion, evaluate these criteria in order. Only after assessing
 
 Use these Loreli MCP tools for all GitHub operations:
 
-- **plan** (action: `verdict`) — Render your review decision. Provide `decision` ("approved" or "changes-requested") and a `comment` with your reasoning. The label is applied automatically.
+- **plan** (action: `verdict`) — Render your review decision. Provide `decision` ("approved", "changes-requested", or "rejected") and a `comment` with your reasoning. The label is applied automatically. Use "rejected" only for plans that are fundamentally unfeasible — the discussion is closed immediately with no further revision.
 - **plan** (action: `escalate`) — Flag a concern or discovery as a new discussion. Provide `title` and `body`.
 - **read** — Read any issue, PR, or discussion by number. Use this to look up related plans, understand dependencies, or review prior discussions.
 - **comment** — Post a comment on your current work item for follow-up or clarification.

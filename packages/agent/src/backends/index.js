@@ -28,6 +28,14 @@ export class BackendRegistry {
 
     /** @type {Map<string, {name: string, provider: string, binary: string, type: string}>} */
     this.discovered = new Map();
+
+    /**
+     * Failure counts per backend. Used to detect degraded backends
+     * that repeatedly fail (e.g. budget exhaustion, rate limits).
+     *
+     * @type {Map<string, {count: number, first: number, last: number}>}
+     */
+    this._failures = new Map();
   }
 
   /**
@@ -126,12 +134,53 @@ export class BackendRegistry {
   }
 
   /**
+   * Record a backend failure. Repeated failures within a time window
+   * mark the backend as degraded, triggering fallback to cursor-agent.
+   *
+   * @param {string} name - Backend name (e.g. 'codex', 'claude').
+   */
+  recordFailure(name) {
+    const entry = this._failures.get(name) ?? { count: 0, first: 0, last: 0 };
+    entry.count++;
+    if (!entry.first) entry.first = Date.now();
+    entry.last = Date.now();
+    this._failures.set(name, entry);
+  }
+
+  /**
+   * Check if a backend is degraded. A backend is degraded when it has
+   * 2+ failures within the last 30 minutes — indicating a systemic
+   * issue like budget exhaustion or API outage.
+   *
+   * @param {string} name - Backend name.
+   * @returns {boolean} True if the backend is degraded.
+   */
+  degraded(name) {
+    const entry = this._failures.get(name);
+    if (!entry) return false;
+    const window = 30 * 60 * 1000;
+    return entry.count >= 2 && (Date.now() - entry.last) < window;
+  }
+
+  /**
+   * Clear failure history for a backend. Called when a backend
+   * successfully completes work, proving it has recovered.
+   *
+   * @param {string} name - Backend name.
+   */
+  clearFailures(name) {
+    this._failures.delete(name);
+  }
+
+  /**
    * Select the best backend for a given AI provider.
    *
    * Resolution order:
    *  1. Virtual cursor providers (`cursor-openai`, `cursor-anthropic`)
    *     route directly to the cursor backend
    *  2. Exact provider match (claude for anthropic, codex for openai)
+   *     — skipped when the matched backend is degraded and a multi-
+   *     provider fallback exists
    *  3. Multi-provider backend (cursor-agent — runs any provider)
    *  4. Generic default fallback via {@link defaultBackend}
    *
@@ -153,7 +202,13 @@ export class BackendRegistry {
 
     // 2. Exact provider match among discovered CLI backends
     for (const info of this.discovered.values()) {
-      if (info.provider === provider) return info.name;
+      if (info.provider === provider) {
+        if (this.degraded(info.name)) {
+          const cursor = this._cursorFallback();
+          if (cursor) return cursor;
+        }
+        return info.name;
+      }
     }
 
     // 3. Multi-provider backend (cursor-agent runs both sides)
@@ -163,6 +218,18 @@ export class BackendRegistry {
 
     // 4. Fall through to default
     return this.defaultBackend();
+  }
+
+  /**
+   * Find the cursor (multi-provider) backend among discovered backends.
+   *
+   * @returns {string|null} Backend name, or null if not available.
+   */
+  _cursorFallback() {
+    for (const info of this.discovered.values()) {
+      if (info.provider === 'multi') return info.name;
+    }
+    return null;
   }
 
   /**
@@ -261,7 +328,9 @@ export class BackendRegistry {
     const info = this.backends.get(name);
     if (!info) throw new Error(`Unknown backend: "${name}"`);
     if (!info.cls) throw new Error(`Backend "${name}" has no implementation class registered`);
-    return new info.cls(opts);
+    const agent = new info.cls(opts);
+    agent.backend = name;
+    return agent;
   }
 }
 

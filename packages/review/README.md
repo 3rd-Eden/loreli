@@ -40,6 +40,8 @@ const review = new ReviewWorkflow(orchestrator, hub);
 
 Scan for new PRs created by action agents and dispatch opposing-provider reviewers. Uses branch naming convention (`{agentName}/issue-{number}`) to match PRs to agents. Requires a risk label on the PR unless `skipRiskAssessment` is true.
 
+The `demand()` signal only counts reviewers that can be paired with an existing action agent (opposing side). A same-side reviewer does not count as supply, ensuring `scale()` continues to signal deficit until a correctly-sided reviewer is available.
+
 #### `review.forward(repo)` → Promise\<Array\<{pr, action}\>\>
 
 Poll for `REQUEST_CHANGES` reviews on tracked PRs and relay feedback to the action agent. Enforces `maxRounds` escalation.

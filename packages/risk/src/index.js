@@ -410,6 +410,18 @@ export class RiskWorkflow extends Workflow {
         log.info(`reap: risk agent ${tracking.riskAgent} gone — clearing PR #${prNum}`);
         this._assessing.delete(prNum);
         this._assessed.add(prNum);
+
+        // Apply fallback low-risk label so ReviewWorkflow's label gate
+        // can proceed. Without this, the PR enters a dead zone: assessed
+        // in memory but unlabeled on GitHub, permanently skipped by scan().
+        try {
+          const label = 'loreli:low-risk';
+          await this.hub.ensure(repo, [{ name: label, color: '0e8a16', description: 'Risk: LOW' }]);
+          await this.hub.label(repo, prNum, [label]);
+          log.info(`reap: applied fallback ${label} to PR #${prNum}`);
+        } catch (err) {
+          log.warn(`reap: failed to apply fallback label to PR #${prNum}: ${err.message}`);
+        }
       }
     }
   }

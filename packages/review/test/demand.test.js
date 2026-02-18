@@ -97,15 +97,43 @@ describe('ReviewWorkflow', function reviewDemandSuite() {
       assert.equal(signal.workload, 1, 'critical-risk PRs go to HITL, not reviewers');
     });
 
-    it('counts active reviewer agents as supply', async function countsSupply() {
+    it('counts active pair-eligible reviewer agents as supply', async function countsSupply() {
       const agents = [
-        { identity: { name: 'rev-1' }, role: 'reviewer', state: 'working' },
-        { identity: { name: 'rev-2' }, role: 'reviewer', state: 'dormant' },
-        { identity: { name: 'act-1' }, role: 'action', state: 'working' }
+        { identity: { name: 'rev-1', provider: 'anthropic' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'rev-2', provider: 'anthropic' }, role: 'reviewer', state: 'dormant' },
+        { identity: { name: 'act-1', provider: 'openai' }, role: 'action', state: 'working' }
       ];
       const wf = new ReviewWorkflow(stubOrch(agents), stubHub([]));
       const signal = await wf.demand('owner/repo');
-      assert.equal(signal.supply, 1, 'only non-dormant reviewers count');
+      assert.equal(signal.supply, 1, 'only non-dormant pair-eligible reviewers count');
+    });
+
+    it('excludes same-side reviewers from supply', async function sameSideExcluded() {
+      const agents = [
+        { identity: { name: 'rev-1', provider: 'openai' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'act-1', provider: 'openai' }, role: 'action', state: 'working' }
+      ];
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:low-risk' }], head: 'act-1/issue-1' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(agents), stubHub(prs));
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.supply, 0, 'same-side reviewer should not count as supply');
+      assert.equal(signal.deficit, 1, 'deficit should reflect the unpair-able reviewer');
+    });
+
+    it('counts opposing-side reviewers as supply', async function opposingSideCounted() {
+      const agents = [
+        { identity: { name: 'rev-1', provider: 'anthropic' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'act-1', provider: 'openai' }, role: 'action', state: 'working' }
+      ];
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:low-risk' }], head: 'act-1/issue-1' }
+      ];
+      const wf = new ReviewWorkflow(stubOrch(agents), stubHub(prs));
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.supply, 1, 'opposing-side reviewer counts as supply');
+      assert.equal(signal.deficit, 0);
     });
 
     it('computes correct deficit', async function deficit() {
@@ -115,7 +143,8 @@ describe('ReviewWorkflow', function reviewDemandSuite() {
         { number: 3, labels: [{ name: 'loreli:low-risk' }], head: 'a/3' }
       ];
       const agents = [
-        { identity: { name: 'rev-1' }, role: 'reviewer', state: 'working' }
+        { identity: { name: 'rev-1', provider: 'anthropic' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'act-1', provider: 'openai' }, role: 'action', state: 'working' }
       ];
       const wf = new ReviewWorkflow(stubOrch(agents), stubHub(prs));
       const signal = await wf.demand('owner/repo');
@@ -137,8 +166,9 @@ describe('ReviewWorkflow', function reviewDemandSuite() {
 
     it('deficit is never negative', async function nonNegativeDeficit() {
       const agents = [
-        { identity: { name: 'rev-1' }, role: 'reviewer', state: 'working' },
-        { identity: { name: 'rev-2' }, role: 'reviewer', state: 'working' }
+        { identity: { name: 'rev-1', provider: 'anthropic' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'rev-2', provider: 'anthropic' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'act-1', provider: 'openai' }, role: 'action', state: 'working' }
       ];
       const wf = new ReviewWorkflow(stubOrch(agents), stubHub([]));
       const signal = await wf.demand('owner/repo');

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-import { prepare, pathFor, create, clean, reset, mirror, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS, denyScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
+import { prepare, pathFor, create, clean, reset, checkout, mirror, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS, denyScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
 
 describe('loreli/workspace', function loreliWorkspace() {
   let root;
@@ -812,6 +812,55 @@ describe('loreli/workspace', function loreliWorkspace() {
         `commit should be in log (got: ${log})`);
     });
 
+    it('re-creates workspace when session ID changes between runs', async function sessionStaleness() {
+      const ctx1 = { session: 'session-run-1', agent: 'stale-session-agent', repo: 'o/r' };
+      const cwd1 = await create(bareRepo, 'main', 'stale-session-agent', root, ctx1);
+
+      // Simulate agent work in the first session
+      await writeFile(join(cwd1, 'old-work.txt'), 'from previous run');
+      execFileSync('git', ['-C', cwd1, 'add', '-A']);
+      execFileSync('git', ['-C', cwd1, 'commit', '-m', 'old session work']);
+
+      // Verify the session marker was written
+      const marker1 = await readFile(join(cwd1, '.loreli', 'session'), 'utf8');
+      assert.equal(marker1, 'session-run-1');
+
+      // Create again with a DIFFERENT session — should destroy and re-clone
+      const ctx2 = { session: 'session-run-2', agent: 'stale-session-agent', repo: 'o/r' };
+      const cwd2 = await create(bareRepo, 'main', 'stale-session-agent', root, ctx2);
+
+      assert.equal(cwd1, cwd2, 'path should be the same');
+
+      // Old work file should be gone — workspace was re-cloned
+      await assert.rejects(
+        stat(join(cwd2, 'old-work.txt')),
+        { code: 'ENOENT' },
+        'stale work file from previous session should be cleaned out'
+      );
+
+      // New session marker should be written
+      const marker2 = await readFile(join(cwd2, '.loreli', 'session'), 'utf8');
+      assert.equal(marker2, 'session-run-2');
+    });
+
+    it('reuses workspace when session ID matches current run', async function sessionReuse() {
+      const ctx = { session: 'same-session', agent: 'reuse-agent', repo: 'o/r' };
+      const cwd = await create(bareRepo, 'main', 'reuse-agent', root, ctx);
+
+      // Simulate agent work
+      await writeFile(join(cwd, 'work.txt'), 'in-progress');
+      execFileSync('git', ['-C', cwd, 'add', '-A']);
+      execFileSync('git', ['-C', cwd, 'commit', '-m', 'wip']);
+
+      // Re-create with SAME session — should reuse
+      const cwd2 = await create(bareRepo, 'main', 'reuse-agent', root, ctx);
+      assert.equal(cwd, cwd2);
+
+      // Work file should still be there
+      const content = await readFile(join(cwd2, 'work.txt'), 'utf8');
+      assert.equal(content, 'in-progress', 'workspace should be preserved within same session');
+    });
+
     it('succeeds when a stale directory exists that is not a worktree of this repo', async function staleDirectory() {
       const target = pathFor('stale-agent', root);
 
@@ -950,6 +999,124 @@ describe('loreli/workspace', function loreliWorkspace() {
       const branch = execFileSync('git', ['-C', cwd, 'branch', '--show-current']).toString().trim();
       assert.equal(branch, 'agent-0/work',
         'reset without issue number should fall back to agent-0/work');
+    });
+  });
+
+  describe('#checkout', function checkoutSuite() {
+    it('checks out a PR branch in a single-branch clone', async function checkoutPrBranch() {
+      // Set up bare remote with initial commit
+      const bareRepo = join(root, 'checkout-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'checkout-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'main content');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Simulate an action agent pushing a PR branch
+      execFileSync('git', ['-C', setup, 'checkout', '-b', 'ravage-0/issue-42']);
+      await writeFile(join(setup, 'solution.js'), 'module.exports = 42;\n');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'feat: solution']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'ravage-0/issue-42']);
+
+      // Create reviewer workspace via create() — clones with --single-branch
+      const cwd = await create(bareRepo, 'main', 'reviewer-0', root);
+
+      // Verify the PR branch is NOT in the single-branch clone initially
+      const remoteBranches = execFileSync(
+        'git', ['-C', cwd, 'branch', '-r'],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.ok(!remoteBranches.includes('ravage-0/issue-42'),
+        'single-branch clone should not have the PR branch initially');
+
+      // checkout() should fetch and switch to the PR branch
+      await checkout(cwd, 'ravage-0/issue-42');
+
+      // Verify the workspace is on the PR branch with its files
+      const branch = execFileSync(
+        'git', ['-C', cwd, 'branch', '--show-current'],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.equal(branch, 'ravage-0/issue-42');
+
+      const solution = await readFile(join(cwd, 'solution.js'), 'utf8');
+      assert.equal(solution, 'module.exports = 42;\n',
+        'PR branch files should be present after checkout');
+    });
+
+    it('updates local main to match origin/main', async function checkoutUpdatesMain() {
+      const bareRepo = join(root, 'checkout-main-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'checkout-main-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'v1');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Push a PR branch
+      execFileSync('git', ['-C', setup, 'checkout', '-b', 'agent/issue-1']);
+      await writeFile(join(setup, 'work.js'), 'done');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'agent work']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'agent/issue-1']);
+
+      // Push a new commit to main (simulates a merged PR)
+      execFileSync('git', ['-C', setup, 'checkout', 'main']);
+      await writeFile(join(setup, 'README.md'), 'v2');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'merge']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const cwd = await create(bareRepo, 'main', 'rev-0', root);
+      await checkout(cwd, 'agent/issue-1');
+
+      const localMain = execFileSync(
+        'git', ['-C', cwd, 'rev-parse', 'main'],
+        { encoding: 'utf8' }
+      ).trim();
+      const originMain = execFileSync(
+        'git', ['-C', cwd, 'rev-parse', 'origin/main'],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.equal(localMain, originMain,
+        'local main should match origin/main after checkout');
+    });
+
+    it('discards local changes before switching branches', async function checkoutDiscardsChanges() {
+      const bareRepo = join(root, 'checkout-discard-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'checkout-discard-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'original');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Push PR branch
+      execFileSync('git', ['-C', setup, 'checkout', '-b', 'pr-branch']);
+      await writeFile(join(setup, 'feature.js'), 'new feature');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'feature']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'pr-branch']);
+
+      const cwd = await create(bareRepo, 'main', 'dirty-agent', root);
+
+      // Dirty the workspace
+      await writeFile(join(cwd, 'README.md'), 'modified');
+      await writeFile(join(cwd, 'untracked.txt'), 'junk');
+
+      // checkout should succeed despite dirty workspace
+      await checkout(cwd, 'pr-branch');
+
+      const branch = execFileSync(
+        'git', ['-C', cwd, 'branch', '--show-current'],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.equal(branch, 'pr-branch');
     });
   });
 

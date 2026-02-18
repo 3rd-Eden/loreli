@@ -11,14 +11,14 @@ const log = logger('github-tools');
  *
  * @type {Set<string>}
  */
-const PLAN_ACTIONS = new Set(['create', 'revise', 'verdict', 'escalate']);
+const PLAN_ACTIONS = new Set(['create', 'revise', 'verdict', 'escalate', 'resolve']);
 
 /**
  * Valid decisions for the verdict action.
  *
  * @type {Set<string>}
  */
-const DECISIONS = new Set(['approved', 'changes-requested']);
+const DECISIONS = new Set(['approved', 'changes-requested', 'rejected']);
 
 /**
  * Valid actions for the pr tool.
@@ -124,15 +124,16 @@ export default {
       '- "create": Create a new plan discussion. Provide title and body. Your agent stamp and labels are applied automatically. (Planner only)',
       '- "revise": Submit a revised plan after reviewer feedback. Provide the updated body and a comment explaining your changes. The changes-requested label is removed automatically. (Planner only)',
       '- "verdict": Render your review decision on a plan discussion. Provide decision ("approved" or "changes-requested") and a comment with your reasoning. The label is applied automatically. (Reviewer only)',
-      '- "escalate": Flag a concern or discovery for the planner. Provide title and body. Any agent role can escalate.'
+      '- "escalate": Flag a concern or discovery for the planner. Provide title and body. Any agent role can escalate.',
+      '- "resolve": Close the objective with no work needed. Provide body explaining why. Creates a closed discussion as a visible record. (Planner only)'
     ].join('\n'),
     schema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          description: 'Operation to perform: "create", "revise", "verdict", or "escalate".',
-          enum: ['create', 'revise', 'verdict', 'escalate']
+          description: 'Operation to perform: "create", "revise", "verdict", "escalate", or "resolve".',
+          enum: ['create', 'revise', 'verdict', 'escalate', 'resolve']
         },
         title: { type: 'string', description: 'Discussion title (required for create, escalate).' },
         body: { type: 'string', description: 'Discussion body or updated body (required for create, revise, escalate).' },
@@ -242,6 +243,14 @@ export default {
         await scoped.discussionComment(discussionId, args.comment);
         await ctx.hub.applyDiscussionLabels(agent.repo, discussionId, [`loreli:${args.decision}`]);
 
+        // Rejected discussions are terminal — close immediately so
+        // revise() and promote() skip them without further processing.
+        if (args.decision === 'rejected') {
+          try {
+            await ctx.hub.closeDiscussion(discussionId);
+          } catch (err) { log.warn(`plan/verdict: close failed for rejected discussion: ${err.message}`); }
+        }
+
         log.info(`plan/verdict: discussion ${discussionId} — ${args.decision}`);
         return {
           content: [{ type: 'text', text: `Verdict: ${args.decision}. Label applied and comment posted.` }]
@@ -266,6 +275,39 @@ export default {
         log.info(`plan/escalate: "${args.title}" → discussion #${disc.number}`);
         return {
           content: [{ type: 'text', text: `Escalated: "${args.title}" created as discussion #${disc.number}.` }]
+        };
+      }
+
+      if (action === 'resolve') {
+        if (agent.role !== 'planner') {
+          return { content: [{ type: 'text', text: 'resolve is restricted to planner agents.' }], isError: true };
+        }
+        if (!args.body) {
+          return { content: [{ type: 'text', text: 'resolve requires body explaining why no work is needed.' }], isError: true };
+        }
+
+        const cat = await ctx.hub.category(agent.repo, 'Loreli');
+        const scoped = ctx.hub.as(agent.identity, agent.role);
+        const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
+
+        const disc = await scoped.discuss(agent.repo, {
+          title: args.title ?? 'Objective resolved — no work needed',
+          body: args.body,
+          categoryId: cat.id,
+          repositoryId: cat.repositoryId,
+          labels: [...labels, 'loreli:resolved']
+        });
+
+        try {
+          await ctx.hub.ensure(agent.repo, [
+            { name: 'loreli:resolved', color: '0e8a16', description: 'Objective resolved without work' }
+          ]);
+          await ctx.hub.closeDiscussion(disc.id);
+        } catch (err) { log.warn(`plan/resolve: close failed for discussion #${disc.number}: ${err.message}`); }
+
+        log.info(`plan/resolve: discussion #${disc.number} — no work needed`);
+        return {
+          content: [{ type: 'text', text: `Resolved: discussion #${disc.number} created and closed. No work needed.` }]
         };
       }
     }
@@ -471,15 +513,22 @@ export default {
       'Set claim=true to claim the current issue. When claim is true, the body is ignored —',
       'a themed claim message with a machine-readable marker is posted on the issue.',
       '',
-      'Set risk=true for a risk assessment verdict. Requires level: LOW, MEDIUM, or CRITICAL.'
+      'Set risk=true for a risk assessment verdict. Requires level: LOW, MEDIUM, or CRITICAL.',
+      '',
+      'Set abandon=true to abandon the current issue as impossible. Requires reason.',
+      'Posts a stamped abandon comment, applies loreli:abandoned + loreli:needs-attention,',
+      'and closes the issue. Use only when the issue is fundamentally impossible — not for',
+      '"this is hard" or "I need more time."'
     ].join('\n'),
     schema: {
       type: 'object',
       properties: {
-        body: { type: 'string', description: 'Comment body text (ignored when claim=true).' },
+        body: { type: 'string', description: 'Comment body text (ignored when claim=true or abandon=true).' },
         claim: { type: 'boolean', description: 'Post a claim comment instead of a freeform comment.' },
         risk: { type: 'boolean', description: 'If true, this is a risk assessment verdict. Requires level.' },
-        level: { type: 'string', enum: ['LOW', 'MEDIUM', 'CRITICAL'], description: 'Risk level (required when risk is true).' }
+        level: { type: 'string', enum: ['LOW', 'MEDIUM', 'CRITICAL'], description: 'Risk level (required when risk is true).' },
+        abandon: { type: 'boolean', description: 'Abandon the current issue as impossible. Requires reason.' },
+        reason: { type: 'string', description: 'Explanation of why the issue is impossible (required when abandon=true).' }
       },
       required: []
     },
@@ -490,8 +539,12 @@ export default {
      * @returns {Promise<object>} MCP tool result.
      */
     async exec(args, ctx) {
-      if (!args.claim && !args.body) {
-        return { content: [{ type: 'text', text: 'body is required (or set claim=true).' }], isError: true };
+      if (!args.claim && !args.abandon && !args.body) {
+        return { content: [{ type: 'text', text: 'body is required (or set claim=true / abandon=true).' }], isError: true };
+      }
+
+      if (args.abandon && !args.reason) {
+        return { content: [{ type: 'text', text: 'abandon requires reason.' }], isError: true };
       }
 
       if (args.risk) {
@@ -513,6 +566,42 @@ export default {
       }
 
       const scoped = ctx.hub.as(agent.identity, agent.role);
+
+      if (args.abandon) {
+        const issueNum = agent.issue;
+        if (!issueNum) {
+          return { content: [{ type: 'text', text: 'No issue to abandon. Agent has no claimed issue in session.' }], isError: true };
+        }
+
+        const abandonMarker = mark('abandon', { agent: agent.identity.name, reason: args.reason });
+        const visible = `**Abandoned** by \`${agent.identity.name}\` — ${args.reason}`;
+        await scoped.comment(agent.repo, issueNum, `${abandonMarker}\n${visible}`);
+
+        const labels = ['loreli:abandoned', 'loreli:needs-attention'];
+        try {
+          await ctx.hub.ensure(agent.repo, [
+            { name: 'loreli:abandoned', color: 'b60205', description: 'Issue abandoned by agent as impossible' },
+            { name: 'loreli:needs-attention', color: 'e11d48', description: 'Requires human attention' }
+          ]);
+          await ctx.hub.label(agent.repo, issueNum, labels);
+        } catch (err) { log.warn(`abandon: labeling failed for #${issueNum}: ${err.message}`); }
+
+        try {
+          await ctx.hub.update(agent.repo, issueNum, { state: 'closed' });
+        } catch (err) { log.warn(`abandon: close failed for #${issueNum}: ${err.message}`); }
+
+        // Mention configured reviewers so humans are notified
+        const reviewers = ctx.config?.get?.('reviewers') ?? [];
+        if (reviewers.length) {
+          const mentions = reviewers.map(function mention(r) { return `@${r}`; }).join(' ');
+          try {
+            await scoped.comment(agent.repo, issueNum, `${mentions} This issue was abandoned by the action agent. Please review.`);
+          } catch (err) { log.warn(`abandon: reviewer mention failed for #${issueNum}: ${err.message}`); }
+        }
+
+        log.info(`abandon: #${issueNum} by ${agent.identity.name} — ${args.reason}`);
+        return { content: [{ type: 'text', text: `Abandoned #${issueNum}. Issue closed with loreli:abandoned + loreli:needs-attention.` }] };
+      }
 
       // Claims always target the issue — that is the resource being claimed.
       if (args.claim) {

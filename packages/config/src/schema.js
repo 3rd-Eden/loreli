@@ -56,7 +56,7 @@ export function validate(raw) {
 
   if (raw.timeouts && typeof raw.timeouts === 'object') {
     out.timeouts = {};
-    for (const key of ['stall', 'shutdown', 'poll']) {
+    for (const key of ['stall', 'shutdown', 'poll', 'rapidDeath']) {
       const v = raw.timeouts[key];
       if (v == null) continue;
       try { out.timeouts[key] = typeof v === 'number' ? v : ms(v); } catch { /* invalid — falls to default */ }
@@ -87,6 +87,7 @@ export function validate(raw) {
       try { out.watch.interval = typeof v === 'number' ? v : ms(v); } catch { /* invalid — falls to default */ }
     }
     if (typeof raw.watch.maxRounds === 'number') out.watch.maxRounds = raw.watch.maxRounds;
+    if (typeof raw.watch.maxClaims === 'number' && raw.watch.maxClaims > 0) out.watch.maxClaims = raw.watch.maxClaims;
   }
 
   if (raw.review && typeof raw.review === 'object') {

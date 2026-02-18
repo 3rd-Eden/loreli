@@ -142,6 +142,15 @@ export class PlannerWorkflow extends Workflow {
   _reviewing = null;
 
   /**
+   * Name of the reviewer agent assigned to `_reviewing`. Used to
+   * detect when the committed reviewer has been killed or gone dormant,
+   * which means the in-flight entry is stale and should be cleared.
+   *
+   * @type {string|null}
+   */
+  _reviewerName = null;
+
+  /**
    * Set of discussion numbers currently in-flight for revision.
    * Prevents the reactor from re-dispatching revise prompts every
    * tick while the planner is still processing a revision. One-shot
@@ -200,6 +209,15 @@ export class PlannerWorkflow extends Workflow {
   objective = null;
 
   /**
+   * Names of planner agents that have already received the objective.
+   * Used by recover() to avoid re-dispatching to planners that were
+   * already sent the prompt (whether they completed it or not).
+   *
+   * @type {Set<string>}
+   */
+  _dispatched = new Set();
+
+  /**
    * Report planner demand: how many open discussions need a planner
    * agent. Planner demand is typically low — one planner handles the
    * entire discussion lifecycle. Uses hydrated state.
@@ -213,8 +231,11 @@ export class PlannerWorkflow extends Workflow {
     const all = await this.hub.discussions(repo, this.categoryId);
     const open = all.filter(function isOpen(d) { return !d.closed; });
 
-    // Workload is 1 if any open discussions exist (planner manages them all)
-    const workload = open.length > 0 ? 1 : 0;
+    // Objective dispatched but planner died before creating any
+    // discussion → treat as pending workload so scale() spawns
+    // a replacement planner.
+    const pending = this.objective && all.length === 0;
+    const workload = open.length > 0 || pending ? 1 : 0;
     const supply = this.agents().filter(function active(a) {
       return a.state !== 'dormant';
     }).length;
@@ -239,6 +260,7 @@ export class PlannerWorkflow extends Workflow {
     const self = this;
     return {
       async 'planner-hydrate'(repo) { await self.hydrate(repo); },
+      async 'planner-recover'(repo) { await self.recover(repo); },
       async unblock(repo) { await self.unblock(repo); },
       async revise(repo) { await self.revise(repo); },
       async review(repo) { await self.review(repo); },
@@ -291,15 +313,25 @@ export class PlannerWorkflow extends Workflow {
       // Already tracked locally
       if (this._inflight.has(d.number)) continue;
 
-      // In-flight for review: has review-claim marker, no terminal label
+      // In-flight for review: has review-claim marker, no terminal label.
+      // Skip the committed discussion — review() handles re-dispatch
+      // via its commitment check, and re-adding it here after revise()
+      // clears it would create a deadlock (review-claim marker persists
+      // across revision cycles).
+      if (d.number === this._reviewing) continue;
+
       if (!d.labels.includes('loreli:approved') &&
           !d.labels.includes('loreli:changes-requested') &&
           !d.labels.includes('loreli:blocked')) {
         const full = await this.hub.discussion(repo, d.number);
-        const claimed = full.comments?.some(function isClaim(c) {
+        const claimComment = full.comments?.find(function isClaim(c) {
           return has(c.body, 'review-claim');
         });
-        if (claimed) this._inflight.add(d.number);
+        if (claimComment) {
+          this._inflight.add(d.number);
+          const parsed = parse(claimComment.body, 'review-claim');
+          if (parsed?.agent) this._reviewerName = parsed.agent;
+        }
       }
 
       // Revision rounds: count loreli:changes-requested → revision cycles.
@@ -357,11 +389,60 @@ export class PlannerWorkflow extends Workflow {
       });
 
       this.orchestrator.activity(agent.identity.name);
+      this._dispatched.add(agent.identity.name);
       dispatched.push(agent.identity.name);
     }
 
     log.info(`planning dispatched to ${dispatched.length} planners`);
     return { planners: dispatched, categoryId: cat.id };
+  }
+
+  /**
+   * Re-dispatch the planning objective to newly spawned planners.
+   *
+   * When a planner dies before creating any discussions (e.g. budget
+   * exhaustion), scale() spawns a replacement. This handler detects
+   * the new planner and sends it the original objective so planning
+   * can resume without external intervention.
+   *
+   * Runs on every reactor tick. No-ops when:
+   * - No objective is pending
+   * - Discussions already exist (original planner succeeded)
+   * - No new (undispatched, non-dormant) planners are available
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<void>}
+   */
+  async recover(repo) {
+    if (!this.objective || !this.categoryId) return;
+
+    const all = await this.hub.discussions(repo, this.categoryId);
+    if (all.length > 0) return;
+
+    const planners = this.agents().filter(function eligible(a) {
+      return a.state !== 'dormant';
+    });
+
+    for (const agent of planners) {
+      if (this._dispatched.has(agent.identity.name)) continue;
+
+      log.info(`recover: re-dispatching objective to ${agent.identity.name}`);
+      await this.dispatch(agent, {
+        name: agent.identity.name,
+        repo,
+        faction: agent.identity.faction,
+        provider: agent.identity.provider,
+        model: agent.identity.model,
+        objective: this.objective,
+        labels: agent.identity.labels?.('planner'),
+        plan: true,
+        categoryId: this.categoryId,
+        repositoryId: this.repositoryId
+      });
+
+      this.orchestrator.activity(agent.identity.name);
+      this._dispatched.add(agent.identity.name);
+    }
   }
 
   /**
@@ -447,6 +528,7 @@ export class PlannerWorkflow extends Workflow {
     const needsRevision = all.filter(function changesRequested(d) {
       return !d.closed &&
         d.labels.includes('loreli:changes-requested') &&
+        !d.labels.includes('loreli:rejected') &&
         !self._blocked.has(d.number) &&
         !self._revising.has(d.number);
     });
@@ -591,18 +673,23 @@ export class PlannerWorkflow extends Workflow {
   async review(repo) {
     if (!this.categoryId) return { reviewer: null, discussions: 0 };
 
-    // Clear stale in-flight entries when no active reviewer exists.
-    // Oneshot reviewers may exit after reviewing only some dispatched
-    // discussions, leaving unreviewable entries stuck in _inflight forever.
-    const active = [...this.orchestrator.agents.values()]
+    // Clear stale in-flight entries when no productive reviewer exists.
+    // An active reviewer must be in a working state (spawned/running) —
+    // dormant agents finished their work, dead agents crashed, and
+    // stalled agents may never produce output.
+    const reviewers = [...this.orchestrator.agents.values()]
       .filter(function isReviewer(a) { return a.role === 'reviewer'; });
+    const productive = reviewers.filter(function working(a) {
+      return a.state === 'spawned' || a.state === 'running';
+    });
 
     let clearedNumbers = new Set();
-    if (!active.length && this._inflight.size) {
+    if (!productive.length && this._inflight.size) {
       clearedNumbers = new Set(this._inflight);
-      log.info(`review: clearing ${this._inflight.size} stale in-flight entries — no active reviewer`);
+      log.info(`review: clearing ${this._inflight.size} stale in-flight entries — no productive reviewer (${reviewers.length} registered, 0 working)`);
       this._inflight.clear();
       this._reviewing = null;
+      this._reviewerName = null;
     }
 
     const all = await this.hub.discussions(repo, this.categoryId);
@@ -619,15 +706,30 @@ export class PlannerWorkflow extends Workflow {
       if (!committed || committed.closed || committed.labels.includes('loreli:approved')) {
         // Discussion resolved or disappeared — unlock
         this._reviewing = null;
+        this._reviewerName = null;
       } else if (committed.labels.includes('loreli:changes-requested') ||
                  committed.labels.includes('loreli:blocked')) {
         // In revision or blocked — wait for the cycle to complete
         log.debug(`review: discussion #${this._reviewing} in revision — reviewer waiting`);
         return { reviewer: null, discussions: 0 };
       } else if (this._inflight.has(this._reviewing)) {
-        // Already dispatched, reviewer still working — wait
-        log.debug(`review: reviewer still working on #${this._reviewing} — waiting`);
-        return { reviewer: null, discussions: 0 };
+        // Verify the committed reviewer agent is still registered and
+        // productive. A reviewer can become dormant (completed other work)
+        // or dead (killed by stall detection) while the in-flight entry
+        // lingers — without this check, the system deadlocks.
+        const assignee = this._reviewerName
+          ? this.orchestrator.agents.get(this._reviewerName)
+          : null;
+        const alive = assignee && (assignee.state === 'spawned' || assignee.state === 'running' || assignee.state === 'working');
+        if (alive) {
+          log.debug(`review: reviewer ${this._reviewerName} still working on #${this._reviewing} — waiting`);
+          return { reviewer: null, discussions: 0 };
+        }
+        // Committed reviewer is gone or dormant — clear stale state
+        log.info(`review: clearing stale commitment to #${this._reviewing} — reviewer ${this._reviewerName ?? 'unknown'} no longer active`);
+        this._inflight.delete(this._reviewing);
+        this._reviewing = null;
+        this._reviewerName = null;
       }
       // else: no label, not in _inflight → revised and needs re-review
     }
@@ -661,10 +763,8 @@ export class PlannerWorkflow extends Workflow {
     // Find the first planner to determine opposing provider
     const planner = this.agents()[0];
 
-    // Cross-provider pairing: find a reviewer from the opposing provider
-    const reviewers = [...this.orchestrator.agents.values()]
-      .filter(function isReviewer(a) { return a.role === 'reviewer'; });
-
+    // Cross-provider pairing: find a reviewer from the opposing provider.
+    // Reuses the `reviewers` list computed above for stale in-flight detection.
     let reviewer;
     if (planner) {
       reviewer = this.pair(planner.identity, reviewers);
@@ -709,6 +809,7 @@ export class PlannerWorkflow extends Workflow {
 
     this._inflight.add(disc.number);
     this._reviewing = disc.number;
+    this._reviewerName = reviewer.identity.name;
 
     await this.saveTask(reviewer.identity.name, {
       type: 'review_discussion',
@@ -812,6 +913,12 @@ export class PlannerWorkflow extends Workflow {
       }
     }
 
+    // Signal link() to defer parent creation by one tick. Creating
+    // the parent on the same tick as promotion causes a race: the
+    // parent appears in hub.issues() queries alongside the children,
+    // inflating issue counts for consumers that poll open issues.
+    if (promoted.length) this._justPromoted = true;
+
     // Only shut down agents when ALL discussions are resolved (approved+promoted
     // or closed). If any open discussion still needs revision or review, the
     // planner and reviewer must stay alive to handle it.
@@ -822,6 +929,7 @@ export class PlannerWorkflow extends Workflow {
     if (remaining.length === 0) {
       // Clear dispatch state — planning phase is complete
       this._reviewing = null;
+      this._reviewerName = null;
       this._inflight.clear();
       this._revising.clear();
 
@@ -871,6 +979,14 @@ export class PlannerWorkflow extends Workflow {
    * @returns {Promise<void>}
    */
   async link(repo) {
+    // Defer parent creation by one tick after any promotion. This
+    // prevents the parent from appearing in the same hub.issues()
+    // result set as the newly promoted children.
+    if (this._justPromoted) {
+      this._justPromoted = false;
+      return;
+    }
+
     // Find existing parent issues via label scan
     const candidates = await this.hub.issues(repo, {
       state: 'open', labels: ['loreli:parent']
@@ -935,6 +1051,7 @@ export class PlannerWorkflow extends Workflow {
       }
 
       const objective = this.objective ?? 'Planning objective';
+      const title = objective.split('\n')[0].slice(0, 128);
       const taskList = children
         .map(function line(c) { return `- [ ] #${c.number} — ${c.title}`; })
         .join('\n');
@@ -950,7 +1067,7 @@ export class PlannerWorkflow extends Workflow {
 
       const scoped = this.hub.as(signer, 'planner');
       const created = await scoped.open(repo, {
-        title: objective,
+        title,
         body,
         labels: ['loreli:parent']
       });

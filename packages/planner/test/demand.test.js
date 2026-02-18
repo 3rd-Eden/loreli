@@ -1,7 +1,8 @@
 /**
- * PlannerWorkflow.demand() tests.
+ * PlannerWorkflow.demand() and recover() tests.
  *
- * Verifies the planner demand signal calculation using hydrated state.
+ * Verifies the planner demand signal calculation and objective
+ * re-dispatch recovery using hydrated state.
  * Uses lightweight stubs — no real GitHub API calls.
  */
 import { describe, it } from 'node:test';
@@ -24,7 +25,33 @@ function stubOrch(agents = []) {
     agents: agentMap,
     cfg: config,
     identityRegistry: { pair() { return null; }, opposite() { return { provider: 'openai' }; } },
-    takenNames: new Set()
+    takenNames: new Set(),
+    activity() {}
+  };
+}
+
+/**
+ * Create a fake planner agent that records dispatched prompts.
+ *
+ * @param {string} name - Agent identity name.
+ * @param {string} [state] - Initial state.
+ * @returns {object} Fake planner agent with sent() history.
+ */
+function fakePlanner(name, state = 'spawned') {
+  const sent = [];
+  return {
+    identity: {
+      name,
+      provider: 'anthropic',
+      faction: 'autobots',
+      model: 'claude-4-opus',
+      labels() { return ['loreli:planner']; }
+    },
+    role: 'planner',
+    state,
+    oneshot: false,
+    sent,
+    async send(prompt) { sent.push(prompt); }
   };
 }
 
@@ -96,6 +123,128 @@ describe('PlannerWorkflow', function plannerDemandSuite() {
       wf.categoryId = 'cat-123';
       const signal = await wf.demand('owner/repo');
       assert.equal(signal.deficit, 0);
+    });
+
+    it('reports workload=1 when objective is pending but no discussions exist', async function pendingObjective() {
+      const wf = new PlannerWorkflow(stubOrch(), stubHub([]));
+      wf.categoryId = 'cat-123';
+      wf.objective = 'Create user authentication system';
+
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 1,
+        'pending objective with no discussions should count as workload');
+      assert.equal(signal.deficit, 1,
+        'no active planner for pending objective should produce a deficit');
+    });
+
+    it('does not count pending objective when discussions already exist', async function objectiveWithDiscussions() {
+      const agents = [
+        { identity: { name: 'plan-1' }, role: 'planner', state: 'working' }
+      ];
+      const wf = new PlannerWorkflow(stubOrch(agents), stubHub([{ number: 1, closed: false }]));
+      wf.categoryId = 'cat-123';
+      wf.objective = 'Create user authentication system';
+
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 1, 'workload stays 1 (binary)');
+      assert.equal(signal.deficit, 0,
+        'active planner working on existing discussion covers the objective');
+    });
+
+    it('does not count pending objective when planner is dormant but discussions exist', async function dormantWithDiscussions() {
+      const agents = [
+        { identity: { name: 'plan-1' }, role: 'planner', state: 'dormant' }
+      ];
+      const wf = new PlannerWorkflow(stubOrch(agents), stubHub([{ number: 1, closed: false }]));
+      wf.categoryId = 'cat-123';
+      wf.objective = 'Create user authentication system';
+
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 1, 'open discussions still need a planner');
+      assert.equal(signal.supply, 0, 'dormant planner does not count');
+      assert.equal(signal.deficit, 1, 'need a replacement planner');
+    });
+  });
+
+  describe('#recover()', function recoverSuite() {
+    it('re-dispatches objective to new planner when no discussions exist', async function redispatches() {
+      const planner = fakePlanner('grimlock-0');
+      const orch = stubOrch([planner]);
+      const wf = new PlannerWorkflow(orch, stubHub([]));
+      wf.categoryId = 'cat-123';
+      wf.repositoryId = 'repo-node-123';
+      wf.objective = 'Create user authentication system';
+      wf._dispatched = new Set(['optimus-0']);
+
+      await wf.recover('owner/repo');
+
+      assert.equal(planner.sent.length, 1,
+        'new planner should receive the objective');
+      assert.ok(planner.sent[0].includes('Create user authentication system'),
+        'dispatched prompt should contain the objective');
+      assert.ok(wf._dispatched.has('grimlock-0'),
+        'new planner should be marked as dispatched');
+    });
+
+    it('skips recovery when discussions already exist', async function skipsWithDiscussions() {
+      const planner = fakePlanner('grimlock-0');
+      const orch = stubOrch([planner]);
+      const wf = new PlannerWorkflow(orch, stubHub([{ number: 1, closed: false }]));
+      wf.categoryId = 'cat-123';
+      wf.objective = 'Create user authentication system';
+      wf._dispatched = new Set(['optimus-0']);
+
+      await wf.recover('owner/repo');
+
+      assert.equal(planner.sent.length, 0,
+        'should not re-dispatch when discussions exist');
+    });
+
+    it('skips recovery when no objective is set', async function skipsNoObjective() {
+      const planner = fakePlanner('grimlock-0');
+      const orch = stubOrch([planner]);
+      const wf = new PlannerWorkflow(orch, stubHub([]));
+      wf.categoryId = 'cat-123';
+
+      await wf.recover('owner/repo');
+
+      assert.equal(planner.sent.length, 0,
+        'should not dispatch when no objective is pending');
+    });
+
+    it('skips already-dispatched planners', async function skipsAlreadyDispatched() {
+      const planner = fakePlanner('grimlock-0');
+      const orch = stubOrch([planner]);
+      const wf = new PlannerWorkflow(orch, stubHub([]));
+      wf.categoryId = 'cat-123';
+      wf.objective = 'Create user authentication system';
+      wf._dispatched = new Set(['grimlock-0']);
+
+      await wf.recover('owner/repo');
+
+      assert.equal(planner.sent.length, 0,
+        'should not re-dispatch to already-dispatched planner');
+    });
+
+    it('skips dormant planners', async function skipsDormant() {
+      const planner = fakePlanner('grimlock-0', 'dormant');
+      const orch = stubOrch([planner]);
+      const wf = new PlannerWorkflow(orch, stubHub([]));
+      wf.categoryId = 'cat-123';
+      wf.objective = 'Create user authentication system';
+
+      await wf.recover('owner/repo');
+
+      assert.equal(planner.sent.length, 0,
+        'should not dispatch to dormant planner');
+    });
+
+    it('is registered in the reactor handler map', function reactorRegistration() {
+      const orch = stubOrch();
+      const wf = new PlannerWorkflow(orch, stubHub([]));
+      const handlers = wf.reactor();
+      assert.ok('planner-recover' in handlers,
+        'reactor should include planner-recover handler');
     });
   });
 });

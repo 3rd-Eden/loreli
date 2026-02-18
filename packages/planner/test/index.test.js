@@ -1235,9 +1235,10 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
   describe('#link', function linkSuite() {
     it('is a no-op when fewer than 2 child issues exist', async function noChildren() {
+      const stamped = `Task\n${mark('agent', { name: 'optimus-0', role: 'action' })}`;
       const hub = {
         issues: async () => [
-          { id: 100, number: 10, title: 'Only child', body: '', labels: ['loreli'], state: 'open' }
+          { id: 100, number: 10, title: 'Only child', body: stamped, labels: ['loreli'], state: 'open' }
         ]
       };
       const orch = new Orchestrator({
@@ -1253,13 +1254,14 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
     it('creates parent issue when 2+ child issues exist', async function createsParent() {
       let createdParent = null;
       const subCalls = [];
+      const stamped = `Task\n${mark('agent', { name: 'optimus-0', role: 'action' })}`;
 
       const hub = {
         issues: async (repo, opts) => {
           if (opts?.labels?.includes('loreli:parent')) return [];
           return [
-            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' },
-            { id: 200, number: 11, title: 'Task B', body: '', labels: ['loreli'], state: 'open' }
+            { id: 100, number: 10, title: 'Task A', body: stamped, labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: stamped, labels: ['loreli'], state: 'open' }
           ];
         },
         as() {
@@ -1301,6 +1303,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       const subCalls = [];
       const { mark: mkr } = await import('loreli/marker');
       const parentBody = `## Objective\n\nBuild auth\n\n${mkr('parent', { objective: 'Build auth' })}`;
+      const stamped = `Task\n${mark('agent', { name: 'optimus-0', role: 'action' })}`;
 
       const hub = {
         issues: async (repo, opts) => {
@@ -1309,8 +1312,8 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
           }
           return [
             { id: 999, number: 50, title: 'Build auth', body: parentBody, labels: ['loreli:parent', 'loreli'], state: 'open' },
-            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' },
-            { id: 200, number: 11, title: 'Task B', body: '', labels: ['loreli'], state: 'open' }
+            { id: 100, number: 10, title: 'Task A', body: stamped, labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: stamped, labels: ['loreli'], state: 'open' }
           ];
         },
         subs: async () => [{ id: 100, number: 10, title: 'Task A', state: 'open' }],
@@ -1338,6 +1341,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       const subCalls = [];
       const { mark: mkr } = await import('loreli/marker');
       const parentBody = `## Objective\n\nTest\n\n${mkr('parent', { objective: 'Test' })}`;
+      const stamped = `Task\n${mark('agent', { name: 'optimus-0', role: 'action' })}`;
 
       const hub = {
         issues: async (repo, opts) => {
@@ -1346,7 +1350,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
           }
           return [
             { id: 999, number: 50, title: 'Test', body: parentBody, labels: ['loreli:parent', 'loreli'], state: 'open' },
-            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' }
+            { id: 100, number: 10, title: 'Task A', body: stamped, labels: ['loreli'], state: 'open' }
           ];
         },
         subs: async () => [{ id: 100, number: 10, title: 'Task A', state: 'open' }],
@@ -1368,6 +1372,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       const { mark: mkr } = await import('loreli/marker');
       const body1 = `Parent\n${mkr('parent', { objective: 'X' })}`;
       const body2 = `Parent\n${mkr('parent', { objective: 'X' })}`;
+      const stamped = `Task\n${mark('agent', { name: 'optimus-0', role: 'action' })}`;
       const closedIssues = [];
       const subCalls = [];
 
@@ -1380,8 +1385,8 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
             ];
           }
           return [
-            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' },
-            { id: 200, number: 11, title: 'Task B', body: '', labels: ['loreli'], state: 'open' }
+            { id: 100, number: 10, title: 'Task A', body: stamped, labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: stamped, labels: ['loreli'], state: 'open' }
           ];
         },
         as() {
@@ -1418,6 +1423,64 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.equal(subCalls.length, 2);
       assert.ok(subCalls.every(function toParent(c) { return c.parent === 50; }),
         'all children should link to the lowest-numbered parent');
+    });
+
+    it('excludes human-created issues without agent marker from linking', async function excludesHuman() {
+      const subCalls = [];
+      const { mark: mkr } = await import('loreli/marker');
+      const parentBody = `## Objective\n\nAuth\n\n${mkr('parent', { objective: 'Auth' })}`;
+      const stamped = `Task\n${mark('agent', { name: 'optimus-0', role: 'action' })}`;
+
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) {
+            return [{ id: 999, number: 50, title: 'Auth', body: parentBody, labels: ['loreli:parent'], state: 'open' }];
+          }
+          return [
+            { id: 999, number: 50, title: 'Auth', body: parentBody, labels: ['loreli:parent', 'loreli'], state: 'open' },
+            { id: 100, number: 10, title: 'Agent task', body: stamped, labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Human task', body: 'Plain text with no agent marker', labels: ['loreli'], state: 'open' }
+          ];
+        },
+        subs: async () => [],
+        sub: async (repo, parent, childId) => {
+          subCalls.push({ parent, childId });
+          return { id: childId, number: childId, title: 'linked' };
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      await workflow.link('owner/repo');
+
+      // Only the agent-stamped issue should be linked — human-created is excluded
+      assert.equal(subCalls.length, 1, 'should only link agent-stamped child');
+      assert.equal(subCalls[0].childId, 100);
+    });
+
+    it('ignores all children when none have agent markers', async function noAgentMarkers() {
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) return [];
+          return [
+            { id: 100, number: 10, title: 'Human A', body: 'no marker', labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Human B', body: 'also no marker', labels: ['loreli'], state: 'open' }
+          ];
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      await workflow.link('owner/repo');
+      // No parent created, no errors — silently skipped
     });
 
     it('stores objective in plan()', async function storesObjective() {
@@ -1458,13 +1521,14 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
     it('uses fallback objective when this.objective is null', async function fallbackObjective() {
       let createdTitle = null;
+      const stamped = `Task\n${mark('agent', { name: 'optimus-0', role: 'action' })}`;
 
       const hub = {
         issues: async (repo, opts) => {
           if (opts?.labels?.includes('loreli:parent')) return [];
           return [
-            { id: 100, number: 10, title: 'Task A', body: '', labels: ['loreli'], state: 'open' },
-            { id: 200, number: 11, title: 'Task B', body: '', labels: ['loreli'], state: 'open' }
+            { id: 100, number: 10, title: 'Task A', body: stamped, labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: stamped, labels: ['loreli'], state: 'open' }
           ];
         },
         as() {
@@ -1491,6 +1555,53 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await workflow.link('owner/repo');
 
       assert.equal(createdTitle, 'Planning objective', 'should use fallback title');
+    });
+
+    it('defers parent creation by one tick after promote sets _justPromoted', async function deferAfterPromote() {
+      let linkCalled = false;
+      const stamped = `Task\n${mark('agent', { name: 'optimus-0', role: 'action' })}`;
+
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) return [];
+          return [
+            { id: 100, number: 10, title: 'Task A', body: stamped, labels: ['loreli'], state: 'open' },
+            { id: 200, number: 11, title: 'Task B', body: stamped, labels: ['loreli'], state: 'open' }
+          ];
+        },
+        as() {
+          return {
+            open: async (repo, opts) => {
+              linkCalled = true;
+              return { id: 999, number: 50, title: opts.title, body: opts.body, state: 'open', labels: [] };
+            }
+          };
+        },
+        subs: async () => [],
+        sub: async () => ({ id: 1, number: 1, title: 'x' }),
+        parse: (repo) => repo.split('/')
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.clientIdentity = registry.acquire('transformers', 'anthropic');
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.objective = 'Test deferral';
+
+      // Simulate promote() having just run
+      workflow._justPromoted = true;
+
+      // First call defers — should NOT create parent
+      await workflow.link('owner/repo');
+      assert.equal(linkCalled, false, 'link() must defer when _justPromoted is set');
+      assert.equal(workflow._justPromoted, false, 'flag must be cleared after deferral');
+
+      // Second call proceeds normally
+      await workflow.link('owner/repo');
+      assert.equal(linkCalled, true, 'link() must run on the next tick');
     });
   });
 

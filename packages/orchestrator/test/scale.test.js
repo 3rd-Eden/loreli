@@ -361,6 +361,214 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
         'risk agent must be on the opposite side of the action agent');
     });
 
+    it('skips reviewer spawn when no opposing-side provider exists', async function noOppositeProvider() {
+      // Only register a yang (openai) backend — no yin backend available.
+      // Stub discover() to prevent real system backends from being added.
+      const config = new Config();
+      config.merge({ scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } });
+      const registry = new Registry();
+      const backends = new BackendRegistry();
+      backends.backends.set('fake-yang', { cls: null, provider: 'openai', type: 'one-shot' });
+      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake', type: 'one-shot' });
+      backends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub: stubHub(),
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const enlisted = [];
+      orch.enlist = async function fakeEnlist(provider, role) {
+        enlisted.push({ provider, role });
+        const name = `${role}-agent-0`;
+        orch.agents.set(name, { identity: { name, provider }, role, state: 'spawned' });
+        return { identity: { name, provider }, role };
+      };
+
+      // Action agent is openai (yang) — reviewer needs yin (anthropic)
+      orch.agents.set('act-0', {
+        identity: { name: 'act-0', provider: 'openai' },
+        role: 'action',
+        state: 'working'
+      });
+
+      orch.workflows.set('reviewer', stubWorkflow('reviewer', { workload: 1, supply: 0, deficit: 1 }));
+
+      const result = await orch.scale('owner/repo');
+      assert.deepEqual(result, [], 'should not spawn a same-side reviewer');
+      assert.equal(enlisted.length, 0, 'enlist should never be called');
+    });
+
+    it('skips risk spawn when no opposing-side provider exists', async function noOppositeProviderRisk() {
+      const config = new Config();
+      config.merge({ scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } });
+      const registry = new Registry();
+      const backends = new BackendRegistry();
+      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic', type: 'interactive' });
+      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake', type: 'interactive' });
+      backends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub: stubHub(),
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const enlisted = [];
+      orch.enlist = async function fakeEnlist(provider, role) {
+        enlisted.push({ provider, role });
+        const name = `${role}-agent-0`;
+        orch.agents.set(name, { identity: { name, provider }, role, state: 'spawned' });
+        return { identity: { name, provider }, role };
+      };
+
+      // Action agent is anthropic (yin) — risk needs yang (openai)
+      orch.agents.set('act-0', {
+        identity: { name: 'act-0', provider: 'anthropic' },
+        role: 'action',
+        state: 'working'
+      });
+
+      orch.workflows.set('risk', stubWorkflow('risk', { workload: 1, supply: 0, deficit: 1 }));
+
+      const result = await orch.scale('owner/repo');
+      assert.deepEqual(result, [], 'should not spawn a same-side risk agent');
+      assert.equal(enlisted.length, 0, 'enlist should never be called');
+    });
+
+    it('falls back to cursor-openai when codex is degraded', async function degradedFallback() {
+      const { orch, enlisted } = setup({
+        config: { scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } }
+      });
+
+      // Pre-register action agent on yin side — reviewer must be yang
+      orch.agents.set('act-0', {
+        identity: { name: 'act-0', provider: 'cursor-anthropic' },
+        role: 'action',
+        state: 'working'
+      });
+
+      // Mark the codex backend as degraded (simulates budget exhaustion)
+      orch.backendRegistry.recordFailure('codex');
+      orch.backendRegistry.recordFailure('codex');
+
+      orch.workflows.set('reviewer', stubWorkflow('reviewer', { workload: 1, supply: 0, deficit: 1 }));
+
+      await orch.scale('owner/repo');
+      assert.equal(enlisted.length, 1);
+
+      // With codex degraded, scale() should pick cursor-openai instead of openai
+      const spawned = enlisted[0];
+      assert.equal(spawned.role, 'reviewer');
+      assert.equal(spawned.provider, 'cursor-openai',
+        'should fall back to cursor-openai when codex is degraded');
+    });
+
+    it('falls back to cursor-anthropic when claude is degraded', async function degradedFallbackClaude() {
+      const config = new Config();
+      config.merge({ scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } });
+      const registry = new Registry();
+      const backends = new BackendRegistry();
+
+      backends.backends.set('fake-yang', { cls: null, provider: 'openai', type: 'one-shot' });
+      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic', type: 'interactive' });
+      backends.backends.set('fake-cursor', { cls: null, provider: 'multi', type: 'interactive' });
+      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake', type: 'one-shot' });
+      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake', type: 'interactive' });
+      backends.discovered.set('fake-cursor', { name: 'fake-cursor', provider: 'multi', binary: 'fake', type: 'interactive' });
+      backends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub: stubHub(),
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const enlisted = [];
+      let counter = 0;
+      orch.enlist = async function fakeEnlist(provider, role) {
+        const name = `${role}-agent-${counter++}`;
+        enlisted.push({ provider, role });
+        orch.agents.set(name, { identity: { name, provider }, role, state: 'spawned' });
+        return { identity: { name, provider }, role };
+      };
+
+      // Action agent on yang side — reviewer must be yin (anthropic)
+      orch.agents.set('act-0', {
+        identity: { name: 'act-0', provider: 'openai' },
+        role: 'action',
+        state: 'working'
+      });
+
+      // Mark anthropic backend as degraded
+      backends.recordFailure('fake-yin');
+      backends.recordFailure('fake-yin');
+
+      orch.workflows.set('reviewer', stubWorkflow('reviewer', { workload: 1, supply: 0, deficit: 1 }));
+
+      await orch.scale('owner/repo');
+      assert.equal(enlisted.length, 1);
+      assert.equal(enlisted[0].provider, 'cursor-anthropic',
+        'should fall back to cursor-anthropic when anthropic backend is degraded');
+    });
+
+    it('skips fallback when no cursor backend available', async function noCursorFallback() {
+      const config = new Config();
+      config.merge({ scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } });
+      const registry = new Registry();
+      const backends = new BackendRegistry();
+
+      // Only yang backend, no cursor
+      backends.backends.set('fake-yang', { cls: null, provider: 'openai', type: 'one-shot' });
+      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic', type: 'interactive' });
+      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake', type: 'one-shot' });
+      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake', type: 'interactive' });
+      backends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub: stubHub(),
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const enlisted = [];
+      let counter = 0;
+      orch.enlist = async function fakeEnlist(provider, role) {
+        const name = `${role}-agent-${counter++}`;
+        enlisted.push({ provider, role });
+        orch.agents.set(name, { identity: { name, provider }, role, state: 'spawned' });
+        return { identity: { name, provider }, role };
+      };
+
+      // Action agent on yin — reviewer needs yang (openai)
+      orch.agents.set('act-0', {
+        identity: { name: 'act-0', provider: 'anthropic' },
+        role: 'action',
+        state: 'working'
+      });
+
+      // Mark yang backend as degraded — but no cursor fallback available
+      backends.recordFailure('fake-yang');
+      backends.recordFailure('fake-yang');
+
+      orch.workflows.set('reviewer', stubWorkflow('reviewer', { workload: 1, supply: 0, deficit: 1 }));
+
+      await orch.scale('owner/repo');
+      // Should still try with the original provider — degraded is a hint, not a hard block
+      assert.equal(enlisted.length, 1);
+      assert.equal(enlisted[0].provider, 'openai',
+        'should proceed with original provider when no fallback exists');
+    });
+
     it('combines multiple role deficits within tick budget', async function multiRole() {
       const { orch, enlisted } = setup({
         config: { scaling: { maxAgents: 10, maxPerTick: 4, cooldown: 0 } }

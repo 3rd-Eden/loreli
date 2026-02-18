@@ -44,6 +44,13 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.backends.cursor.models.balanced.openai, 'gpt-5.3-codex');
     });
 
+    it('watch defaults include maxClaims', function watchDefaults() {
+      assert.ok(defaults.watch, 'should have watch key');
+      assert.equal(defaults.watch.maxClaims, 3);
+      assert.equal(defaults.watch.maxRounds, 7);
+      assert.equal(defaults.watch.interval, 60000);
+    });
+
     it('scaling defaults are set', function scalingDefaults() {
       assert.ok(defaults.scaling, 'should have scaling key');
       assert.equal(defaults.scaling.maxAgents, 8);
@@ -191,6 +198,21 @@ describe('loreli/config', function loreliConfig() {
     it('validates scaling maxPerRole ignores unknown roles', function scalingUnknownRoles() {
       const result = validate({ scaling: { maxPerRole: { action: 2, hacker: 5 } } });
       assert.deepEqual(result.scaling.maxPerRole, { action: 2 });
+    });
+
+    it('validates watch.maxClaims as positive integer', function validatesMaxClaims() {
+      const result = validate({ watch: { maxClaims: 5 } });
+      assert.equal(result.watch.maxClaims, 5);
+    });
+
+    it('rejects non-positive watch.maxClaims', function rejectsNonPositiveMaxClaims() {
+      const result = validate({ watch: { maxClaims: 0 } });
+      assert.equal(result.watch?.maxClaims, undefined, 'zero is not a valid maxClaims');
+    });
+
+    it('rejects non-numeric watch.maxClaims', function rejectsNonNumericMaxClaims() {
+      const result = validate({ watch: { maxClaims: 'three' } });
+      assert.equal(result.watch?.maxClaims, undefined, 'string is not a valid maxClaims');
     });
 
     it('validates backends as nested backend/models/tier/provider objects', function validatesBackends() {

@@ -24,6 +24,9 @@ export class BaseHub {
   /** @param {string} _repo @param {object} _opts */
   async open(_repo, _opts) { throw new Error('open: not implemented'); }
 
+  /** @param {string} _repo @param {number} _number @param {object} _fields */
+  async update(_repo, _number, _fields) { throw new Error('update: not implemented'); }
+
   /** @param {string} _repo @param {number} _number @param {string} _body */
   async comment(_repo, _number, _body) { throw new Error('comment: not implemented'); }
 

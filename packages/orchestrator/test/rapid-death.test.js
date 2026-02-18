@@ -1,0 +1,362 @@
+/**
+ * Rapid-death detection tests.
+ *
+ * When an agent dies within seconds of spawning, the orchestrator
+ * records a backend failure and transitions the agent to dormant.
+ * This enables scale() to fall back to cursor-agent on the next tick.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Orchestrator } from '../src/index.js';
+import { Registry } from 'loreli/identity';
+import { BackendRegistry } from 'loreli/agent';
+import { Config } from 'loreli/config';
+
+/**
+ * Create a fake agent that reports dead on alive().
+ *
+ * @param {string} name - Agent identity name.
+ * @param {string} backend - Backend name for degradation tracking.
+ * @returns {object} Fake agent.
+ */
+function deadAgent(name, backend) {
+  let state = 'idle';
+  return {
+    identity: { name, provider: 'openai' },
+    role: 'reviewer',
+    backend,
+    cwd: '/tmp',
+    _state: 'idle',
+    get state() { return state; },
+    async alive() { return false; },
+    async spawn() { state = 'spawned'; },
+    async stop() { state = 'dormant'; },
+    canTransition(target) {
+      const transitions = {
+        idle: ['spawned', 'dormant'],
+        spawned: ['working', 'dormant'],
+        working: ['dormant'],
+        dormant: ['spawned']
+      };
+      return transitions[state]?.includes(target) ?? false;
+    },
+    transition(target) { state = target; }
+  };
+}
+
+/**
+ * Create a fake agent that stays alive.
+ *
+ * @param {string} name - Agent identity name.
+ * @param {string} backend - Backend name.
+ * @returns {object} Fake agent.
+ */
+function liveAgent(name, backend) {
+  let state = 'idle';
+  return {
+    identity: { name, provider: 'openai' },
+    role: 'reviewer',
+    backend,
+    cwd: '/tmp',
+    get state() { return state; },
+    async alive() { return true; },
+    async spawn() { state = 'spawned'; },
+    async stop() { state = 'dormant'; },
+    canTransition() { return true; },
+    transition(target) { state = target; }
+  };
+}
+
+/**
+ * Create a fake agent that is alive but has a fatal error in its pane.
+ * Simulates Claude Code sitting at a prompt after a budget_exceeded error.
+ *
+ * @param {string} name - Agent identity name.
+ * @param {string} backend - Backend name.
+ * @param {string} paneContent - Content that capture() returns.
+ * @returns {object} Fake agent.
+ */
+function stuckAgent(name, backend, paneContent) {
+  let state = 'idle';
+  return {
+    identity: { name, provider: 'anthropic' },
+    role: 'planner',
+    backend,
+    cwd: '/tmp',
+    get state() { return state; },
+    async alive() { return true; },
+    async capture() { return paneContent; },
+    async spawn() { state = 'spawned'; },
+    async stop() { state = 'dormant'; },
+    canTransition(target) {
+      const transitions = {
+        idle: ['spawned', 'dormant'],
+        spawned: ['working', 'dormant'],
+        working: ['dormant'],
+        dormant: ['spawned']
+      };
+      return transitions[state]?.includes(target) ?? false;
+    },
+    transition(target) { state = target; }
+  };
+}
+
+describe('Orchestrator', function rapidDeathSuite() {
+  describe('rapid-death detection', function detectionSuite() {
+    it('records backend failure when agent dies within delay window', async function recordsFailure() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const agent = deadAgent('jazz-0', 'codex');
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends._failures.get('codex')?.count, 1,
+        'should record one failure after first rapid death');
+      assert.equal(agent.state, 'dormant',
+        'dead agent should be transitioned to dormant');
+    });
+
+    it('marks backend degraded after two consecutive rapid deaths', async function degradedAfterTwo() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      // First rapid death
+      const agent1 = deadAgent('jazz-0', 'codex');
+      await orch.spawn(agent1);
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends.degraded('codex'), false,
+        'one failure is not enough for degradation');
+
+      // Second rapid death — same backend, different agent
+      const agent2 = deadAgent('jazz-1', 'codex');
+      await orch.spawn(agent2);
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends.degraded('codex'), true,
+        'codex should be degraded after two consecutive rapid deaths');
+    });
+
+    it('does not record failure when agent stays alive', async function noFalsePositive() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const agent = liveAgent('jazz-0', 'codex');
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends.degraded('codex'), false,
+        'codex should NOT be marked degraded when agent is alive');
+    });
+
+    it('emits rapid-death event with backend name', async function emitsEvent() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const events = [];
+      orch.on('rapid-death', function capture(evt) { events.push(evt); });
+
+      const agent = deadAgent('jazz-0', 'codex');
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(events.length, 1);
+      assert.equal(events[0].name, 'jazz-0');
+      assert.equal(events[0].backend, 'codex');
+    });
+
+    it('detects stuck-alive agent with budget_exceeded error in pane', async function stuckAlive() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('claude', { cls: null, provider: 'anthropic', type: 'interactive' });
+      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude', type: 'interactive' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const pane = [
+        '❯ Read the complete task instructions...',
+        '  ⎿  API Error: 400 {"error":{"message":"Budget has been exceeded! Current cost: 300.02, Max budget: 300.0","type":"budget_exceeded","param":null,"code":"400"}}',
+        '❯ '
+      ].join('\n');
+
+      const agent = stuckAgent('megatron-0', 'claude', pane);
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends._failures.get('claude')?.count, 1,
+        'should record failure for stuck-alive agent with budget error');
+      assert.equal(agent.state, 'dormant',
+        'stuck-alive agent should be transitioned to dormant');
+    });
+
+    it('detects stuck-alive agent with rate limit error', async function stuckRateLimit() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('claude', { cls: null, provider: 'anthropic', type: 'interactive' });
+      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude', type: 'interactive' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const agent = stuckAgent('megatron-0', 'claude', 'ERROR: rate limit exceeded for model');
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends._failures.get('claude')?.count, 1,
+        'should record failure for rate-limited agent');
+    });
+
+    it('does not trigger stuck-alive for normal working agent', async function noFalseStuck() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('claude', { cls: null, provider: 'anthropic', type: 'interactive' });
+      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude', type: 'interactive' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const agent = stuckAgent('megatron-0', 'claude', '❯ Working on the task...\nReading files...\nCreating plan...');
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends._failures.size, 0,
+        'should NOT record failure for a working agent');
+    });
+
+    it('does not trigger stuck-alive for agent without capture()', async function noCaptureMethod() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      // Live agent without capture — should not throw
+      const agent = liveAgent('jazz-0', 'codex');
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends._failures.size, 0,
+        'should not fail when agent has no capture method');
+    });
+
+    it('skips check when agent has no backend property', async function noBackend() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      // Agent without backend property — should not throw or record failure
+      const agent = {
+        identity: { name: 'test-0', provider: 'openai' },
+        role: 'action',
+        cwd: '/tmp',
+        state: 'idle',
+        async spawn() { this.state = 'spawned'; },
+        async alive() { return false; },
+        async stop() {}
+      };
+
+      await orch.spawn(agent);
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends._failures.size, 0,
+        'should not record failure when agent has no backend property');
+    });
+  });
+});

@@ -526,7 +526,8 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
-      const sh = hub.as(testIdentity(), 'action');
+      const identity = testIdentity();
+      const sh = hub.as(identity, 'action');
       const cleanup = new Cleanup(hub, TEST_REPO);
       t.after(function teardown() { return cleanup.flush(); });
       await ensureTestLabels(hub, TEST_REPO);
@@ -543,14 +544,18 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
         hub, identityRegistry: registry,
         backendRegistry: backends, storage
       });
+      orch.clientIdentity = identity;
       await orch.spawn(agent);
 
       const workflow = new ActionWorkflow(orch, hub);
       const assignments = await workflow.work(TEST_REPO);
 
-      const match = assignments.find(function forIssue(a) { return a.issue === issue.number; });
-      assert.ok(match, 'Issue should be assigned even without a reviewer');
-      assert.equal(match.reviewer, null, 'reviewer should be null — scale() spawns reviewers');
+      // The agent might pick up our issue or a stale-claimed issue from
+      // previous test runs. Either way, there should be no reviewer.
+      assert.ok(assignments.length >= 1, 'Should have at least one assignment');
+      for (const a of assignments) {
+        assert.equal(a.reviewer, null, `reviewer should be null for #${a.issue}`);
+      }
 
       for (const name of [...orch.agents.keys()]) {
         await orch.kill(name);
@@ -780,6 +785,345 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
       assert.ok(result.includes('optimus-0'));
       assert.ok(result.includes('action agent'));
+    });
+  });
+
+  // ── Stale Claim Recovery ──────────────────────────────
+
+  describe('stale claim recovery', function staleSuite() {
+    it('_stale() returns false for null claimant', function staleNull() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new ActionWorkflow(orch, null);
+      assert.equal(workflow._stale(null), false);
+    });
+
+    it('_stale() returns true for unregistered agent', function staleUnregistered() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new ActionWorkflow(orch, null);
+      assert.equal(workflow._stale('nonexistent-agent'), true);
+    });
+
+    it('_stale() returns false for agent in relay set', function staleRelaying() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new ActionWorkflow(orch, null);
+      workflow._relaying.add('relaying-agent');
+      assert.equal(workflow._stale('relaying-agent'), false);
+    });
+
+    it('_stale() returns true for dormant agent not in relay', async function staleDormant(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+      await agent.stop();
+      assert.equal(agent.state, 'dormant');
+
+      const workflow = new ActionWorkflow(orch, null);
+      assert.equal(workflow._stale(agent.identity.name), true,
+        'dormant agent not in relay should be stale');
+
+      await orch.kill(agent.identity.name);
+    });
+
+    it('_stale() returns false for working agent', async function staleWorking(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      const workflow = new ActionWorkflow(orch, null);
+      assert.equal(workflow._stale(agent.identity.name), false,
+        'spawned agent should not be stale');
+
+      await orch.kill(agent.identity.name);
+    });
+
+    it('demand() counts stale-claimed issues as workload', async function demandCountsStale(t) {
+      if (skipWithoutToken(t)) return;
+
+      const hub = createHub();
+      const sh = hub.as(testIdentity(), 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const issue = await sh.open(TEST_REPO, {
+        title: `stale-demand-${Date.now()}`,
+        body: 'Claimed by dead agent — should count as workload',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue.number);
+
+      // Claim the issue with an agent name that doesn't exist
+      await sh.comment(TEST_REPO, issue.number,
+        `${mark('claim', { agent: 'ghost-agent' })}\nClaimed by **ghost-agent**`);
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new ActionWorkflow(orch, hub);
+
+      const { workload } = await workflow.demand(TEST_REPO);
+      assert.ok(workload >= 1,
+        'stale-claimed issues should count as workload so scale() spawns agents');
+
+      await cleanup.flush();
+    });
+
+    it('_dispatch() releases stale claims and re-dispatches', async function dispatchReleasesStale(t) {
+      if (skipWithoutToken(t)) return;
+      if (await skipWithoutBackends(t, backends)) return;
+
+      await backends.discover();
+      if (!backends.has('codex')) {
+        t.skip('codex not available — stale claim test requires codex');
+        return;
+      }
+
+      const hub = createHub();
+      const identity = testIdentity();
+      const sh = hub.as(identity, 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const issue = await sh.open(TEST_REPO, {
+        title: `stale-dispatch-${Date.now()}`,
+        body: 'Issue with stale claim from dead agent',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue.number);
+
+      // Simulate a stale claim from an unregistered agent
+      await sh.comment(TEST_REPO, issue.number,
+        `${mark('claim', { agent: 'dead-agent-99' })}\nClaimed by **dead-agent-99**`);
+
+      // Verify claim exists
+      const agent = await createAgent(backends, registry, 'action', 'openai', {
+        backend: 'codex'
+      });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.clientIdentity = identity;
+      await orch.spawn(agent);
+      await agent.stop();
+
+      const workflow = new ActionWorkflow(orch, hub);
+      const before = await workflow.claimant(TEST_REPO, issue.number);
+      assert.equal(before, 'dead-agent-99', 'issue should be claimed by dead agent before dispatch');
+
+      await workflow._dispatch(TEST_REPO);
+
+      // After dispatch, the stale claim should be released and
+      // the issue re-claimed by the live agent
+      const after = await workflow.claimant(TEST_REPO, issue.number);
+      assert.equal(after, agent.identity.name,
+        'issue should be re-claimed by the live agent after stale release');
+
+      for (const name of [...orch.agents.keys()]) {
+        try { await orch.kill(name); } catch { /* best-effort */ }
+      }
+      await cleanup.flush();
+    });
+  });
+
+  // ── Relay Claim Release ──────────────────────────────
+
+  describe('#relay (claim release)', function relayReleaseSuite() {
+    it('releases claim when relay completes without creating a PR', async function relayReleasesClaim(t) {
+      if (skipWithoutToken(t)) return;
+      if (await skipWithoutBackends(t, backends)) return;
+
+      await backends.discover();
+      if (!backends.has('codex')) {
+        t.skip('codex not available — relay release test requires codex');
+        return;
+      }
+
+      const hub = createHub();
+      const sh = hub.as(testIdentity(), 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const issue = await sh.open(TEST_REPO, {
+        title: `relay-release-${Date.now()}`,
+        body: 'Test that relay releases claim when no PR',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue.number);
+
+      const agent = await createAgent(backends, registry, 'action', 'openai', {
+        backend: 'codex'
+      });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      await orch.spawn(agent);
+
+      const workflow = new ActionWorkflow(orch, hub);
+
+      // Claim the issue
+      await workflow.claim(TEST_REPO, issue.number, agent.identity, agent.role);
+      const before = await workflow.claimant(TEST_REPO, issue.number);
+      assert.ok(before, 'issue should be claimed before relay');
+
+      // Run relay — agent exits quickly with no changes, no PR
+      await workflow.relay(agent, TEST_REPO, issue.number);
+
+      // After relay with no PR, the claim should be released
+      const after = await workflow.claimant(TEST_REPO, issue.number);
+      assert.equal(after, null,
+        'claim should be released when relay completes without creating a PR');
+
+      for (const name of [...orch.agents.keys()]) {
+        try { await orch.kill(name); } catch { /* best-effort */ }
+      }
+      await cleanup.flush();
+    });
+  });
+
+  // ── Circuit Breaker ──────────────────────────────────
+
+  describe('#_dispatch (circuit breaker)', function circuitBreakerSuite() {
+    it('excludes loreli:blocked issues from demand()', async function demandExcludesBlocked(t) {
+      if (skipWithoutToken(t)) return;
+
+      const hub = createHub();
+      const sh = hub.as(testIdentity(), 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
+      await ensureTestLabels(hub, TEST_REPO);
+
+      await hub.ensure(TEST_REPO, [
+        { name: 'loreli:blocked', color: 'b60205', description: 'Blocked' }
+      ]);
+
+      // Create a blocked issue — it has no claimant, so without the
+      // loreli:blocked filter it would count as unclaimed workload.
+      const issue = await sh.open(TEST_REPO, {
+        title: `demand-blocked-${Date.now()}`,
+        body: 'Should be excluded from demand',
+        labels: ['loreli', 'loreli:blocked']
+      });
+      cleanup.issues.push(issue.number);
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new ActionWorkflow(orch, hub);
+
+      // Verify the blocked issue is indeed unclaimed
+      const claimer = await workflow.claimant(TEST_REPO, issue.number);
+      assert.equal(claimer, null, 'blocked issue has no claimant');
+
+      // Fetch the raw issue list and confirm our blocked issue is in it
+      const raw = await hub.issues(TEST_REPO, { state: 'open', labels: ['loreli'] });
+      const found = raw.find(function isOurs(i) { return i.number === issue.number; });
+      assert.ok(found, 'blocked issue should appear in the raw issue list');
+      assert.ok(found.labels.includes('loreli:blocked'),
+        'issue should carry the loreli:blocked label in the list response');
+
+      // demand() filters out loreli:blocked before counting. The
+      // invariant: our issue is in the raw list, is unclaimed, but
+      // demand's workload count must NOT include it. We verify this
+      // indirectly: the raw list has N loreli issues, demand counts
+      // the unclaimed non-blocked subset. Since our blocked issue is
+      // unclaimed, workload must be strictly less than the count of
+      // unclaimed issues in the raw list.
+      let rawUnclaimed = 0;
+      for (const i of raw) {
+        if (i.labels?.includes('loreli:parent')) continue;
+        const c = await workflow.claimant(TEST_REPO, i.number);
+        if (!c || workflow._stale(c)) rawUnclaimed++;
+      }
+
+      const { workload } = await workflow.demand(TEST_REPO);
+      assert.ok(workload < rawUnclaimed,
+        `demand workload (${workload}) should be less than raw unclaimed count (${rawUnclaimed}) because blocked issue is excluded`);
+
+      await cleanup.flush();
+    });
+
+    it('trips circuit breaker after maxClaims releases', async function circuitBreakerTrips(t) {
+      if (skipWithoutToken(t)) return;
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const hub = createHub();
+      const identity = testIdentity();
+      const sh = hub.as(identity, 'action');
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      t.after(function teardown() { return cleanup.flush(); });
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const issue = await sh.open(TEST_REPO, {
+        title: `circuit-breaker-${Date.now()}`,
+        body: 'Issue that will trip circuit breaker',
+        labels: ['loreli']
+      });
+      cleanup.issues.push(issue.number);
+
+      // Post 3 release markers to simulate 3 failed claim cycles
+      for (let i = 0; i < 3; i++) {
+        await sh.comment(TEST_REPO, issue.number,
+          `${mark('release', { agent: `agent-${i}` })}\nReleased by agent-${i}`);
+      }
+
+      const cfg = new Config();
+      const agent = await createAgent(backends, registry, 'action');
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: cfg
+      });
+      orch.clientIdentity = identity;
+      orch.repo = TEST_REPO;
+      await orch.spawn(agent);
+
+      // Transition to dormant so _dispatch picks it up
+      await agent.stop();
+
+      const workflow = new ActionWorkflow(orch, hub);
+      await workflow._dispatch(TEST_REPO);
+
+      // Verify circuit breaker applied labels
+      const updated = await hub.issue(TEST_REPO, issue.number);
+      assert.ok(updated.labels.includes('loreli:blocked'),
+        'issue should have loreli:blocked label');
+      assert.ok(updated.labels.includes('loreli:needs-attention'),
+        'issue should have loreli:needs-attention label');
+
+      // Verify the agent was NOT dispatched (still dormant)
+      assert.equal(agent.state, 'dormant',
+        'agent should remain dormant — circuit breaker prevented dispatch');
+
+      for (const name of [...orch.agents.keys()]) {
+        try { await orch.kill(name); } catch { /* best-effort */ }
+      }
+      await cleanup.flush();
     });
   });
 });

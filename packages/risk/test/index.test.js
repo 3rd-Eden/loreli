@@ -625,21 +625,48 @@ describe('RiskWorkflow', { concurrency: 1 }, function riskSuite() {
   // ── Reap ─────────────────────────────────────────────
 
   describe('#reap', function reapSuite() {
-    it('clears assessments when risk agent is gone', async function reapClearsGone() {
-      const hub = {};
+    it('clears assessments and applies fallback label when risk agent is gone', async function reapClearsGone() {
+      const labeled = [];
+      const ensured = [];
+      const hub = {
+        ensure: async function ensure(repo, defs) { ensured.push(...defs); },
+        label: async function label(repo, number, labels) { labeled.push({ number, labels }); }
+      };
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
         backendRegistry: backends, storage, config
       });
 
       const workflow = new RiskWorkflow(orch, hub);
-      // Agent not in orchestrator's agents map — simulates a killed agent
       workflow._assessing.set(42, { riskAgent: 'dead-agent-0', dispatchedAt: Date.now() });
 
       await workflow.reap('owner/repo');
 
       assert.ok(!workflow._assessing.has(42), 'PR should be cleared from _assessing');
       assert.ok(workflow._assessed.has(42), 'PR should be in _assessed so review proceeds');
+      assert.equal(labeled.length, 1, 'should apply a label');
+      assert.deepEqual(labeled[0].labels, ['loreli:low-risk'], 'should apply low-risk fallback');
+      assert.equal(labeled[0].number, 42, 'should label the correct PR');
+      assert.equal(ensured.length, 1, 'should ensure the label exists');
+    });
+
+    it('handles label application failure gracefully in reap', async function reapLabelFailure() {
+      const hub = {
+        ensure: async function ensure() { throw new Error('API error'); }
+      };
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new RiskWorkflow(orch, hub);
+      workflow._assessing.set(99, { riskAgent: 'dead-agent-0', dispatchedAt: Date.now() });
+
+      // Should not throw — label failure is best-effort
+      await workflow.reap('owner/repo');
+
+      assert.ok(!workflow._assessing.has(99), 'PR should still be cleared');
+      assert.ok(workflow._assessed.has(99), 'PR should still be marked assessed');
     });
 
     it('keeps assessments when risk agent is still alive', async function reapKeepsAlive(t) {

@@ -52,6 +52,20 @@ export class ActionWorkflow extends Workflow {
   _relaying = new Set();
 
   /**
+   * Determine if a claim is stale — the claimant agent is dead,
+   * dormant, or unregistered and not in an active relay.
+   *
+   * @param {string|null} claimer - Agent name from claim marker.
+   * @returns {boolean} True if the claim should be treated as released.
+   */
+  _stale(claimer) {
+    if (!claimer) return false;
+    if (this._relaying.has(claimer)) return false;
+    const entry = this.orchestrator.agents.get(claimer);
+    return !entry || entry.state === 'dormant';
+  }
+
+  /**
    * Report action demand: how many unclaimed issues need an agent vs
    * how many action agents are currently active. Caches the issue
    * fetch per tick so _dispatch() doesn't duplicate the API call.
@@ -64,8 +78,10 @@ export class ActionWorkflow extends Workflow {
 
     let workload = 0;
     for (const issue of openIssues) {
+      if (issue.labels?.includes('loreli:parent')) continue;
+      if (issue.labels?.includes('loreli:blocked')) continue;
       const claimer = await this.claimant(repo, issue.number);
-      if (!claimer) workload++;
+      if (!claimer || this._stale(claimer)) workload++;
     }
 
     const supply = this.agents().filter(function active(a) {
@@ -138,16 +154,56 @@ export class ActionWorkflow extends Workflow {
       if (!available.length) return;
 
       const openIssues = await this.hub.issues(repo, { state: 'open', labels: ['loreli'] });
+      const maxClaims = this.orchestrator.cfg?.get?.('watch.maxClaims') ?? 3;
       const unclaimed = [];
       for (const issue of openIssues) {
+        if (issue.labels?.includes('loreli:parent')) continue;
+        if (issue.labels?.includes('loreli:blocked')) continue;
         const claimer = await this.claimant(repo, issue.number);
-        if (!claimer) unclaimed.push(issue);
+        if (!claimer) {
+          unclaimed.push(issue);
+          continue;
+        }
+        // Detect stale claims from agents that died without releasing.
+        // Handles relay crashes, external kills, and reassign failures.
+        if (this._stale(claimer)) {
+          log.info(`dispatch: releasing stale claim from ${claimer} on #${issue.number}`);
+          try {
+            const releaseMarker = mark('release', { agent: claimer });
+            await this.hub.as(this.orchestrator.clientIdentity, 'orchestrator')
+              .comment(repo, issue.number, `${releaseMarker}\nClaim released — agent \`${claimer}\` is no longer active.`);
+          } catch (err) { log.warn(`dispatch: stale release failed for #${issue.number}: ${err.message}`); }
+          unclaimed.push(issue);
+        }
       }
       if (!unclaimed.length) return;
 
       for (let i = 0; i < Math.min(unclaimed.length, available.length); i++) {
         const issue = unclaimed[i];
         const agent = available[i];
+
+        // Circuit breaker: count release markers to detect re-claim loops.
+        // After maxClaims releases, the issue is presumed impossible and
+        // escalated to HITL instead of dispatching another agent.
+        const comments = await this.hub.comments(repo, issue.number);
+        const releases = comments.filter(function isRelease(c) { return has(c.body, 'release'); }).length;
+        if (releases >= maxClaims) {
+          log.warn(`circuit-breaker: issue #${issue.number} released ${releases} times — escalating to HITL`);
+          try {
+            await this.hub.ensure(repo, [
+              { name: 'loreli:blocked', color: 'b60205', description: 'Issue blocked — circuit breaker tripped' },
+              { name: 'loreli:needs-attention', color: 'e11d48', description: 'Requires human attention' }
+            ]);
+            await this.hub.label(repo, issue.number, ['loreli:blocked', 'loreli:needs-attention']);
+            const reviewers = this.orchestrator.cfg?.get?.('reviewers') ?? [];
+            const mentions = reviewers.length
+              ? reviewers.map(function mention(r) { return `@${r}`; }).join(' ') + ' '
+              : '';
+            await this.hub.as(this.orchestrator.clientIdentity, 'orchestrator')
+              .comment(repo, issue.number, `${mentions}This issue has been claimed and released ${releases} times without completion. Human attention required.`);
+          } catch (err) { log.warn(`circuit-breaker: HITL escalation failed for #${issue.number}: ${err.message}`); }
+          continue;
+        }
 
         // Optimistic claim: post first, verify we won, then set up.
         // This eliminates the TOCTOU race where another participant
@@ -235,31 +291,35 @@ export class ActionWorkflow extends Workflow {
   }
 
   /**
-   * Determine who claimed an issue by parsing claim comments.
-   * Detects the machine-readable `loreli:claim` marker.
+   * Determine who claimed an issue by parsing claim and release comments.
+   *
+   * Walks all comments in chronological order. A `claim` marker sets the
+   * claimant; a subsequent `release` marker clears it. The last lifecycle
+   * marker wins, so claim → release → re-claim works correctly.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} number - Issue number.
-   * @returns {Promise<string|null>} Claim agent name, or null.
+   * @returns {Promise<string|null>} Claim agent name, or null if unclaimed/released.
    */
   async claimant(repo, number) {
     const allComments = await this.hub.comments(repo, number);
 
-    const markerComment = allComments.find(function isClaim(c) {
-      return has(c.body, 'claim');
-    });
-    if (markerComment) {
-      const agent = parse(markerComment.body, 'claim')?.agent ?? markerComment.author;
-
-      // Piggyback: record discovered name in the orchestrator's taken
-      // set so identity acquisition avoids collisions. Zero API cost —
-      // this data was already fetched for the claim check.
-      if (agent) this.orchestrator.takenNames?.add(agent);
-
-      return agent;
+    let agent = null;
+    for (const c of allComments) {
+      if (has(c.body, 'claim')) {
+        agent = parse(c.body, 'claim')?.agent ?? c.author;
+      }
+      if (has(c.body, 'release')) {
+        agent = null;
+      }
     }
 
-    return null;
+    // Piggyback: record discovered name in the orchestrator's taken
+    // set so identity acquisition avoids collisions. Zero API cost —
+    // this data was already fetched for the claim check.
+    if (agent) this.orchestrator.takenNames?.add(agent);
+
+    return agent;
   }
 
   // ── Reassign ─────────────────────────────────────────
@@ -356,8 +416,22 @@ export class ActionWorkflow extends Workflow {
     const openIssues = await this.hub.issues(repo, { state: 'open', labels: ['loreli'] });
     const unclaimed = [];
     for (const issue of openIssues) {
+      if (issue.labels?.includes('loreli:parent')) continue;
+      if (issue.labels?.includes('loreli:blocked')) continue;
       const claimer = await this.claimant(repo, issue.number);
-      if (!claimer) unclaimed.push(issue);
+      if (!claimer) {
+        unclaimed.push(issue);
+        continue;
+      }
+      if (this._stale(claimer)) {
+        log.info(`work: releasing stale claim from ${claimer} on #${issue.number}`);
+        try {
+          const releaseMarker = mark('release', { agent: claimer });
+          await this.hub.as(this.orchestrator.clientIdentity, 'orchestrator')
+            .comment(repo, issue.number, `${releaseMarker}\nClaim released — agent \`${claimer}\` is no longer active.`);
+        } catch (err) { log.warn(`work: stale release failed for #${issue.number}: ${err.message}`); }
+        unclaimed.push(issue);
+      }
     }
 
     const assignments = [];
@@ -468,13 +542,24 @@ export class ActionWorkflow extends Workflow {
 
     const timedOut = Date.now() - startTime >= ONE_SHOT_TIMEOUT;
     const header = timedOut
-      ? `**One-shot agent timed out** (${agent.identity.name})\n\nPartial output:`
-      : `**One-shot agent completed** (${agent.identity.name})\n\nOutput:`;
+      ? `**One-shot agent timed out** (${agent.identity.name})`
+      : `**One-shot agent completed** (${agent.identity.name})`;
 
     if (this.hub && repo && issueNumber) {
       try {
+        const usage = trace.tokens(cleaned);
+        const elapsed = Date.now() - startTime;
+        const traceBlock = trace.format(agent.identity.name, {
+          output: cleaned,
+          usage,
+          duration: elapsed
+        });
+        const body = traceBlock
+          ? `${header}\n\n${traceBlock}`
+          : `${header}`;
+
         await this.hub.as(agent.identity, agent.role ?? 'action')
-          .comment(repo, issueNumber, `${header}\n\n\`\`\`\n${cleaned}\n\`\`\``);
+          .comment(repo, issueNumber, body);
       } catch (err) { log.warn(`relay: GitHub comment failed for ${agent.identity?.name} on #${issueNumber}: ${err.message}`); }
     }
 
@@ -531,6 +616,24 @@ export class ActionWorkflow extends Workflow {
       }
     } catch (err) {
       log.warn(`relay: auto-commit/PR failed for ${agent.identity.name}: ${err.message}`);
+    }
+
+    // Phase 4: Release claim if no PR was created for this issue.
+    // When the agent crashes or exits without producing work, the claim
+    // lingers and blocks re-dispatch. Check for open PRs matching this
+    // agent's branch; if none, release the claim so another agent can try.
+    try {
+      const openPRs = await this.hub.pulls(repo, { state: 'open' });
+      const hasPR = openPRs.some(function matchBranch(p) { return p.head === branch; });
+      if (!hasPR) {
+        log.info(`relay: no PR for ${agent.identity.name} on #${issueNumber} — releasing claim`);
+        const releaseMarker = mark('release', { agent: agent.identity.name });
+        const visible = `**Released** — agent \`${agent.identity.name}\` completed without producing a PR.`;
+        await this.hub.as(agent.identity, agent.role ?? 'action')
+          .comment(repo, issueNumber, `${releaseMarker}\n${visible}`);
+      }
+    } catch (err) {
+      log.warn(`relay: claim release check failed for ${agent.identity.name}: ${err.message}`);
     }
 
     // Release relay guard so the agent can be re-dispatched

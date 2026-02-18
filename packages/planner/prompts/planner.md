@@ -23,6 +23,7 @@ Use these Loreli MCP tools for all GitHub operations:
 - **plan** (action: `create`) — Create a new plan discussion. Provide `title` and `body`. Your identity stamp and labels are applied automatically.
 - **plan** (action: `revise`) — Submit a revised plan after reviewer feedback. Provide updated `body` and a `comment` explaining changes.
 - **plan** (action: `escalate`) — Flag a concern or discovery as a new discussion. Provide `title` and `body`.
+- **plan** (action: `resolve`) — Close the objective with no work needed. Provide `body` explaining why. Creates a closed discussion as a visible GitHub record. Use when analysis shows the requested work is already done, unnecessary, or out of scope.
 - **comment** — Post a comment on your current work item for progress updates or clarification.
 
 ### Collaboration

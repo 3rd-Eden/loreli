@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
 import { output } from 'loreli/agent';
 import { checkout, commitAndPush, hasChanges, pathFor } from 'loreli/workspace';
+import { side } from 'loreli/identity';
 import { logger } from 'loreli/log';
 import { mark, has, parse, excise } from 'loreli/marker';
 
@@ -93,9 +94,20 @@ export class ReviewWorkflow extends Workflow {
       workload++;
     }
 
+    // Only count reviewers that can actually be paired with an action
+    // agent. A same-side reviewer (e.g. openai reviewer for an openai
+    // action agent) passes the role filter but pair() will reject it,
+    // creating a false "fully staffed" signal that suppresses scaling.
+    const actions = [...this.orchestrator.agents.values()]
+      .filter(function isAction(a) { return a.role === 'action'; });
+
     const supply = [...this.orchestrator.agents.values()]
-      .filter(function isReviewer(a) {
-        return a.role === 'reviewer' && a.state !== 'dormant';
+      .filter(function isPairable(a) {
+        if (a.role !== 'reviewer' || a.state === 'dormant') return false;
+        const reviewerSide = side(a.identity?.provider);
+        return actions.some(function opposes(act) {
+          return side(act.identity?.provider) !== reviewerSide;
+        });
       }).length;
 
     return { workload, supply, deficit: Math.max(0, workload - supply) };
@@ -249,6 +261,17 @@ export class ReviewWorkflow extends Workflow {
         continue;
       }
 
+      // Fast eviction for dormant reviewers — one-shot agents (codex)
+      // go dormant when their pane dies but the orchestrator's stall
+      // detection may not catch it for minutes. Checking state here
+      // on every tick gives sub-second recovery.
+      if (reviewer.state === 'dormant') {
+        log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} is dormant`);
+        this._evictedRounds.set(prNum, tracking.rounds);
+        this._watched.delete(prNum);
+        continue;
+      }
+
       // Evict reviewers whose dispatch exceeded the stall timeout
       // without submitting any review. This catches reviewers that
       // appear active (MCP calls) but are stuck (corrupted workspace,
@@ -301,6 +324,11 @@ export class ReviewWorkflow extends Workflow {
       if (this._watched.has(pr.number)) continue;
       if (this._completed.has(pr.number)) continue;
 
+      // Derive author name from branch prefix convention: {agent}/issue-{N}
+      const slash = pr.head?.indexOf('/');
+      const authorName = slash > 0 ? pr.head.slice(0, slash) : null;
+      if (!authorName) continue;
+
       // Check for existing review-claim marker — another participant
       // may have already claimed this PR for review. Skip this check
       // for PRs we just evicted (reviewer dead or stalled) — we need
@@ -311,11 +339,29 @@ export class ReviewWorkflow extends Workflow {
         if (prComments.some(function isClaimed(c) { return has(c.body, 'review-claim'); })) continue;
       }
 
-      // Match PR branch to action agent by name prefix
+      // Prefer live action agent for full identity context; fall back
+      // to PR-derived metadata when the original agent was reaped,
+      // belongs to another orchestrator, or is from a previous session.
       const agent = actions.find(function owns(a) {
         return pr.head.startsWith(a.identity.name + '/');
       });
-      if (!agent) continue;
+
+      // Derive provider from PR labels when no live agent exists.
+      // PRs from dead/reaped agents still carry loreli:anthropic or
+      // loreli:openai labels applied at claim time.
+      const providerLabel = pr.labels?.find(function isProvider(l) {
+        const name = l.name ?? l;
+        return name === 'loreli:anthropic' || name === 'loreli:openai' ||
+               name === 'loreli:cursor-anthropic' || name === 'loreli:cursor-openai';
+      });
+
+      // Require either a live agent match or recognizable loreli labels.
+      // Prevents dispatching reviewers for non-Loreli PRs.
+      if (!agent && !providerLabel) continue;
+
+      const authorProvider = agent?.identity?.provider
+        ?? (providerLabel?.name ?? providerLabel)?.replace('loreli:', '')
+        ?? 'unknown';
 
       // Label gate: only dispatch reviewer for PRs that have been
       // risk-assessed (carry a loreli:*-risk label), or when risk
@@ -363,7 +409,8 @@ export class ReviewWorkflow extends Workflow {
       // without an available reviewer creates a deadlock: the next tick
       // sees the review-claim, skips the PR, but no reviewer was
       // dispatched so the PR is stuck forever.
-      const reviewer = this.pair(agent.identity, reviewers);
+      const pairIdentity = agent?.identity ?? { provider: authorProvider };
+      const reviewer = this.pair(pairIdentity, reviewers);
       if (!reviewer) {
         log.debug(`scan: no reviewer available for PR #${pr.number} — waiting for scale()`);
         continue;
@@ -414,8 +461,8 @@ export class ReviewWorkflow extends Workflow {
           head: pr.head,
           base: pr.base,
           issue: excise(pr.body, 'trace') ?? pr.body,
-          author: agent.identity.name,
-          authorProvider: agent.identity.provider,
+          author: agent?.identity?.name ?? authorName,
+          authorProvider: agent?.identity?.provider ?? authorProvider,
           files
         }
       };
@@ -428,7 +475,7 @@ export class ReviewWorkflow extends Workflow {
       this._evictedRounds.delete(pr.number);
 
       this._watched.set(pr.number, {
-        agent: agent.identity.name,
+        agent: agent?.identity?.name ?? authorName,
         reviewer: reviewer.identity.name,
         rounds: restored,
         dispatchedAt: Date.now()

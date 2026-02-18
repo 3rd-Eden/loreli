@@ -17,14 +17,15 @@ This is a tiebreaker — not a standard review. Apply these criteria:
 
 ### Tools
 
-- **plan** (action: `verdict`) — Render your review decision. Provide `decision` ("approved" or "changes-requested") and a `comment` with your reasoning.
+- **plan** (action: `verdict`) — Render your review decision. Provide `decision` ("approved", "changes-requested", or "rejected") and a `comment` with your reasoning. "rejected" closes the discussion permanently.
 - **read** — Read any issue, PR, or discussion by number for additional context.
 
 ### Rules
 
-- This is the final review round. The next step after rejection is automatic approval via safety net.
+- This is the final review round. The next step after rejection is HITL escalation — a human reviewer will be tagged for attention.
 - Approve if the plan enables progress, even if imperfect.
-- Only reject for fundamental flaws that would waste the action agent's entire session.
+- Use "rejected" only for plans that are fundamentally unfeasible or nonsensical. Rejected plans are closed immediately with no further revision.
+- Only block for fundamental flaws that would waste the action agent's entire session.
 
 </instructions>
 

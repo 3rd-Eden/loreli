@@ -24,7 +24,8 @@ export default {
   timeouts: {
     stall: ms('10m'),
     shutdown: ms('1m'),
-    poll: ms('2s')
+    poll: ms('2s'),
+    rapidDeath: ms('15s')
   },
   log: {
     level: 'info',
@@ -37,7 +38,8 @@ export default {
   },
   watch: {
     interval: ms('1m'),
-    maxRounds: 7
+    maxRounds: 7,
+    maxClaims: 3
   },
   review: {
     skipRiskAssessment: false

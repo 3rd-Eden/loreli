@@ -435,15 +435,22 @@ export async function prepare(cwd, context) {
  */
 export async function create(repo, branch, name, root = DEFAULT_ROOT, context) {
   const cwd = pathFor(name, root);
+  const marker = join(cwd, '.loreli', 'session');
 
-  // Guard: if the workspace already exists with a valid .git directory,
-  // re-prepare configs but skip the destructive rm+clone cycle. This
-  // prevents destroying an active agent's workspace (including task
-  // files) when add_agent is called for an already-spawned identity.
+  // Guard: reuse existing workspace only when it belongs to the current
+  // session. Stale workspaces from previous sessions carry old branches,
+  // commits, and working-tree state that confuse newly spawned agents.
   try {
     await access(join(cwd, '.git'));
-    await prepare(cwd, context);
-    return cwd;
+    const stored = context?.session
+      ? (await readFile(marker, 'utf8').catch(() => '')).trim()
+      : null;
+
+    if (!context?.session || stored === context.session) {
+      await prepare(cwd, context);
+      return cwd;
+    }
+    // Session mismatch — stale workspace, fall through to fresh clone
   } catch {
     // .git missing or inaccessible — proceed with fresh clone
   }
@@ -491,6 +498,13 @@ export async function create(repo, branch, name, root = DEFAULT_ROOT, context) {
     await writeFile(join(cwd, '.loreli', 'git-credential.sh'), helper, { mode: 0o755 });
     await run('git', ['-C', cwd, 'config', 'credential.helper',
       `!${join(cwd, '.loreli', 'git-credential.sh')}`]);
+  }
+
+  // Persist session marker so subsequent spawns in the same session
+  // reuse this workspace, but a new session triggers a fresh clone.
+  if (context?.session) {
+    await mkdir(join(cwd, '.loreli'), { recursive: true });
+    await writeFile(marker, context.session, 'utf8');
   }
 
   await prepare(cwd, context);
@@ -573,16 +587,25 @@ export async function reset(cwd, name, issue) {
 /**
  * Checkout a remote branch in a workspace.
  *
- * Fetches origin, discards local changes, and checks out the given
- * remote branch. Used by the review workflow to place reviewer agents
- * on the PR's head branch so they can browse the actual code.
+ * Fetches the specific branch from origin, discards local changes, and
+ * checks out the given remote branch. Used by the review workflow to
+ * place reviewer agents on the PR's head branch so they can browse
+ * the actual code.
+ *
+ * The explicit branch fetch is required because agent workspaces are
+ * cloned with `--single-branch`, which restricts the default fetch
+ * refspec to only the initial branch (main). A bare `fetch origin`
+ * would never download PR branches — `git fetch origin <branch>`
+ * bypasses that restriction.
  *
  * @param {string} cwd - Workspace directory path.
  * @param {string} branch - Remote branch name (e.g. 'megatron-0/issue-42').
  * @returns {Promise<void>}
  */
 export async function checkout(cwd, branch) {
-  await run('git', ['-C', cwd, 'fetch', 'origin']);
+  await run('git', ['-C', cwd, 'fetch', 'origin',
+    `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+    '+refs/heads/main:refs/remotes/origin/main']);
   await run('git', ['-C', cwd, 'checkout', '--', '.']);
   try { await run('git', ['-C', cwd, 'clean', '-fd']); } catch { /* ok */ }
   await run('git', ['-C', cwd, 'checkout', '-B', branch, `origin/${branch}`]);

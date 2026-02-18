@@ -39,7 +39,7 @@ When a discussion has no external blockers but cycles through `changes-requested
 |-----------|----------|
 | `rounds < maxRounds` | Normal revision dispatch |
 | `rounds === maxRounds` | Tiebreaker revision — planner gets a focused prompt to fundamentally restructure the plan |
-| `rounds > maxRounds` | Safety net — auto-approve with escalation comment |
+| `rounds > maxRounds` | HITL escalation — `loreli:needs-attention` applied and human reviewers notified |
 
 The reviewer prompt also changes based on rounds: normal reviews use `plan-reviewer.md`, tiebreaker reviews use `tiebreaker-reviewer.md` with pragmatic evaluation guidance.
 
@@ -98,7 +98,7 @@ Handle discussions with `loreli:changes-requested` label (excluding blocked disc
 2. Parks blocked discussions (applies `loreli:blocked`, stores in `_blocked` map)
 3. Increments `_revisionRounds` for non-blocked discussions
 4. At `maxRounds`: dispatches tiebreaker revision with special prompt
-5. Beyond `maxRounds`: safety-net auto-approves
+5. Beyond `maxRounds`: HITL escalation — applies `loreli:needs-attention` and notifies human reviewers
 6. Below `maxRounds`: dispatches normal revision
 
 Runs SECOND in the tick pipeline. Returns an empty array if no discussions need revision.

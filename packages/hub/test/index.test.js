@@ -25,7 +25,7 @@ describe('loreli/hub', function loreliHub() {
 
     it('defines all required abstract methods', function hasAbstractMethods() {
       const methods = [
-        'issues', 'issue', 'open', 'comment', 'comments',
+        'issues', 'issue', 'open', 'update', 'comment', 'comments',
         'pulls', 'pull', 'propose', 'merge', 'files',
         'review', 'reviews', 'annotate',
         'read', 'write', 'tree',
@@ -50,6 +50,7 @@ describe('loreli/hub', function loreliHub() {
         ['issues', ['r']],
         ['issue', ['r', 1]],
         ['open', ['r', {}]],
+        ['update', ['r', 1, {}]],
         ['comment', ['r', 1, 'x']],
         ['comments', ['r', 1]],
         ['pulls', ['r']],

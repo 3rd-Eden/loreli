@@ -9,8 +9,14 @@
  * `loreli tools bootstrap --repo owner/repo`).
  */
 
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadEnv } from 'loreli/config';
 import { cli } from '@mcp-layer/cli';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const pkg = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8'));
 
 // Load .env before anything else so GITHUB_TOKEN and other vars are
 // available to every subsystem. Silent no-op when no .env file exists.
@@ -23,9 +29,9 @@ loadEnv();
  */
 async function main() {
   return await cli({
-    name: 'loreli',
-    version: '0.0.0',
-    description: 'Agentic team orchestration via GitHub',
+    name: pkg.name,
+    version: pkg.version,
+    description: pkg.description,
     server: 'loreli'
   })
   .command({

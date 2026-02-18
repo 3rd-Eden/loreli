@@ -1435,6 +1435,216 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
   });
 
+  // ── Abandon tool ─────────────────────────────────────
+
+  describe('#comment (abandon)', function abandonTool() {
+    let tmpDir;
+    let storage;
+
+    beforeEach(async function setup() {
+      tmpDir = await mkdtemp(join(tmpdir(), 'loreli-abn-'));
+      storage = new Storage({ home: tmpDir });
+    });
+
+    afterEach(async function teardown() {
+      await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('errors when reason is missing', async function reasonRequired() {
+      const ctx = { hub: createHub(), storage, sessionId: null, agentName: null };
+      const result = await tools.comment.exec({ abandon: true }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('abandon requires reason'));
+    });
+
+    it('errors when no issue is assigned', async function noIssue() {
+      const sid = `abn-noissue-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO, task: null, claimedIssue: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.comment.exec({ abandon: true, reason: 'impossible' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('No issue to abandon'));
+    });
+
+    it('posts abandon comment, labels, and closes issue (real GitHub)', async function abandonIssue(t) {
+      if (skipWithoutToken(t)) return;
+      const hub = createHub();
+      await ensureTestLabels(hub, TEST_REPO);
+      const identity = testIdentity();
+      const cleanup = new Cleanup(hub, TEST_REPO);
+
+      const sh = hub.as(identity, 'action');
+      const issue = await sh.open(TEST_REPO, {
+        title: `abandon-test-${Date.now()}`,
+        body: 'Abandon tool integration test'
+      });
+      cleanup.issues.push(issue.number);
+
+      const sid = `abn-real-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, identity.name, {
+        identity: identity.toJSON(),
+        role: 'action', repo: TEST_REPO,
+        task: { type: 'work_issue', issue: issue.number },
+        claimedIssue: issue.number
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+      const result = await tools.comment.exec({
+        abandon: true,
+        reason: 'Directory does not exist in the repository'
+      }, ctx);
+
+      assert.ok(!result.isError, `abandon failed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes('Abandoned'));
+      assert.ok(result.content[0].text.includes('loreli:abandoned'));
+
+      // Verify issue is closed
+      const updated = await hub.issue(TEST_REPO, issue.number);
+      assert.equal(updated.state, 'closed');
+
+      // Verify labels
+      assert.ok(updated.labels.includes('loreli:abandoned'));
+      assert.ok(updated.labels.includes('loreli:needs-attention'));
+
+      // Verify abandon marker in comments
+      const comments = await hub.comments(TEST_REPO, issue.number);
+      const abandon = comments.find(function hasAbandon(c) { return hasMarker(c.body, 'abandon'); });
+      assert.ok(abandon, 'Should have abandon marker comment');
+
+      await cleanup.flush();
+    });
+  });
+
+  // ── Plan resolve ────────────────────────────────────
+
+  describe('#plan (resolve)', function planResolveTool() {
+    let tmpDir;
+    let storage;
+
+    beforeEach(async function setup() {
+      tmpDir = await mkdtemp(join(tmpdir(), 'loreli-resolve-'));
+      storage = new Storage({ home: tmpDir });
+    });
+
+    afterEach(async function teardown() {
+      await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('errors when body is missing', async function bodyRequired() {
+      const sid = `res-nobody-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'planner', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'resolve' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('resolve requires body'));
+    });
+
+    it('errors when called by non-planner', async function rolGuard() {
+      const sid = `res-role-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub: createHub(), storage, sessionId: sid, agentName: 'opt-0' };
+      const result = await tools.plan.exec({ action: 'resolve', body: 'no work needed' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('restricted to planner'));
+    });
+
+    it('creates and closes a discussion (real GitHub)', async function resolveDiscussion(t) {
+      if (skipWithoutToken(t)) return;
+      const hub = createHub();
+      const identity = testIdentity();
+
+      const sid = `res-real-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, identity.name, {
+        identity: identity.toJSON(),
+        role: 'planner', repo: TEST_REPO, task: null
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+      const result = await tools.plan.exec({
+        action: 'resolve',
+        body: 'The requested feature already exists in the codebase.'
+      }, ctx);
+
+      assert.ok(!result.isError, `resolve failed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes('Resolved'));
+      assert.ok(result.content[0].text.includes('No work needed'));
+    });
+  });
+
+  // ── Plan rejected verdict ───────────────────────────
+
+  describe('#plan (verdict=rejected)', function planRejectedTool() {
+    let tmpDir;
+    let storage;
+
+    beforeEach(async function setup() {
+      tmpDir = await mkdtemp(join(tmpdir(), 'loreli-rej-'));
+      storage = new Storage({ home: tmpDir });
+    });
+
+    afterEach(async function teardown() {
+      await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('accepts rejected as a valid decision', async function rejectedValid(t) {
+      if (skipWithoutToken(t)) return;
+      const hub = createHub();
+      const identity = testIdentity();
+
+      // Create a discussion to reject
+      const cat = await hub.category(TEST_REPO, 'Loreli');
+      const scoped = hub.as(identity, 'reviewer');
+      const disc = await scoped.discuss(TEST_REPO, {
+        title: `reject-test-${Date.now()}`,
+        body: 'Discussion to reject',
+        categoryId: cat.id,
+        repositoryId: cat.repositoryId
+      });
+
+      const sid = `rej-real-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, identity.name, {
+        identity: identity.toJSON(),
+        role: 'reviewer', repo: TEST_REPO,
+        task: { type: 'review_discussion', discussion: disc.number, discussionId: disc.id }
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+      const result = await tools.plan.exec({
+        action: 'verdict',
+        decision: 'rejected',
+        comment: 'This plan is fundamentally unfeasible.'
+      }, ctx);
+
+      assert.ok(!result.isError, `verdict failed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes('rejected'));
+
+      // Verify discussion is closed
+      const updated = await hub.discussion(TEST_REPO, disc.number);
+      assert.ok(updated.closed, 'Discussion should be closed after rejection');
+
+      // Cleanup
+      await hub.deleteDiscussion(disc.id);
+    });
+  });
+
   // ── Read tool ────────────────────────────────────────
 
   describe('#read (agent tool)', function readTool() {

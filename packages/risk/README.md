@@ -61,7 +61,7 @@ If the stall timeout is exceeded without a verdict, the PR is marked as assessed
 
 #### `risk.reap(repo)` → Promise\<void\>
 
-Clean up stale risk assessments. Risk agents that die without posting a verdict leave PRs stuck in `_assessing`. This handler checks for dead agents (no longer in the orchestrator's agents map) and marks their PRs as assessed.
+Clean up stale risk assessments. Risk agents that die without posting a verdict leave PRs stuck in `_assessing`. This handler checks for dead agents (no longer in the orchestrator's agents map), marks their PRs as assessed, and applies a fallback `loreli:low-risk` label so `ReviewWorkflow.scan()` can proceed. Without the fallback label, the PR would be assessed in memory but unlabeled on GitHub — permanently skipped by the review label gate.
 
 #### `risk.closesIssue(body)` → number|null
 

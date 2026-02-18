@@ -8,6 +8,33 @@ import { logger } from 'loreli/log';
 const log = logger('orchestrator');
 
 /**
+ * Fatal error patterns that indicate a backend infrastructure failure
+ * (not a task failure). When these appear in an agent's pane output
+ * shortly after spawn, the backend is broken and should be degraded.
+ *
+ * @type {RegExp[]}
+ */
+const FATAL_PATTERNS = [
+  /budget[_ ]*(has been )?exceeded/i,
+  /rate[_ ]?limit[_ ]*exceeded/i,
+  /authentication[_ ]*(error|failed)/i,
+  /invalid[_ ]*api[_ ]*key/i,
+  /quota[_ ]*exceeded/i,
+  /insufficient[_ ]*quota/i
+];
+
+/**
+ * Check if pane output contains fatal API error patterns.
+ *
+ * @param {string} output - Pane content from agent.capture().
+ * @returns {boolean} True if a fatal error pattern is found.
+ */
+function hasFatalError(output) {
+  if (!output) return false;
+  return FATAL_PATTERNS.some(function match(p) { return p.test(output); });
+}
+
+/**
  * Generic agent lifecycle coordinator via EventEmitter.
  *
  * Manages spawn/shutdown/kill, reactor polling, stall detection,
@@ -64,6 +91,9 @@ export class Orchestrator extends EventEmitter {
 
     /** @type {number} Stall timeout in ms. */
     this.stallTimeout = this.cfg?.get?.('timeouts.stall') ?? 600000;
+
+    /** @type {number} Delay before checking if a freshly spawned agent died. */
+    this.rapidDeathDelay = this.cfg?.get?.('timeouts.rapidDeath') ?? 15000;
 
     /** @type {NodeJS.Timeout|null} Stall detection interval handle. */
     this._monitorHandle = null;
@@ -187,6 +217,45 @@ export class Orchestrator extends EventEmitter {
       });
 
       log.info(`agent spawned: ${agent.identity.name}`);
+
+      // Schedule rapid-death detection: if the agent dies or shows
+      // fatal API errors within rapidDeathDelay of spawning, the
+      // backend is likely broken (budget exhaustion, API outage).
+      // Mark it as degraded so scale() falls back to cursor-agent.
+      //
+      // Two checks:
+      //  1. Dead pane → one-shot backends (codex) exit on error
+      //  2. Stuck-alive → interactive backends (claude) stay alive
+      //     but show budget/rate-limit errors in their pane output
+      if (agent.backend && agent.alive) {
+        const backend = agent.backend;
+        const name = agent.identity.name;
+        const registry = this.backendRegistry;
+        const self = this;
+        const timer = setTimeout(async function rapidDeathCheck() {
+          try {
+            const alive = await agent.alive();
+            if (!alive && agent.state !== 'dormant') {
+              log.warn(`rapid death: ${name} died within ${self.rapidDeathDelay}ms of spawn — marking ${backend} degraded`);
+              registry?.recordFailure(backend);
+              if (agent.canTransition?.('dormant')) agent.transition('dormant');
+              self.emit('rapid-death', { name, backend });
+              return;
+            }
+
+            if (alive && agent.capture) {
+              const output = await agent.capture();
+              if (hasFatalError(output)) {
+                log.warn(`stuck-alive: ${name} shows fatal API error — marking ${backend} degraded`);
+                registry?.recordFailure(backend);
+                try { await agent.stop(); } catch { /* stop can fail */ }
+                self.emit('rapid-death', { name, backend, reason: 'stuck-alive' });
+              }
+            }
+          } catch { /* pane check can fail when session is torn down */ }
+        }, this.rapidDeathDelay);
+        timer.unref();
+      }
 
       /**
        * @event Orchestrator#spawned
@@ -556,7 +625,15 @@ export class Orchestrator extends EventEmitter {
 
           if (actionProvider) {
             const opposite = side(actionProvider) === 'yin' ? 'yang' : 'yin';
-            provider = providers.find(function isOpp(p) { return side(p) === opposite; }) ?? providers[0];
+            provider = providers.find(function isOpp(p) { return side(p) === opposite; });
+            // A same-side reviewer/risk agent can never be paired with
+            // the action agent it opposes. Falling back to providers[0]
+            // creates a phantom supply that suppresses further scaling
+            // while scan()/assess() can never dispatch the agent.
+            if (!provider) {
+              log.warn(`scale: no ${opposite}-side provider available for ${role} — skipping`);
+              break;
+            }
           } else if (role === 'reviewer' || role === 'risk') {
             provider = providers[0];
           } else {
@@ -573,6 +650,24 @@ export class Orchestrator extends EventEmitter {
             }
           }
           if (!provider) provider = 'anthropic';
+
+          // Backend degradation fallback: when the native backend for
+          // the selected provider is degraded (repeated rapid failures
+          // like budget exhaustion), switch to the cursor-* virtual
+          // provider. Same yin/yang side, different API path.
+          if (!provider.startsWith('cursor-') && this.backendRegistry.degraded) {
+            let nativeBackend = null;
+            for (const info of this.backendRegistry.discovered.values()) {
+              if (info.provider === provider) { nativeBackend = info.name; break; }
+            }
+            if (nativeBackend && this.backendRegistry.degraded(nativeBackend)) {
+              const variant = `cursor-${provider}`;
+              if (providers.includes(variant)) {
+                log.info(`scale: ${nativeBackend} degraded, falling back to ${variant}`);
+                provider = variant;
+              }
+            }
+          }
 
           // Prefer interactive backends for reviewers to avoid one-shot churn
           if (role === 'reviewer' && this.backendRegistry.preferInteractive) {

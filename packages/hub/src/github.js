@@ -495,6 +495,25 @@ export class GitHubHub extends BaseHub {
   }
 
   /**
+   * Update an issue's fields (state, title, labels, etc.).
+   * Does NOT require scoping — this is an administrative operation
+   * used by circuit breakers and abandon logic.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Issue number.
+   * @param {object} fields - Fields to update (state, title, body, labels).
+   * @returns {Promise<{number: number, title: string, body: string, state: string, author: string, url: string, labels: string[], created: string, updated: string}>}
+   */
+  async update(repo, number, fields) {
+    log.debug(`update issue: ${repo}#${number}`);
+    const [owner, name] = this.parse(repo);
+    const { data } = await this.client.issues.update({
+      owner, repo: name, issue_number: number, ...fields
+    });
+    return normalize.issue(data);
+  }
+
+  /**
    * Post a comment on an issue or PR. Requires scoping via as(identity, role).
    * Auto-appends agent signature.
    * Waits for the comment to be visible before returning.
