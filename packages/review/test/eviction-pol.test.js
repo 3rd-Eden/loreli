@@ -285,6 +285,82 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewEvictionPolSuite()
     });
   });
 
+  describe('#scan() re-claim after release', function scanReclaimSuite() {
+
+    it('allows re-claim when review-claim has a matching review-release', async function reclaimReleased() {
+      const orch = stubOrch([], { review: { skipRiskAssessment: true } });
+      orch.agents = new Map();
+
+      const hub = stubHub({
+        prs: [{ number: 7, head: 'act-0/issue-3', labels: ['loreli:anthropic'] }],
+        comments: {
+          7: [
+            { body: mark('review-claim', { agent: 'optimus-0' }), created_at: new Date(Date.now() - 600000).toISOString() },
+            { body: mark('review-release', { agent: 'optimus-0' }), created_at: new Date(Date.now() - 300000).toISOString() }
+          ]
+        },
+        reviews: []
+      });
+
+      const wf = new ReviewWorkflow(orch, hub);
+
+      // Track whether scan reached the dispatch stage (past claim check)
+      let reachedDispatch = false;
+      const origPair = wf.pair.bind(wf);
+      wf.pair = function trackPair(identity, reviewers) {
+        reachedDispatch = true;
+        return null;
+      };
+      await wf.scan('owner/repo');
+
+      assert.equal(reachedDispatch, true,
+        'should NOT skip — claim was released, PR reached dispatch stage');
+    });
+
+    it('skips PR when review-claim exists with no matching release', async function skipActiveClaim() {
+      const orch = stubOrch([], { review: { skipRiskAssessment: true } });
+      const hub = stubHub({
+        prs: [{ number: 7, head: 'act-0/issue-3', labels: ['loreli:anthropic'] }],
+        comments: {
+          7: [
+            { body: mark('review-claim', { agent: 'optimus-0' }), created_at: new Date(Date.now() - 600000).toISOString() }
+          ]
+        },
+        reviews: []
+      });
+
+      const wf = new ReviewWorkflow(orch, hub);
+      let reachedDispatch = false;
+      wf.pair = function trackPair() { reachedDispatch = true; return null; };
+      await wf.scan('owner/repo');
+
+      assert.equal(reachedDispatch, false,
+        'should skip — active claim with no release');
+    });
+
+    it('skips PR when review-release is for a different agent than the claimer', async function skipWrongRelease() {
+      const orch = stubOrch([], { review: { skipRiskAssessment: true } });
+      const hub = stubHub({
+        prs: [{ number: 7, head: 'act-0/issue-3', labels: ['loreli:anthropic'] }],
+        comments: {
+          7: [
+            { body: mark('review-claim', { agent: 'optimus-0' }), created_at: new Date(Date.now() - 600000).toISOString() },
+            { body: mark('review-release', { agent: 'ratchet-0' }), created_at: new Date(Date.now() - 300000).toISOString() }
+          ]
+        },
+        reviews: []
+      });
+
+      const wf = new ReviewWorkflow(orch, hub);
+      let reachedDispatch = false;
+      wf.pair = function trackPair() { reachedDispatch = true; return null; };
+      await wf.scan('owner/repo');
+
+      assert.equal(reachedDispatch, false,
+        'should skip — release is for a different agent, claim is still active');
+    });
+  });
+
   describe('#hydrate() released claims', function hydrateReleaseSuite() {
 
     it('skips PRs that have a review-release marker after the review-claim', async function skipReleased() {

@@ -457,10 +457,26 @@ export class ReviewWorkflow extends Workflow {
       // may have already claimed this PR for review. Skip this check
       // for PRs we just evicted (reviewer dead or stalled) — we need
       // to allow re-claim so a replacement reviewer can be dispatched.
+      //
+      // Also allow re-claim when the claim has a matching review-release
+      // marker — the previous reviewer was evicted (possibly by a
+      // different orchestrator session) and the PR is available.
       const wasEvicted = this._evictedRounds.has(pr.number);
       if (!wasEvicted) {
         const prComments = await this.hub.comments(repo, pr.number);
-        if (prComments.some(function isClaimed(c) { return has(c.body, 'review-claim'); })) continue;
+        const claim = prComments.find(function isClaimed(c) { return has(c.body, 'review-claim'); });
+        if (claim) {
+          const claimedAgent = parse(claim.body, 'review-claim')?.agent;
+          const released = claimedAgent && prComments.some(function isRelease(c) {
+            if (!has(c.body, 'review-release')) return false;
+            return parse(c.body, 'review-release')?.agent === claimedAgent;
+          });
+          if (!released) {
+            log.debug(`scan: PR #${pr.number} already claimed by ${claimedAgent} — skipping`);
+            continue;
+          }
+          log.info(`scan: PR #${pr.number} claim by ${claimedAgent} was released — allowing re-claim`);
+        }
       }
 
       // Prefer live action agent for full identity context; fall back
