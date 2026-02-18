@@ -492,9 +492,14 @@ Both request and response comments are **themed**. Requests use the theme's **co
 Before evicting a foreign agent's claim, the detecting workflow runs four checks in order:
 
 1. **Local removal check** — Was this agent killed by our own stall detection? If yes, evict immediately (no network call needed).
-2. **Recent activity check** — Has anyone commented on this issue/PR within the `proofOfLife.timeout` window? If yes, the agent is likely alive.
-3. **Existing request check** — Is there already a pending proof-of-life request? If yes, check for a response or wait for the timeout.
-4. **Post request** — No activity and no pending request → post a new proof-of-life request and wait until the next reactor tick.
+2. **Own request check** — Is there a pending proof-of-life request from **this** orchestrator (matched by `sessionId`)? If yes, check for a response or wait for the timeout.
+3. **Any request check** — Is there a request from a **different** orchestrator? If it has a valid response, the agent is alive. If it expired, post a fresh request from this orchestrator instead of evicting — the agent deserves a chance to respond to the new owner.
+4. **Recent activity check** — Has anyone commented within the `proofOfLife.timeout` window? If yes, the agent is likely alive.
+5. **Post request** — No activity and no pending request → post a new proof-of-life request and wait until the next reactor tick.
+
+### Release Markers
+
+Every eviction posts a `review-release` (or `release` for action claims) marker comment. This is critical for preventing the **hydrate-evict loop**: without it, `hydrate()` would re-discover the old claim comment on the next tick, re-add it to the in-memory map, and trigger eviction again — forever. The `hydrate()` step checks for release markers after claims and skips them.
 
 ### Health Check
 

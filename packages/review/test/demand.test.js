@@ -49,7 +49,7 @@ describe('ReviewWorkflow', function reviewDemandSuite() {
     it('returns zero when no PRs exist', async function noPrs() {
       const wf = new ReviewWorkflow(stubOrch(), stubHub([]));
       const signal = await wf.demand('owner/repo');
-      assert.deepEqual(signal, { workload: 0, supply: 0, deficit: 0 });
+      assert.deepEqual(signal, { workload: 0, supply: 0, deficit: 0, actionProviders: [] });
     });
 
     it('counts risk-labeled PRs as workload', async function countsRiskLabeled() {

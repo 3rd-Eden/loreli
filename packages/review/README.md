@@ -74,10 +74,19 @@ These are called sequentially on every tick to drive the PR lifecycle. Risk hand
 When `scan()` detects a PR tracked by a reviewer not in the local orchestrator's agents map, it uses the proof-of-life protocol before evicting:
 
 1. **Locally removed?** — If the reviewer is in `orchestrator._removed`, evict immediately (killed by our stall detection).
-2. **Proof-of-life check** — For truly foreign reviewers, `_checkForeignReviewer()` runs the four-gate protocol: recent activity → existing request → alive response → timeout expiry.
-3. **Evict or wait** — Only releases the tracking entry when the proof-of-life timeout expires with no response.
+2. **Proof-of-life check** — For truly foreign reviewers, `_checkForeignReviewer()` runs the orchestrator-scoped protocol:
+   - Check for a proof-of-life request from **this** orchestrator (matched by `sessionId`). If found, resolve it: alive → active, expired → release.
+   - Check for **any** request (from a dead predecessor). If found and expired, post a fresh request from this orchestrator instead of evicting — the agent deserves a chance to respond to the new owner.
+   - If no request exists, check recent activity. If stale, post a new request.
+3. **Evict or wait** — Only releases the tracking entry when the current orchestrator's own proof-of-life request expires with no response.
 
 This prevents reviewer duplication when multiple orchestrators watch the same repository. A restarted orchestrator sees existing review claims on GitHub and verifies liveness before reclaiming.
+
+### Release Markers
+
+Every eviction path in `scan()` posts a `review-release` marker comment on the PR via `_releaseReviewer()`. This marker is critical for preventing the hydrate-evict loop: without it, `hydrate()` would re-discover the old `review-claim` on the next tick and re-add the entry to `_watched`, causing scan to evict again — forever.
+
+`hydrate()` checks for a `review-release` marker after the `review-claim` for the same agent. If found, the claim is considered invalidated and the PR is skipped.
 
 ## Errors
 

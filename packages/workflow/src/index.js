@@ -188,7 +188,10 @@ export class Workflow {
    * @returns {Promise<void>}
    */
   async requestProofOfLife(repo, number, agent) {
-    const marker = mark('proof-of-life', { agent, ts: String(Date.now()) });
+    const orch = this.orchestrator.sessionId;
+    const payload = { agent, ts: String(Date.now()) };
+    if (orch) payload.orch = orch;
+    const marker = mark('proof-of-life', payload);
     const identity = this.orchestrator.clientIdentity;
     if (!identity) {
       await this.hub.comment(repo, number, marker);
@@ -225,17 +228,24 @@ export class Workflow {
   /**
    * Find a pending proof-of-life request for a specific agent.
    *
+   * When `orch` is provided, only matches requests posted by that
+   * orchestrator session. When omitted, matches any request — used
+   * by the responder which answers regardless of who asked.
+   *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} number - Issue or PR number.
    * @param {string} agent - Agent name to search for.
-   * @returns {Promise<{agent: string, ts: string}|null>} Parsed request data, or null.
+   * @param {string} [orch] - Orchestrator session ID filter.
+   * @returns {Promise<{agent: string, ts: string, orch?: string}|null>} Parsed request data, or null.
    */
-  async findProofOfLifeRequest(repo, number, agent) {
+  async findProofOfLifeRequest(repo, number, agent, orch) {
     const comments = await this.hub.comments(repo, number);
     for (const c of comments) {
       if (!has(c.body, 'proof-of-life')) continue;
       const data = parse(c.body, 'proof-of-life');
-      if (data?.agent === agent) return data;
+      if (data?.agent !== agent) continue;
+      if (orch && data.orch !== orch) continue;
+      return data;
     }
     return null;
   }

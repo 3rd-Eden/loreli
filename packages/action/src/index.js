@@ -87,19 +87,27 @@ export class ActionWorkflow extends Workflow {
    */
   async _checkForeignClaim(repo, number, agent) {
     const timeout = this.orchestrator.cfg?.get?.('proofOfLife.timeout') ?? 300000;
+    const orch = this.orchestrator.sessionId;
 
-    // Check for an existing proof-of-life request first — if one is
-    // in-flight, resolve it before checking activity (otherwise the
-    // request comment itself registers as "recent activity").
-    const existing = await this.findProofOfLifeRequest(repo, number, agent);
-
-    if (existing) {
-      const response = await this.findAliveResponse(repo, number, agent, Number(existing.ts));
+    // Check for a request from THIS orchestrator first
+    const ours = await this.findProofOfLifeRequest(repo, number, agent, orch);
+    if (ours) {
+      const response = await this.findAliveResponse(repo, number, agent, Number(ours.ts));
       if (response) return 'active';
+      if (Date.now() - Number(ours.ts) > timeout) return 'release';
+      return 'pending';
+    }
 
-      const elapsed = Date.now() - Number(existing.ts);
-      if (elapsed > timeout) return 'release';
-
+    // Check for ANY request (possibly from a dead orchestrator)
+    const any = await this.findProofOfLifeRequest(repo, number, agent);
+    if (any) {
+      const response = await this.findAliveResponse(repo, number, agent, Number(any.ts));
+      if (response) return 'active';
+      // Expired request from a different orchestrator — post our own
+      if (Date.now() - Number(any.ts) > timeout) {
+        await this.requestProofOfLife(repo, number, agent);
+        return 'requested';
+      }
       return 'pending';
     }
 
@@ -107,7 +115,6 @@ export class ActionWorkflow extends Workflow {
     const recent = await this.hasRecentActivity(repo, number, timeout);
     if (recent) return 'active';
 
-    // Stale and no request yet — post one
     await this.requestProofOfLife(repo, number, agent);
     return 'requested';
   }

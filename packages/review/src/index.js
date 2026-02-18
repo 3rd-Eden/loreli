@@ -68,22 +68,55 @@ export class ReviewWorkflow extends Workflow {
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} prNum - PR number.
+   * @param {string} reviewer - Reviewer agent name being released.
+   * @param {string} reason - Human-readable eviction reason.
+   * @returns {Promise<void>}
+   */
+  async _releaseReviewer(repo, prNum, reviewer, reason) {
+    const identity = this.orchestrator.clientIdentity;
+    if (!identity || !this.hub) return;
+    try {
+      const body = mark('review-release', { agent: reviewer });
+      await this.hub.as(identity, 'orchestrator')
+        .comment(repo, prNum, `${reason}\n\n${body}`);
+    } catch (err) {
+      log.warn(`scan: release comment failed for PR #${prNum}: ${err.message}`);
+    }
+  }
+
+  /**
+   * Check whether a foreign reviewer (not in this orchestrator's agent
+   * map) is still alive via the proof-of-life comment protocol.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} prNum - PR number.
    * @param {object} tracking - Watched PR tracking object.
    * @returns {Promise<string>} 'active'|'requested'|'pending'|'release'.
    */
   async _checkForeignReviewer(repo, prNum, tracking) {
     const timeout = this.orchestrator.cfg?.get?.('proofOfLife.timeout') ?? 300000;
     const agent = tracking.reviewer;
+    const orch = this.orchestrator.sessionId;
 
-    const existing = await this.findProofOfLifeRequest(repo, prNum, agent);
-
-    if (existing) {
-      const response = await this.findAliveResponse(repo, prNum, agent, Number(existing.ts));
+    // Check for a request from THIS orchestrator first
+    const ours = await this.findProofOfLifeRequest(repo, prNum, agent, orch);
+    if (ours) {
+      const response = await this.findAliveResponse(repo, prNum, agent, Number(ours.ts));
       if (response) return 'active';
+      if (Date.now() - Number(ours.ts) > timeout) return 'release';
+      return 'pending';
+    }
 
-      const elapsed = Date.now() - Number(existing.ts);
-      if (elapsed > timeout) return 'release';
-
+    // Check for ANY request (possibly from a dead orchestrator)
+    const any = await this.findProofOfLifeRequest(repo, prNum, agent);
+    if (any) {
+      const response = await this.findAliveResponse(repo, prNum, agent, Number(any.ts));
+      if (response) return 'active';
+      // Expired request from a different orchestrator — post our own
+      if (Date.now() - Number(any.ts) > timeout) {
+        await this.requestProofOfLife(repo, prNum, agent);
+        return 'requested';
+      }
       return 'pending';
     }
 
@@ -106,6 +139,7 @@ export class ReviewWorkflow extends Workflow {
     const skipRisk = this.orchestrator.cfg?.get?.('review.skipRiskAssessment') ?? false;
 
     let workload = 0;
+    const actionProviders = new Set();
     for (const pr of prs) {
       if (this._watched.has(pr.number)) continue;
       if (this._completed.has(pr.number)) continue;
@@ -124,6 +158,16 @@ export class ReviewWorkflow extends Workflow {
         if (isCritical) continue;
       }
 
+      // Collect action providers from PR labels so scale() can spawn
+      // the correct opposing-side reviewer even when no live action
+      // agent exists.
+      const providerLabel = pr.labels?.find(function isProvider(l) {
+        const name = l.name ?? l;
+        return name === 'loreli:anthropic' || name === 'loreli:openai' ||
+               name === 'loreli:cursor-anthropic' || name === 'loreli:cursor-openai';
+      });
+      if (providerLabel) actionProviders.add((providerLabel.name ?? providerLabel).replace('loreli:', ''));
+
       workload++;
     }
 
@@ -131,8 +175,15 @@ export class ReviewWorkflow extends Workflow {
     // agent. A same-side reviewer (e.g. openai reviewer for an openai
     // action agent) passes the role filter but pair() will reject it,
     // creating a false "fully staffed" signal that suppresses scaling.
+    //
+    // When no live action agent exists (dead/foreign), fall back to
+    // PR label metadata to determine which side the action was on.
     const actions = [...this.orchestrator.agents.values()]
       .filter(function isAction(a) { return a.role === 'action'; });
+
+    const actionSides = actions.length
+      ? new Set(actions.map(function toSide(a) { return side(a.identity?.provider); }))
+      : new Set([...actionProviders].map(function toSide(p) { return side(p); }));
 
     const assigned = new Set(
       [...this._watched.values()].map(function name(t) { return t.reviewer; })
@@ -143,12 +194,15 @@ export class ReviewWorkflow extends Workflow {
         if (a.role !== 'reviewer' || a.state === 'dormant') return false;
         if (assigned.has(a.identity?.name)) return false;
         const reviewerSide = side(a.identity?.provider);
-        return actions.some(function opposes(act) {
-          return side(act.identity?.provider) !== reviewerSide;
-        });
+        return actionSides.size === 0 || [...actionSides].some(function opposes(s) { return s !== reviewerSide; });
       }).length;
 
-    return { workload, supply, deficit: Math.max(0, workload - supply) };
+    return {
+      workload,
+      supply,
+      deficit: Math.max(0, workload - supply),
+      actionProviders: [...actionProviders]
+    };
   }
 
   /**
@@ -212,6 +266,13 @@ export class ReviewWorkflow extends Workflow {
 
       const reviewerName = parse(claim.body, 'review-claim')?.agent;
       if (!reviewerName) continue;
+
+      const released = comments.some(function isRelease(c) {
+        if (!has(c.body, 'review-release')) return false;
+        const data = parse(c.body, 'review-release');
+        return data?.agent === reviewerName;
+      });
+      if (released) continue;
 
       // Agent name from branch prefix
       const slash = pr.head?.indexOf('/');
@@ -299,6 +360,8 @@ export class ReviewWorkflow extends Workflow {
           log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} was locally removed`);
           this._evictedRounds.set(prNum, tracking.rounds);
           this._watched.delete(prNum);
+          await this._releaseReviewer(repo, prNum, tracking.reviewer,
+            `Review claim released — reviewer \`${tracking.reviewer}\` is no longer active.`);
           continue;
         }
 
@@ -311,6 +374,8 @@ export class ReviewWorkflow extends Workflow {
         log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} proof-of-life expired`);
         this._evictedRounds.set(prNum, tracking.rounds);
         this._watched.delete(prNum);
+        await this._releaseReviewer(repo, prNum, tracking.reviewer,
+          `Review claim released — no proof of life from \`${tracking.reviewer}\`.`);
         continue;
       }
 
@@ -322,6 +387,8 @@ export class ReviewWorkflow extends Workflow {
         log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} is dormant`);
         this._evictedRounds.set(prNum, tracking.rounds);
         this._watched.delete(prNum);
+        await this._releaseReviewer(repo, prNum, tracking.reviewer,
+          `Review claim released — reviewer \`${tracking.reviewer}\` is dormant.`);
         continue;
       }
 
@@ -343,6 +410,8 @@ export class ReviewWorkflow extends Workflow {
             log.warn(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} dispatched ${Math.round(elapsed / 1000)}s ago with no review`);
             this._evictedRounds.set(prNum, tracking.rounds);
             this._watched.delete(prNum);
+            await this._releaseReviewer(repo, prNum, tracking.reviewer,
+              `Review claim released — reviewer \`${tracking.reviewer}\` stalled (${Math.round(elapsed / 1000)}s, no review submitted).`);
             continue;
           }
         }
@@ -354,6 +423,8 @@ export class ReviewWorkflow extends Workflow {
         log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} stalled (${Math.round(idle / 1000)}s)`);
         this._evictedRounds.set(prNum, tracking.rounds);
         this._watched.delete(prNum);
+        await this._releaseReviewer(repo, prNum, tracking.reviewer,
+          `Review claim released — reviewer \`${tracking.reviewer}\` idle for ${Math.round(idle / 1000)}s.`);
       }
     }
 

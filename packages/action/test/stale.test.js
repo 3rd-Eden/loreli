@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ActionWorkflow } from '../src/index.js';
 import { Config } from 'loreli/config';
-import { mark } from 'loreli/marker';
+import { mark, has } from 'loreli/marker';
 
 /**
  * Create a minimal orchestrator stub.
@@ -27,7 +27,11 @@ function stubOrch(agents = [], cfgOverrides = {}) {
   return {
     agents: agentMap,
     cfg: config,
-    clientIdentity: { name: 'orchestrator', provider: 'system' },
+    clientIdentity: {
+      name: 'orchestrator',
+      provider: 'system',
+      proofOfLife(agent) { return `Checking on **${agent}**`; }
+    },
     _lastActivity: new Map(),
     activity() {},
     identityRegistry: { pair() { return null; } },
@@ -170,6 +174,44 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionStaleSuite() {
       const result = await wf._checkForeignClaim('owner/repo', 5, 'optimus-0');
       assert.equal(result, 'pending', 'should indicate waiting for response');
       assert.equal(hub.posted.length, 0, 'should not post another request');
+    });
+
+    it('posts fresh request when expired proof-of-life is from different orchestrator', async function foreignOrchRequest() {
+      const requestTs = Date.now() - 600000;
+      const orch = stubOrch([], { proofOfLife: { timeout: 300000 } });
+      orch.sessionId = 'sess-B';
+      const hub = stubHub({
+        comments: {
+          5: [
+            { body: 'old work', created_at: new Date(Date.now() - 900000).toISOString() },
+            { body: mark('proof-of-life', { agent: 'optimus-0', ts: String(requestTs), orch: 'sess-A' }), created_at: new Date(requestTs).toISOString() }
+          ]
+        }
+      });
+      const wf = new ActionWorkflow(orch, hub);
+
+      const result = await wf._checkForeignClaim('owner/repo', 5, 'optimus-0');
+      assert.equal(result, 'requested', 'should post fresh request instead of evicting');
+      const req = hub.posted.find(function isReq(p) { return has(p.body, 'proof-of-life'); });
+      assert.ok(req, 'must post a new proof-of-life request');
+    });
+
+    it('evicts when own proof-of-life request expires', async function ownOrchExpired() {
+      const requestTs = Date.now() - 600000;
+      const orch = stubOrch([], { proofOfLife: { timeout: 300000 } });
+      orch.sessionId = 'sess-B';
+      const hub = stubHub({
+        comments: {
+          5: [
+            { body: 'old work', created_at: new Date(Date.now() - 900000).toISOString() },
+            { body: mark('proof-of-life', { agent: 'optimus-0', ts: String(requestTs), orch: 'sess-B' }), created_at: new Date(requestTs).toISOString() }
+          ]
+        }
+      });
+      const wf = new ActionWorkflow(orch, hub);
+
+      const result = await wf._checkForeignClaim('owner/repo', 5, 'optimus-0');
+      assert.equal(result, 'release', 'should allow release when own request timed out');
     });
   });
 });

@@ -90,6 +90,33 @@ describe('Workflow', { concurrency: 1 }, function workflowProofOfLifeSuite() {
       assert.equal(scoped, undefined, 'should not be scoped');
       assert.ok(has(body, 'proof-of-life'), 'body must contain proof-of-life marker');
     });
+
+    it('embeds orchestrator sessionId in marker when available', async function orchField() {
+      const identity = {
+        name: 'Loreli',
+        proofOfLife(agent) { return `Checking on **${agent}**`; }
+      };
+      const orch = stubOrch();
+      orch.clientIdentity = identity;
+      orch.sessionId = 'sess-abc-123';
+      const hub = stubHub();
+      const wf = new TestWorkflow(orch, hub);
+
+      await wf.requestProofOfLife('owner/repo', 5, 'megatron-0');
+
+      const data = parse(hub.posted[0].body, 'proof-of-life');
+      assert.equal(data.orch, 'sess-abc-123', 'marker must include orchestrator sessionId');
+    });
+
+    it('omits orch field when sessionId is absent', async function noOrch() {
+      const hub = stubHub();
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      await wf.requestProofOfLife('owner/repo', 5, 'megatron-0');
+
+      const data = parse(hub.posted[0].body, 'proof-of-life');
+      assert.equal(data.orch, undefined, 'marker should not include orch when sessionId missing');
+    });
   });
 
   describe('#respondProofOfLife()', function respondSuite() {
@@ -149,6 +176,48 @@ describe('Workflow', { concurrency: 1 }, function workflowProofOfLifeSuite() {
       const found = await wf.findProofOfLifeRequest('owner/repo', 5, 'megatron-0');
 
       assert.equal(found, null);
+    });
+
+    it('filters by orchestrator sessionId when orch is provided', async function orchFilter() {
+      const ts = String(Date.now());
+      const comments = [
+        { body: mark('proof-of-life', { agent: 'megatron-0', ts, orch: 'sess-A' }), created_at: new Date().toISOString() },
+        { body: mark('proof-of-life', { agent: 'megatron-0', ts, orch: 'sess-B' }), created_at: new Date().toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const found = await wf.findProofOfLifeRequest('owner/repo', 5, 'megatron-0', 'sess-B');
+
+      assert.ok(found, 'should find request matching orch filter');
+      assert.equal(found.orch, 'sess-B');
+    });
+
+    it('returns null when orch filter does not match any request', async function orchMismatch() {
+      const ts = String(Date.now());
+      const comments = [
+        { body: mark('proof-of-life', { agent: 'megatron-0', ts, orch: 'sess-A' }), created_at: new Date().toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const found = await wf.findProofOfLifeRequest('owner/repo', 5, 'megatron-0', 'sess-B');
+
+      assert.equal(found, null, 'should not match request from a different orchestrator');
+    });
+
+    it('returns any matching request when orch is omitted', async function noOrchFilter() {
+      const ts = String(Date.now());
+      const comments = [
+        { body: mark('proof-of-life', { agent: 'megatron-0', ts, orch: 'sess-A' }), created_at: new Date().toISOString() }
+      ];
+      const hub = stubHub(comments);
+      const wf = new TestWorkflow(stubOrch(), hub);
+
+      const found = await wf.findProofOfLifeRequest('owner/repo', 5, 'megatron-0');
+
+      assert.ok(found, 'should find any request when orch is not provided');
+      assert.equal(found.orch, 'sess-A');
     });
   });
 

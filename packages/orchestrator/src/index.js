@@ -664,19 +664,23 @@ export class Orchestrator extends EventEmitter {
           // pair with — pair() finds the cross-provider match, so
           // spawning on the same side means scan()/assess() can never
           // dispatch them. Pick the opposite of existing action agents.
-          const actionProvider = (role === 'reviewer' || role === 'risk')
+          //
+          // When no live action agent exists (dead/foreign), fall back
+          // to PR label metadata via demand().actionProviders so the
+          // correct opposing side is still selected.
+          let actionProvider = (role === 'reviewer' || role === 'risk')
             ? [...this.agents.values()]
               .find(function hasProvider(a) { return a.role === 'action' && a.identity?.provider; })
               ?.identity?.provider
             : null;
 
+          if (!actionProvider && signal.actionProviders?.length) {
+            actionProvider = signal.actionProviders[0];
+          }
+
           if (actionProvider) {
             const opposite = side(actionProvider) === 'yin' ? 'yang' : 'yin';
             provider = providers.find(function isOpp(p) { return side(p) === opposite; });
-            // A same-side reviewer/risk agent can never be paired with
-            // the action agent it opposes. Falling back to providers[0]
-            // creates a phantom supply that suppresses further scaling
-            // while scan()/assess() can never dispatch the agent.
             if (!provider) {
               log.warn(`scale: no ${opposite}-side provider available for ${role} — skipping`);
               break;

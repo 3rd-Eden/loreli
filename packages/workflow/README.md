@@ -139,6 +139,8 @@ These methods implement the distributed coordination protocol. Workflows use the
 
 Post a themed proof-of-life request on an issue or PR. When the orchestrator has a `clientIdentity`, the comment includes a visible council-themed message (from the identity's theme) and is posted via a scoped hub (`hub.as(identity, 'orchestrator')`), which appends the orchestrator's signature. The machine-readable marker is embedded alongside the visible text.
 
+The marker includes the orchestrator's `sessionId` (as `orch`) when available. This enables orchestrator-scoped proof-of-life: a new orchestrator can distinguish its own requests from those left by a dead predecessor, and post a fresh request instead of blindly evicting based on an expired foreign request.
+
 Falls back to an unscoped invisible marker when no `clientIdentity` is available.
 
 | Parameter | Type | Description |
@@ -159,17 +161,20 @@ Post a themed alive response with an embedded machine-readable marker. The respo
 | `role` | `string` | Agent role for hub scoping |
 | `verdict` | `object` | Health check result: `{ alive, status, details, outputLength? }` |
 
-#### `workflow.findProofOfLifeRequest(repo, number, agent)` → Promise\<object|null\>
+#### `workflow.findProofOfLifeRequest(repo, number, agent, orch?)` → Promise\<object|null\>
 
 Find a pending proof-of-life request for a specific agent by scanning comments for `proof-of-life` markers.
+
+When `orch` is provided, only matches requests posted by that orchestrator session (the `orch` field in the marker must match). When omitted, matches any request for the agent — this is used by the responder, which answers regardless of who asked.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `repo` | `string` | Repository in "owner/name" format |
 | `number` | `number` | Issue or PR number |
 | `agent` | `string` | Agent name to search for |
+| `orch` | `string?` | Orchestrator session ID filter (optional) |
 
-**Returns**: `{ agent, ts }` or `null` if no request exists.
+**Returns**: `{ agent, ts, orch? }` or `null` if no request exists.
 
 #### `workflow.findAliveResponse(repo, number, agent, after)` → Promise\<object|null\>
 
