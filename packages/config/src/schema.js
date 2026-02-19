@@ -203,7 +203,7 @@ export function validate(raw) {
 
   if (raw.prompts && typeof raw.prompts === 'object') {
     const prompts = {};
-    for (const role of ['action', 'reviewer', 'planner']) {
+    for (const role of ['action', 'reviewer', 'planner', 'risk']) {
       if (typeof raw.prompts[role] === 'string') prompts[role] = raw.prompts[role];
     }
     if (Object.keys(prompts).length) out.prompts = prompts;

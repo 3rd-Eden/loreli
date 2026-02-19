@@ -195,6 +195,7 @@ prompts:
   action: .loreli/action.md    # custom prompt for action agents (relative to repo root)
   reviewer: .loreli/review.md  # custom prompt for reviewer agents
   planner: .loreli/planner.md  # custom prompt for planner agents
+  risk: .loreli/risk.md        # custom prompt for risk agents
 
 # --- Tmux ---
 tmux:
@@ -244,6 +245,7 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `prompts.action` | `undefined` | Custom prompt file for action agents (relative to repo root) |
 | `prompts.reviewer` | `undefined` | Custom prompt file for reviewer agents (relative to repo root) |
 | `prompts.planner` | `undefined` | Custom prompt file for planner agents (relative to repo root) |
+| `prompts.risk` | `undefined` | Custom prompt file for risk agents (relative to repo root) |
 | `tmux.session` | `loreli` | Tmux session name |
 | `tmux.capture` | `500` | Pane capture history lines |
 

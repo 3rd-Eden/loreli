@@ -103,7 +103,8 @@ export default {
   prompts: {
     action: undefined,
     reviewer: undefined,
-    planner: undefined
+    planner: undefined,
+    risk: undefined
   },
   github: {
     token: undefined

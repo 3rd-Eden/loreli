@@ -103,7 +103,7 @@ Create and spawn a new agent via the orchestrator's factory. Convenience wrapper
 
 #### `workflow.custom()` → Promise\<string\>
 
-Load the project-specific custom prompt for this workflow's role from the `prompts.{role}` config key (e.g. `prompts.action`, `prompts.reviewer`, `prompts.planner`). Reads the file from the target repo via the hub on first call and caches the result on the instance. Returns an empty string when:
+Load the project-specific custom prompt for this workflow's role from the `prompts.{role}` config key (e.g. `prompts.action`, `prompts.reviewer`, `prompts.planner`, `prompts.risk`). Reads the file from the target repo via the hub on first call and caches the result on the instance. Returns an empty string when:
 
 - `prompts.{role}` is not configured for this workflow's role
 - The hub is unavailable (e.g. unit tests)
@@ -276,6 +276,7 @@ prompts:
   action: .loreli/action.md
   reviewer: .loreli/review.md
   planner: .loreli/planner.md
+  risk: .loreli/risk.md
 ```
 
 When configured, `render()` and `renderFrom()` resolve `prompts.{this.constructor.role}` from config, read the file from the target repo via the hub, and insert its content between the autonomous preamble and the role-specific template:

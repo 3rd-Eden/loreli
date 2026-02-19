@@ -390,6 +390,7 @@ prompts:
   action: .loreli/action.md   # custom prompt for action agents (relative to repo root)
   reviewer: .loreli/review.md # custom prompt for reviewer agents
   planner: .loreli/planner.md # custom prompt for planner agents
+  risk: .loreli/risk.md       # custom prompt for risk agents
 ```
 
 Config values are resolved through four layers (highest priority first):
@@ -405,7 +406,7 @@ See [packages/config/README.md](packages/config/README.md) for the full schema a
 
 ## Custom Prompt Extensions
 
-Projects can inject custom instructions into agent prompts by setting `prompts.{role}` in `loreli.yml`. Each key maps to a role (`action`, `reviewer`, `planner`) and the value is a file path relative to the repository root. Loreli reads the file from the target repo (via the GitHub API) once per session and prepends its content to the rendered prompt — after the built-in autonomous preamble, before the role-specific template.
+Projects can inject custom instructions into agent prompts by setting `prompts.{role}` in `loreli.yml`. Each key maps to a role (`action`, `reviewer`, `planner`, `risk`) and the value is a file path relative to the repository root. Loreli reads the file from the target repo (via the GitHub API) once per session and prepends its content to the rendered prompt — after the built-in autonomous preamble, before the role-specific template.
 
 This mechanism addresses a common need: different repositories have different coding standards, architectural constraints, or domain knowledge that agents should follow. Per-role prompts let you tailor instructions to each role — action agents might need coding standards and API constraints, while reviewers need quality gates and review checklists.
 
@@ -442,7 +443,8 @@ Then reference them in `loreli.yml`:
 prompts:
   action: .loreli/action.md
   reviewer: .loreli/review.md
-  planner: .loreli/planner.md  # optional — omit roles that don't need custom prompts
+  planner: .loreli/planner.md
+  risk: .loreli/risk.md        # optional — omit roles that don't need custom prompts
 ```
 
 After the next `start()`, each agent role receives only its own custom instructions at the top of its prompt, before the role-specific template content. Roles without a configured prompt file are unaffected.
@@ -464,6 +466,7 @@ The custom prompt is static text — it is not processed through Mustache templa
 - **Action prompts**: coding standards, architecture constraints, API endpoints, forbidden patterns, required tooling, domain terminology
 - **Reviewer prompts**: quality gates, review checklists, coverage requirements, security policies, patterns to flag
 - **Planner prompts**: planning methodology, decomposition guidelines, estimation rules, scope constraints
+- **Risk prompts**: threat models, compliance requirements, security baselines, risk tolerance thresholds
 
 Wrap content in descriptive XML tags (e.g. `<project-rules>`, `<review-standards>`) so agents can clearly identify the boundary between project instructions and role instructions.
 
