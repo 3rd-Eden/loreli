@@ -1,8 +1,34 @@
 import { readFile } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Mustache from 'mustache';
 import { mark, has, parse } from 'loreli/marker';
 
 export { responder } from './proof-of-life.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Absolute path to the shared autonomous-mode preamble prepended to
+ * every agent prompt. Lives in the workflow package because render()
+ * is the single funnel all prompts flow through.
+ *
+ * @type {string}
+ */
+const PREAMBLE = join(__dirname, '..', 'prompts', 'preamble.md');
+
+/** @type {string|null} Cached preamble text — loaded once, reused. */
+let _preamble = null;
+
+/**
+ * Load the shared preamble, caching after the first read.
+ *
+ * @returns {Promise<string>}
+ */
+async function preamble() {
+  if (_preamble === null) _preamble = await readFile(PREAMBLE, 'utf8');
+  return _preamble;
+}
 
 /**
  * Abstract base class for role-specific workflow packages.
@@ -32,6 +58,9 @@ export class Workflow {
 
     /** @type {object} GitHub hub for API calls. */
     this.hub = hub;
+
+    /** @type {string|null|undefined} Cached custom prompt content (undefined = not yet loaded). */
+    this._custom = undefined;
   }
 
   /**
@@ -107,17 +136,58 @@ export class Workflow {
   }
 
   /**
+   * Load the project-specific custom prompt for this workflow's role.
+   *
+   * Resolves `prompts.{role}` from config (e.g. `prompts.action`,
+   * `prompts.reviewer`, `prompts.planner`), reads the file once from
+   * the target repo via the hub, and caches the result on this
+   * instance. Returns an empty string when the config key is unset,
+   * the hub is unavailable, or the file cannot be read — prompt
+   * rendering never fails due to a missing custom prompt.
+   *
+   * @returns {Promise<string>} Custom prompt text, or empty string.
+   */
+  async custom() {
+    if (this._custom !== undefined) return this._custom ?? '';
+
+    const role = this.constructor.role;
+    const path = this.orchestrator.cfg?.get?.(`prompts.${role}`);
+    if (!path || !this.hub?.read || !this.orchestrator.repo) {
+      this._custom = null;
+      return '';
+    }
+
+    try {
+      const result = await this.hub.read(this.orchestrator.repo, path);
+      this._custom = result?.content ?? null;
+    } catch {
+      this._custom = null;
+    }
+
+    return this._custom ?? '';
+  }
+
+  /**
    * Load and render this workflow's prompt template.
    *
    * Automatically injects the workflow's `role` into the template
    * variables so subclasses don't need to pass it explicitly.
+   * Prepends the shared autonomous-mode preamble and any project-
+   * specific custom prompt from `prompts.{role}` so every agent
+   * prompt carries the headless operation directive and project rules.
    *
    * @param {object} vars - Mustache template variables.
    * @returns {Promise<string>} Rendered prompt text.
    */
   async render(vars) {
-    const template = await readFile(this.constructor.template, 'utf8');
-    return Mustache.render(template, { ...vars, role: this.constructor.role });
+    const [pre, ext, template] = await Promise.all([
+      preamble(),
+      this.custom(),
+      readFile(this.constructor.template, 'utf8')
+    ]);
+    const body = Mustache.render(template, { ...vars, role: this.constructor.role });
+    const prefix = ext ? `${pre}\n${ext}\n` : `${pre}\n`;
+    return `${prefix}${body}`;
   }
 
   /**
@@ -125,14 +195,22 @@ export class Workflow {
    *
    * Used for cross-role rendering where one workflow needs another
    * role's prompt (e.g. review rendering the action prompt for forward).
+   * Prepends the shared autonomous-mode preamble and any project-
+   * specific custom prompt from `prompts.{role}`.
    *
    * @param {string} path - Absolute path to a .md template file.
    * @param {object} vars - Mustache template variables.
    * @returns {Promise<string>} Rendered prompt text.
    */
   async renderFrom(path, vars) {
-    const template = await readFile(path, 'utf8');
-    return Mustache.render(template, vars);
+    const [pre, ext, template] = await Promise.all([
+      preamble(),
+      this.custom(),
+      readFile(path, 'utf8')
+    ]);
+    const body = Mustache.render(template, vars);
+    const prefix = ext ? `${pre}\n${ext}\n` : `${pre}\n`;
+    return `${prefix}${body}`;
   }
 
   /**
@@ -284,6 +362,54 @@ export class Workflow {
     return comments.some(function recent(c) {
       return new Date(c.created_at).getTime() > cutoff;
     });
+  }
+
+  /**
+   * Evaluate an agent through the proof-of-life protocol.
+   *
+   * Unified gate for ALL eviction decisions — foreign agents, local
+   * idle agents, and any future workflow that needs to verify liveness
+   * before releasing a claim. Posts a PoL request if none exists,
+   * checks for alive responses, and considers the response status
+   * (healthy vs unhealthy) when making the verdict.
+   *
+   * Status-aware: an alive response with `status: 'unhealthy'` means
+   * the agent's own orchestrator confirmed it is stalled, so the gate
+   * returns `'release'` instead of `'active'`.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} number - Issue or PR number.
+   * @param {string} agent - Agent identity name to check.
+   * @returns {Promise<string>} 'active'|'requested'|'pending'|'release'.
+   */
+  async check(repo, number, agent) {
+    const timeout = this.orchestrator.cfg?.get?.('proofOfLife.timeout') ?? 300000;
+    const orch = this.orchestrator.sessionId;
+
+    const ours = await this.findProofOfLifeRequest(repo, number, agent, orch);
+    if (ours) {
+      const response = await this.findAliveResponse(repo, number, agent, Number(ours.ts));
+      if (response) return response.status === 'unhealthy' ? 'release' : 'active';
+      if (Date.now() - Number(ours.ts) > timeout) return 'release';
+      return 'pending';
+    }
+
+    const any = await this.findProofOfLifeRequest(repo, number, agent);
+    if (any) {
+      const response = await this.findAliveResponse(repo, number, agent, Number(any.ts));
+      if (response) return response.status === 'unhealthy' ? 'release' : 'active';
+      if (Date.now() - Number(any.ts) > timeout) {
+        await this.requestProofOfLife(repo, number, agent);
+        return 'requested';
+      }
+      return 'pending';
+    }
+
+    const recent = await this.hasRecentActivity(repo, number, timeout);
+    if (recent) return 'active';
+
+    await this.requestProofOfLife(repo, number, agent);
+    return 'requested';
   }
 
   // ── Optimistic Claim ─────────────────────────────────

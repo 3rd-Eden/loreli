@@ -16,7 +16,8 @@ agent.state;           // 'idle' | 'spawned' | 'working' | 'standby' | 'reviewin
 agent.canTransition('spawned'); // true — check before transitioning
 await agent.spawn();   // Start the agent
 await agent.send(msg); // Deliver work
-await agent.capture(); // Read latest output
+await agent.capture();   // Read latest output (default 500 lines)
+await agent.capture(40); // Read last 40 lines
 await agent.stop();    // Graceful shutdown
 ```
 
@@ -82,7 +83,7 @@ const agent = new CliAgent({
 
 await agent.spawn();    // Writes launcher script, creates tmux window
 await agent.send(msg);  // tmux send-keys (single-line) or file-based (multi-line)
-await agent.capture();  // tmux capture-pane
+await agent.capture(n); // tmux capture-pane (optional line count, defaults to 500)
 await agent.alive();    // tmux pane alive check
 await agent.stop();     // kill pane
 ```

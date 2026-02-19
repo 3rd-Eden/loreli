@@ -108,6 +108,34 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       assert.ok(!rendered.includes('Create a branch'),
         'prompt should not instruct the agent to create a branch');
     });
+
+    it('contains autonomous-mode directives prohibiting interactive behavior', async function autonomousMode() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new ActionWorkflow(orch, null);
+
+      const rendered = await workflow.render({
+        name: 'starscream-0',
+        repo: 'owner/repo',
+        branch: 'starscream-0/issue-7',
+        faction: 'decepticons',
+        provider: 'anthropic',
+        issue: '#7: Update the README\n\nRewrite the README.'
+      });
+
+      const lower = rendered.toLowerCase();
+
+      assert.ok(lower.includes('autonomous'),
+        'prompt must declare the agent runs autonomously');
+      assert.ok(lower.includes('never ask') || lower.includes('do not ask'),
+        'prompt must prohibit asking clarifying questions');
+      assert.ok(lower.includes('headless') || lower.includes('non-interactive') || lower.includes('no human'),
+        'prompt must explain there is no human to respond');
+      assert.ok(lower.includes('default') || lower.includes('best judgment'),
+        'prompt must instruct the agent to use defaults or best judgment');
+    });
   });
 
   // ── Work ────────────────────────────────────────────────

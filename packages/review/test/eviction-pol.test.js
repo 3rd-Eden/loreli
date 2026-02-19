@@ -64,7 +64,7 @@ function stubHub(opts = {}) {
   };
 }
 
-describe('ReviewWorkflow', { concurrency: 1 }, function reviewEvictionPolSuite() {
+describe('ReviewWorkflow', function reviewEvictionPolSuite() {
   describe('#scan() proof-of-life eviction gating', function polEvictionSuite() {
 
     it('does not immediately evict when reviewer is foreign with recent activity', async function foreignWithActivity() {
@@ -358,6 +358,196 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewEvictionPolSuite()
 
       assert.equal(reachedDispatch, false,
         'should skip — release is for a different agent, claim is still active');
+    });
+  });
+
+  describe('#forward() dead action agent restart', function forwardRestartSuite() {
+
+    it('closes PR and posts restart marker when action agent is missing', async function closesAndRestarts() {
+      const orch = stubOrch();
+      orch.clientIdentity = { name: 'Loreli', provider: 'loreli' };
+      orch.agents = new Map();
+      orch.kill = async function kill() {};
+
+      const closedPulls = [];
+      const hub = stubHub({
+        prs: [],
+        comments: {},
+        reviews: [
+          { id: 1, state: 'CHANGES_REQUESTED', author: 'rev-0', body: 'Fix this', submitted: new Date().toISOString() }
+        ]
+      });
+      hub.pull = async function pull() { return { number: 5, head: 'megatron-0/issue-3' }; };
+      hub.closePull = async function closePull(_repo, num) { closedPulls.push(num); };
+      hub.unlabel = async function unlabel() {};
+
+      const wf = new ReviewWorkflow(orch, hub);
+      wf._watched.set(5, {
+        agent: 'megatron-0',
+        reviewer: 'rev-0',
+        rounds: 0
+      });
+
+      await wf.forward('owner/repo');
+
+      assert.ok(closedPulls.includes(5), 'must close the PR');
+      assert.equal(wf._watched.has(5), false, 'must remove from _watched');
+      assert.equal(wf._completed.has(5), true, 'must add to _completed');
+
+      const restartComment = hub.posted.find(function isRestart(p) {
+        return has(p.body, 'restart');
+      });
+      assert.ok(restartComment, 'must post restart marker on the linked issue');
+      assert.equal(restartComment.number, 3, 'restart marker must be on the linked issue');
+
+      const data = parse(restartComment.body, 'restart');
+      assert.equal(data.agent, 'megatron-0', 'restart marker must name the dead agent');
+    });
+
+    it('extracts issue number from PR branch name', async function extractsIssueNum() {
+      const orch = stubOrch();
+      orch.clientIdentity = { name: 'Loreli', provider: 'loreli' };
+      orch.agents = new Map();
+      orch.kill = async function kill() {};
+
+      const hub = stubHub({
+        prs: [],
+        comments: {},
+        reviews: [
+          { id: 1, state: 'CHANGES_REQUESTED', author: 'rev-0', body: 'Fix', submitted: new Date().toISOString() }
+        ]
+      });
+      hub.pull = async function pull() { return { number: 8, head: 'soundwave-0/issue-42' }; };
+      hub.closePull = async function closePull() {};
+      hub.unlabel = async function unlabel() {};
+
+      const wf = new ReviewWorkflow(orch, hub);
+      wf._watched.set(8, { agent: 'soundwave-0', reviewer: 'rev-0', rounds: 0 });
+
+      await wf.forward('owner/repo');
+
+      const restartComment = hub.posted.find(function isRestart(p) {
+        return has(p.body, 'restart');
+      });
+      assert.ok(restartComment, 'must post restart marker');
+      assert.equal(restartComment.number, 42, 'must extract correct issue number from branch');
+    });
+
+    it('removes loreli:blocked label from issue on restart', async function removesBlockedLabel() {
+      const orch = stubOrch();
+      orch.clientIdentity = { name: 'Loreli', provider: 'loreli' };
+      orch.agents = new Map();
+      orch.kill = async function kill() {};
+
+      const unlabeled = [];
+      const hub = stubHub({
+        prs: [],
+        comments: {},
+        reviews: [
+          { id: 1, state: 'CHANGES_REQUESTED', author: 'rev-0', body: 'Fix', submitted: new Date().toISOString() }
+        ]
+      });
+      hub.pull = async function pull() { return { number: 5, head: 'act-0/issue-7' }; };
+      hub.closePull = async function closePull() {};
+      hub.unlabel = async function unlabel(_repo, num, label) {
+        unlabeled.push({ number: num, label });
+      };
+
+      const wf = new ReviewWorkflow(orch, hub);
+      wf._watched.set(5, { agent: 'act-0', reviewer: 'rev-0', rounds: 0 });
+
+      await wf.forward('owner/repo');
+
+      const blocked = unlabeled.find(function isBlocked(u) {
+        return u.number === 7 && u.label === 'loreli:blocked';
+      });
+      const attention = unlabeled.find(function isAttention(u) {
+        return u.number === 7 && u.label === 'loreli:needs-attention';
+      });
+      assert.ok(blocked, 'must remove loreli:blocked from the issue');
+      assert.ok(attention, 'must remove loreli:needs-attention from the issue');
+    });
+
+    it('does not crash when closePull fails', async function closePullFails() {
+      const orch = stubOrch();
+      orch.clientIdentity = { name: 'Loreli', provider: 'loreli' };
+      orch.agents = new Map();
+      orch.kill = async function kill() {};
+
+      const hub = stubHub({
+        prs: [],
+        comments: {},
+        reviews: [
+          { id: 1, state: 'CHANGES_REQUESTED', author: 'rev-0', body: 'Fix', submitted: new Date().toISOString() }
+        ]
+      });
+      hub.pull = async function pull() { return { number: 5, head: 'act-0/issue-7' }; };
+      hub.closePull = async function closePull() { throw new Error('API error'); };
+      hub.unlabel = async function unlabel() {};
+
+      const wf = new ReviewWorkflow(orch, hub);
+      wf._watched.set(5, { agent: 'act-0', reviewer: 'rev-0', rounds: 0 });
+
+      // Should not throw
+      await wf.forward('owner/repo');
+
+      assert.equal(wf._watched.has(5), false, 'must still clean up after closePull failure');
+    });
+
+    it('does not restart when action agent exists', async function noRestartWhenAlive() {
+      const orch = stubOrch([
+        { identity: { name: 'act-0', provider: 'openai' }, role: 'action', state: 'working' }
+      ]);
+
+      const closedPulls = [];
+      const hub = stubHub({
+        prs: [],
+        comments: {},
+        reviews: [
+          { id: 1, state: 'CHANGES_REQUESTED', author: 'rev-0', body: 'Fix', submitted: new Date().toISOString() }
+        ]
+      });
+      hub.closePull = async function closePull(_repo, num) { closedPulls.push(num); };
+
+      const wf = new ReviewWorkflow(orch, hub);
+      wf._watched.set(5, { agent: 'act-0', reviewer: 'rev-0', rounds: 0 });
+      // Override renderFrom/send to avoid template loading
+      wf.renderFrom = async function renderFrom() { return 'prompt'; };
+      orch.agents.get('act-0').send = async function send() {};
+
+      await wf.forward('owner/repo');
+
+      assert.equal(closedPulls.length, 0, 'must NOT close PR when agent is alive');
+      assert.equal(wf._watched.has(5), true, 'must keep tracking when agent is alive');
+    });
+
+    it('kills the reviewer when restarting', async function killsReviewer() {
+      const orch = stubOrch();
+      orch.clientIdentity = { name: 'Loreli', provider: 'loreli' };
+      orch.agents = new Map([
+        ['rev-0', { identity: { name: 'rev-0', provider: 'openai' }, role: 'reviewer', state: 'working' }]
+      ]);
+
+      const killed = [];
+      orch.kill = async function kill(name) { killed.push(name); };
+
+      const hub = stubHub({
+        prs: [],
+        comments: {},
+        reviews: [
+          { id: 1, state: 'CHANGES_REQUESTED', author: 'rev-0', body: 'Fix', submitted: new Date().toISOString() }
+        ]
+      });
+      hub.pull = async function pull() { return { number: 5, head: 'act-0/issue-7' }; };
+      hub.closePull = async function closePull() {};
+      hub.unlabel = async function unlabel() {};
+
+      const wf = new ReviewWorkflow(orch, hub);
+      wf._watched.set(5, { agent: 'dead-0', reviewer: 'rev-0', rounds: 0 });
+
+      await wf.forward('owner/repo');
+
+      assert.ok(killed.includes('rev-0'), 'must kill the reviewer on restart');
     });
   });
 

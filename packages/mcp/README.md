@@ -14,7 +14,7 @@ loreli tools list
 # Call a tool directly
 loreli tools start --repo owner/repo
 loreli tools team_status
-loreli tools health_check
+loreli tools agents --action check
 ```
 
 All MCP tools are automatically available as CLI commands through `@mcp-layer/cli`. Run `loreli --help` for the full list.
@@ -64,10 +64,10 @@ All tools are visible at all times. No progressive disclosure — every tool is 
 | Tool | Description |
 |------|-------------|
 | `add_agent` | Add an agent. Params: `provider` (openai, anthropic, multi), `role` (planner, action, reviewer), `model`, `theme`. |
-| `list_agents` | Show all agents with state, identity, role. |
+| `agents` | Query agent team state. Actions: `list` (show all agents with state, identity, role, and terminal output; optional `lines` param, default 40), `check` (liveness check for one or all agents). |
 | `start_planning` | Activate planner agents to analyze the repo and create draft work items. Accepts an `objective` to guide the planner. |
 | `start_work` | Begin action/review cycle. Action agents claim issues, do work, create PRs. Review agents are auto-assigned via yin/yang pairing. |
-| `team_status` | Dashboard: issues, PRs, agent states, review loops, PRs awaiting human review, and GitHub API rate limits. |
+| `team_status` | Dashboard: issues, PRs, agent states with terminal snapshots (last 20 lines), review loops, PRs awaiting human review, and GitHub API rate limits. |
 | `escalate` | Signal a concern or feature idea to the planner queue. Creates a draft on the project board. |
 
 ### Human In The Loop (HITL)
@@ -81,9 +81,7 @@ All tools are visible at all times. No progressive disclosure — every tool is 
 
 | Tool | Description |
 |------|-------------|
-| `health_check` | Check if agents are alive and responsive. Query one or all. |
-| `shutdown_agent` | Graceful shutdown with timeout. Sends request, agent finishes current work, then cleanup. Escalates to force_kill. |
-| `force_kill` | Immediately terminate a stuck agent. Kills tmux pane, cleans up session. Last resort. |
+| `stop` | Stop an agent by name. Actions: `shutdown` (graceful, agent finishes current work then exits; escalates to kill after timeout), `kill` (immediate forced termination of tmux pane). |
 
 ## Start Repair
 
@@ -113,11 +111,11 @@ flowchart TD
 Default templates for empty repos, read from `scaffolding/`:
 
 - `pull-request.md` — PR template with Summary, Changes, Testing, Issue Reference, Sign-off
-- `ISSUE_TEMPLATE/task.yml` — YAML-based issue form with Objective, Acceptance Criteria, Scope, Dependencies, Complexity
-- `ISSUE_TEMPLATE/config.yml` — Issue template configuration (blank issues enabled)
+- `ISSUE_TEMPLATE/loreli.yml` — Structured issue form mirroring the planner output format: Objective, Acceptance Criteria, Testing Strategy, Scope Boundaries, Dependencies, Estimated Complexity. Auto-applies the `loreli` label so issues enter the dispatch pipeline immediately.
+- `ISSUE_TEMPLATE/config.yml` — Issue template configuration (blank issues disabled to ensure all issues use the structured template and receive the `loreli` label)
 - `loreli.yml` — Default config with all keys documented via inline comments
 
-Issue templates use the [new YAML-based issue form workflow](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository) instead of the deprecated single-file Markdown format.
+Issue templates use the [new YAML-based issue form workflow](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository) instead of the deprecated single-file Markdown format. The template guides authors toward writing agent-actionable prompts with mandatory acceptance criteria and testing strategy, matching the same structure the planner produces.
 
 ## Orchestrator
 
@@ -167,7 +165,7 @@ When an agent is killed via stall detection (tier 3), its claimed issues are rel
 
 ### Issue Reassignment
 
-When an agent is killed (`force_kill`) or shut down (`shutdown_agent`), any GitHub issues claimed by that agent are automatically released. This prevents dead agents from blocking work:
+When an agent is killed (`stop` action: `kill`) or shut down (`stop` action: `shutdown`), any GitHub issues claimed by that agent are automatically released. This prevents dead agents from blocking work:
 
 1. Scan open issues for the agent's claim comments
 2. Post a release comment on each claimed issue
@@ -238,7 +236,7 @@ loreli tools list
 loreli tools start --repo owner/repo
 loreli tools add_agent --provider anthropic --role action
 loreli tools team_status
-loreli tools health_check --name optimus-0
+loreli tools agents --action check --name optimus-0
 
 # Default (no args) shows help
 loreli

@@ -42,6 +42,7 @@ All methods accept `repo` as an `"owner/name"` string.
 | `pull` | `(repo, number)` | Get single PR |
 | `propose` | `(repo, { title, body, head, base?, labels? })` | Create PR (applies labels when provided) |
 | `merge` | `(repo, number, { method? })` | Merge PR |
+| `closePull` | `(repo, number)` | Close PR without merging |
 | `files` | `(repo, number)` | List changed files |
 
 #### Reviews

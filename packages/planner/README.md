@@ -139,6 +139,10 @@ The planner subscribes to no orchestrator events currently. All coordination hap
 | `Discussion category "Loreli" not found` | plan() called without the Loreli category | Enable GitHub Discussions and create the category in repo settings |
 | `Cannot escalate without an identity` | escalate() called without agents or fallback identity | Add at least one agent before escalating |
 
+## Autonomous Operation
+
+Planner agents run in headless tmux panes with no human operator. The `Workflow.render()` method automatically prepends a shared autonomous-mode preamble to every rendered prompt, instructing agents to never ask clarifying questions, skip interactive skills, and proceed with best judgment. See the `loreli/workflow` README for details on the preamble. The orchestrator's stall detection acts as a safety net for agents that block despite these directives.
+
 ## Scope Boundary
 
 **In scope**: Plan dispatch, adversarial plan review, discussion revision, discussion promotion, planner prompt rendering.

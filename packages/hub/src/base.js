@@ -47,6 +47,9 @@ export class BaseHub {
   async merge(_repo, _number, _opts) { throw new Error('merge: not implemented'); }
 
   /** @param {string} _repo @param {number} _number */
+  async closePull(_repo, _number) { throw new Error('closePull: not implemented'); }
+
+  /** @param {string} _repo @param {number} _number */
   async files(_repo, _number) { throw new Error('files: not implemented'); }
 
   /** @param {string} _repo @param {number} _number @param {number} [_maxBytes] */

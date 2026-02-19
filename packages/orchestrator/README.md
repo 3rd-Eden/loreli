@@ -60,22 +60,35 @@ Create and spawn a new agent via the Factory.
 
 #### `orchestrator.activity(name)` → void
 
-Record a heartbeat timestamp for an agent. Resets the stall timer.
+Record a heartbeat timestamp for an agent. Resets the stall timer. Called by workflow packages when they dispatch work to an agent.
+
+#### `orchestrator.refresh(name)` → Promise\<boolean\>
+
+Check whether an agent's tmux pane has new output since the last check. When output changes, the agent is provably active — `_lastActivity` is updated and `true` is returned. This is the ground truth signal that feeds into `health()` and, transitively, the proof-of-life responder.
+
+Agent-side MCP tool calls (file reads, code analysis, `pr review`) don't update `_lastActivity` because the agent's MCP server runs in a separate process. But every agent action produces terminal output, which `refresh()` detects by comparing MD5 hashes of the last 50 lines of captured pane output.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `name` | `string` | Agent identity name |
+
+**Returns**: `true` when pane output changed (agent is active), `false` otherwise.
 
 #### `orchestrator.health(name)` → Promise\<{alive, status, details, outputLength?}\>
 
-Multi-signal health assessment for a named agent. Evaluates tmux/process liveness, agent state machine, activity recency, and captured output length.
+Multi-signal health assessment for a named agent. Evaluates tmux/process liveness, agent state machine, tmux pane activity (via `refresh()`), and activity recency.
 
 | Signal | Check | Unhealthy When |
 |--------|-------|----------------|
 | Process | `agent.alive()` — is the tmux pane alive? | Pane is dead |
 | State | `agent.state` — is the agent dormant? | State is `dormant` |
+| Pane activity | `refresh()` — has tmux output changed? | (Updates `_lastActivity` if changed) |
 | Activity | `_lastActivity` timestamp vs stall timeout | Last activity exceeds stall timeout |
 | Output | `agent.capture()` — terminal output length | Included for diagnostics (not a failure signal) |
 
 **Returns**: `{ alive: boolean, status: 'healthy' | 'unhealthy' | 'not-found', details: string, outputLength?: number }`
 
-Used by the proof-of-life reactor responder to answer liveness queries from other orchestrators.
+Used by the proof-of-life reactor responder to answer liveness queries. The `refresh()` call inside `health()` ensures that agents actively working (producing terminal output) are reported as healthy even when `_lastActivity` is stale — this is what makes PoL verdicts accurate for local agents.
 
 #### `orchestrator._removed` → Set\<string\>
 
@@ -134,6 +147,8 @@ Start stall detection with 3-tier escalation:
 - **Tier 3** (3x timeout): Kill agent and emit `'stall'` with `'critical'`
 
 **Emits**: `'stall'` with `{ name, elapsed, severity }`
+
+This serves as the safety net for agents that become stuck despite the autonomous-mode directives in their prompt templates. All agent prompts (action, planner, reviewer) include explicit instructions prohibiting interactive behavior — but if an agent ignores those directives and blocks on user input, stall detection will eventually kill it and release the claimed work for re-dispatch.
 
 #### `orchestrator.stopMonitor()` → void
 

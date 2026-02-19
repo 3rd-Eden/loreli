@@ -1,11 +1,11 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, writeFile, stat, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, writeFile, stat, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-import { prepare, pathFor, create, clean, reset, checkout, mirror, prune, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS, denyScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
+import { prepare, pathFor, create, clean, reset, checkout, mirror, prune, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS, denyScript, protectScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
 
 describe('loreli/workspace', function loreliWorkspace() {
   let root;
@@ -143,13 +143,13 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.equal(env.LORELI_HOME, '/custom/loreli-home', 'should propagate LORELI_HOME');
     });
 
-    it('propagates GITHUB_TOKEN in .mcp.json env when context includes token', async function propagatesToken() {
+    it('does not propagate GITHUB_TOKEN in .mcp.json env (token removed from config files)', async function noTokenInMcp() {
       const cwd = join(root, 'token-prop');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_test123' });
 
       const parsed = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
       const env = parsed.mcpServers?.loreli?.env;
-      assert.equal(env.GITHUB_TOKEN, 'ghp_test123', 'should propagate GITHUB_TOKEN');
+      assert.equal(env?.GITHUB_TOKEN, undefined, 'GITHUB_TOKEN must not appear in .mcp.json');
     });
 
     it('propagates LORELI_HOME in .codex/config.toml env when context includes home', async function propagatesHomeTOML() {
@@ -160,12 +160,12 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.ok(toml.includes('LORELI_HOME = "/custom/home"'), 'TOML should include LORELI_HOME');
     });
 
-    it('propagates GITHUB_TOKEN in .codex/config.toml env when context includes token', async function propagatesTokenTOML() {
+    it('does not propagate GITHUB_TOKEN in .codex/config.toml (token removed from config files)', async function noTokenInToml() {
       const cwd = join(root, 'token-prop-toml');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_tok' });
 
       const toml = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
-      assert.ok(toml.includes('GITHUB_TOKEN = "ghp_tok"'), 'TOML should include GITHUB_TOKEN');
+      assert.ok(!toml.includes('GITHUB_TOKEN'), 'GITHUB_TOKEN must not appear in TOML');
     });
 
     it('writes static config when no context is provided (backward compat)', async function noContextBackwardCompat() {
@@ -238,25 +238,21 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.ok(new RegExp(matcher).test('gh pr create'), 'should match gh commands');
       assert.ok(new RegExp(matcher).test('curl https://api.github.com'), 'should match curl commands');
       assert.ok(new RegExp(matcher).test('wget http://example.com'), 'should match wget commands');
-      assert.ok(!new RegExp(matcher).test('git push'), 'should not match allowed commands');
+      assert.ok(new RegExp(matcher).test('git push'), 'git should be routed through deny.sh for security checks');
     });
 
-    it('prepare skips deny files when deny list is empty', async function skipsDenyWhenEmpty() {
+    it('prepare scaffolds deny.sh even when deny list is empty (unconditional security)', async function scaffoldsDenyWhenEmpty() {
       const cwd = join(root, 'deny-empty');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: [] });
 
-      await assert.rejects(
-        stat(join(cwd, '.loreli', 'deny.sh')),
-        { code: 'ENOENT' },
-        'should not create deny.sh when list is empty'
-      );
+      const script = await readFile(join(cwd, '.loreli', 'deny.sh'), 'utf8');
+      assert.ok(script.includes('#!/bin/bash'), 'deny.sh should always be scaffolded');
     });
 
     it('prepare merges deny hook into existing .claude/settings.local.json', async function mergeClaudeHooks() {
       const cwd = join(root, 'merge-claude');
       await mkdir(join(cwd, '.claude'), { recursive: true });
 
-      // Pre-create a settings file with a custom user hook
       const existing = {
         hooks: {
           PreToolUse: [{
@@ -267,19 +263,21 @@ describe('loreli/workspace', function loreliWorkspace() {
       };
       await writeFile(join(cwd, '.claude', 'settings.local.json'), JSON.stringify(existing, null, 2));
 
-      // prepare should merge, not replace
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh', 'curl'] });
 
       const parsed = JSON.parse(await readFile(join(cwd, '.claude', 'settings.local.json'), 'utf8'));
-      // User hook preserved
-      assert.equal(parsed.hooks.PreToolUse.length, 2, 'should have both user hook and deny hook');
+      assert.equal(parsed.hooks.PreToolUse.length, 3, 'should have user hook + deny hook + protect hook');
       assert.equal(parsed.hooks.PreToolUse[0].matcher, 'Write', 'user hook should be preserved');
-      // Loreli hook added
-      const loreli = parsed.hooks.PreToolUse.find(function isDeny(h) {
+      const deny = parsed.hooks.PreToolUse.find(function isDeny(h) {
         return h.hooks?.[0]?.command?.includes('deny.sh');
       });
-      assert.ok(loreli, 'should have loreli deny hook');
-      assert.equal(loreli.matcher, 'Bash');
+      assert.ok(deny, 'should have loreli deny hook');
+      assert.equal(deny.matcher, 'Bash');
+      const protect = parsed.hooks.PreToolUse.find(function isProtect(h) {
+        return h.hooks?.[0]?.command?.includes('protect.sh');
+      });
+      assert.ok(protect, 'should have loreli protect hook');
+      assert.equal(protect.matcher, 'Write|Edit|MultiEdit');
     });
 
     it('prepare merges deny hook into existing .cursor/hooks.json', async function mergeCursorHooks() {
@@ -347,7 +345,7 @@ describe('loreli/workspace', function loreliWorkspace() {
 
       const parsed = JSON.parse(await readFile(join(cwd, '.claude', 'settings.local.json'), 'utf8'));
       assert.deepEqual(parsed.permissions, { allow: ['Read', 'Write'] }, 'non-hook keys should survive merge');
-      assert.equal(parsed.hooks.PreToolUse.length, 2, 'should have both hooks');
+      assert.equal(parsed.hooks.PreToolUse.length, 3, 'should have user + deny + protect hooks');
     });
 
     it('deny.sh is always overwritten when deny list changes', async function denyShOverwritten() {
@@ -439,6 +437,138 @@ describe('loreli/workspace', function loreliWorkspace() {
       const input = JSON.stringify({ command: 'npm test' });
       const result = execSync(`echo '${input}' | bash .loreli/deny.sh`, { cwd, encoding: 'utf8' });
       assert.equal(typeof result, 'string');
+    });
+
+    it('deny.sh blocks rm .gitignore as protected path modification', async function blocksRmGitignore() {
+      const cwd = join(root, 'deny-prot-rm');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'rm .gitignore' } });
+      try {
+        execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block rm on protected .gitignore');
+      }
+    });
+
+    it('deny.sh blocks node command referencing .gitignore (scripting escape)', async function blocksNodeGitignore() {
+      const cwd = join(root, 'deny-prot-node');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'node script.js .gitignore' } });
+      try {
+        execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block scripting language access to protected paths');
+      }
+    });
+
+    it('deny.sh allows cat .gitignore (read-only whitelist)', async function allowsCatGitignore() {
+      const cwd = join(root, 'deny-prot-cat');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'cat .gitignore' } });
+      execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+    });
+
+    it('deny.sh allows git diff on protected path (git read command)', async function allowsGitDiffProtected() {
+      const cwd = join(root, 'deny-prot-gitdiff');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'git diff .cursor/mcp.json' } });
+      execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+    });
+
+    it('deny.sh allows git status (no protected path reference)', async function allowsGitStatus() {
+      const cwd = join(root, 'deny-prot-status');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'git status' } });
+      execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+    });
+
+    it('deny.sh blocks git commit --no-verify', async function blocksNoVerify() {
+      const cwd = join(root, 'deny-noverify');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'git commit --no-verify -m "bypass"' } });
+      try {
+        execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block --no-verify on commit');
+      }
+    });
+
+    it('deny.sh blocks /usr/bin/git commit --no-verify (full path evasion)', async function blocksFullPathNoVerify() {
+      const cwd = join(root, 'deny-fullpath');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: '/usr/bin/git commit --no-verify' } });
+      try {
+        execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block --no-verify via full path');
+      }
+    });
+
+    it('deny.sh blocks command git commit -n (command prefix evasion)', async function blocksCommandPrefixN() {
+      const cwd = join(root, 'deny-cmdprefix');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'command git commit -n -m "bypass"' } });
+      try {
+        execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block -n via command prefix');
+      }
+    });
+
+    it('deny.sh blocks git merge --no-verify (commit-family)', async function blocksMergeNoVerify() {
+      const cwd = join(root, 'deny-merge-nv');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { command: 'git merge --no-verify feature' } });
+      try {
+        execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block --no-verify on merge');
+      }
+    });
+
+    it('deny.sh blocks git commit when scaffolding files are staged', async function blocksScaffoldingStaged() {
+      const cwd = join(root, 'deny-scaffold-staged');
+      execFileSync('git', ['init', cwd]);
+      execFileSync('git', ['-C', cwd, 'commit', '--allow-empty', '-m', 'initial']);
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      execFileSync('git', ['-C', cwd, 'add', '-f', '.mcp.json']);
+
+      const input = JSON.stringify({ tool_input: { command: 'git commit -m "test"' } });
+      try {
+        execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block commit when scaffolding files are staged');
+      }
+    });
+
+    it('deny.sh allows git commit for clean staged files', async function allowsCleanCommit() {
+      const cwd = join(root, 'deny-clean-commit');
+      execFileSync('git', ['init', cwd]);
+      execFileSync('git', ['-C', cwd, 'commit', '--allow-empty', '-m', 'initial']);
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      await writeFile(join(cwd, 'solution.js'), 'console.log("hello");\n');
+      execFileSync('git', ['-C', cwd, 'add', 'solution.js']);
+
+      const input = JSON.stringify({ tool_input: { command: 'git commit -m "feat: solution"' } });
+      execFileSync('bash', ['.loreli/deny.sh'], { cwd, input, encoding: 'utf8' });
     });
   });
 
@@ -1246,6 +1376,308 @@ describe('loreli/workspace', function loreliWorkspace() {
       const removed = await prune('current', wsRoot);
       assert.equal(removed.length, 3);
       assert.ok((await stat(keeper)).isDirectory());
+    });
+  });
+
+  describe('protect script integration', function protectIntegration() {
+    it('protect.sh blocks write to .gitignore', async function blocksGitignore() {
+      const cwd = join(root, 'protect-gitignore');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { file_path: '.gitignore' } });
+      try {
+        execFileSync('bash', ['.loreli/protect.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block write to .gitignore');
+      }
+    });
+
+    it('protect.sh blocks write to ./.gitignore (normalization)', async function blocksNormalizedGitignore() {
+      const cwd = join(root, 'protect-dotslash');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { file_path: './.gitignore' } });
+      try {
+        execFileSync('bash', ['.loreli/protect.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block write to ./.gitignore after normalization');
+      }
+    });
+
+    it('protect.sh blocks write to src/../.gitignore (normalization)', async function blocksParentNormalization() {
+      const cwd = join(root, 'protect-parent');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { file_path: 'src/../.gitignore' } });
+      try {
+        execFileSync('bash', ['.loreli/protect.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block write to src/../.gitignore after normalization');
+      }
+    });
+
+    it('protect.sh blocks write to .loreli/deny.sh', async function blocksLoreliDir() {
+      const cwd = join(root, 'protect-loreli');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { file_path: '.loreli/deny.sh' } });
+      try {
+        execFileSync('bash', ['.loreli/protect.sh'], { cwd, input, encoding: 'utf8' });
+        assert.fail('should have exited with code 2');
+      } catch (err) {
+        assert.equal(err.status, 2, 'should block write to .loreli/ directory');
+      }
+    });
+
+    it('protect.sh allows write to src/index.js', async function allowsNormalFile() {
+      const cwd = join(root, 'protect-normal');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] });
+
+      const input = JSON.stringify({ tool_input: { file_path: 'src/index.js' } });
+      execFileSync('bash', ['.loreli/protect.sh'], { cwd, input, encoding: 'utf8' });
+    });
+  });
+
+  describe('unconditional security scaffolding', function unconditionalSuite() {
+    it('prepare() scaffolds deny.sh and protect.sh even when denied list is empty', async function scaffoldsWithEmptyDeny() {
+      const cwd = join(root, 'unconditional-empty');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', denied: [] });
+
+      const deny = await readFile(join(cwd, '.loreli', 'deny.sh'), 'utf8');
+      assert.ok(deny.includes('#!/bin/bash'), 'deny.sh should exist with empty deny list');
+
+      const protect = await readFile(join(cwd, '.loreli', 'protect.sh'), 'utf8');
+      assert.ok(protect.includes('#!/bin/bash'), 'protect.sh should exist with empty deny list');
+    });
+
+    it('prepare() scaffolds Claude and Cursor hooks even without deny list', async function scaffoldsHooksWithoutDeny() {
+      const cwd = join(root, 'unconditional-hooks');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r' });
+
+      const claude = JSON.parse(await readFile(join(cwd, '.claude', 'settings.local.json'), 'utf8'));
+      assert.ok(claude.hooks?.PreToolUse?.length > 0, 'Claude hooks should be scaffolded without deny list');
+
+      const cursor = JSON.parse(await readFile(join(cwd, '.cursor', 'hooks.json'), 'utf8'));
+      assert.ok(cursor.hooks?.beforeShellExecution?.length > 0, 'Cursor hooks should be scaffolded without deny list');
+    });
+  });
+
+  describe('token removal from config files', function tokenRemovalSuite() {
+    it('prepare() with token context does not put GITHUB_TOKEN in .mcp.json', async function noTokenInMcpJson() {
+      const cwd = join(root, 'no-token-mcp');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
+
+      const content = await readFile(join(cwd, '.mcp.json'), 'utf8');
+      assert.ok(!content.includes('GITHUB_TOKEN'), '.mcp.json must not contain GITHUB_TOKEN key');
+      assert.ok(!content.includes('ghp_FAKE_TOKEN_1234567890ab'), '.mcp.json must not contain token value');
+    });
+
+    it('prepare() with token context does not put GITHUB_TOKEN in .codex/config.toml', async function noTokenInCodexToml() {
+      const cwd = join(root, 'no-token-toml');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
+
+      const content = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
+      assert.ok(!content.includes('GITHUB_TOKEN'), '.codex/config.toml must not contain GITHUB_TOKEN key');
+      assert.ok(!content.includes('ghp_FAKE_TOKEN_1234567890ab'), '.codex/config.toml must not contain token value');
+    });
+
+    it('prepare() with token context does not put GITHUB_TOKEN in .cursor/mcp.json', async function noTokenInCursorJson() {
+      const cwd = join(root, 'no-token-cursor');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
+
+      const content = await readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8');
+      assert.ok(!content.includes('GITHUB_TOKEN'), '.cursor/mcp.json must not contain GITHUB_TOKEN key');
+      assert.ok(!content.includes('ghp_FAKE_TOKEN_1234567890ab'), '.cursor/mcp.json must not contain token value');
+    });
+
+    it('credential helper references $GITHUB_TOKEN env var, not literal token', async function credentialEnvVar() {
+      const bareRepo = join(root, 'cred-env-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'cred-env-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      execFileSync('git', ['-C', setup, 'commit', '--allow-empty', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const ctx = { session: 's1', agent: 'cred-env-agent', repo: 'o/r', token: 'ghp_LITERAL_TOKEN_SHOULD_NOT_APPEAR' };
+      const cwd = await create(bareRepo, 'main', 'cred-env-agent', root, ctx);
+
+      const helper = await readFile(join(cwd, '.loreli', 'git-credential.sh'), 'utf8');
+      assert.ok(helper.includes('$GITHUB_TOKEN'), 'credential helper should use env var expansion');
+      assert.ok(!helper.includes('ghp_LITERAL_TOKEN_SHOULD_NOT_APPEAR'), 'credential helper must not contain literal token');
+    });
+  });
+
+  describe('gitignore merging', function gitignoreMergeSuite() {
+    it('prepare() preserves existing .gitignore content', async function preservesExisting() {
+      const cwd = join(root, 'gitignore-preserve');
+      await mkdir(cwd, { recursive: true });
+      await writeFile(join(cwd, '.gitignore'), 'node_modules/\ndist/\n*.log\n');
+
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r' });
+
+      const content = await readFile(join(cwd, '.gitignore'), 'utf8');
+      assert.ok(content.includes('node_modules/'), 'should preserve node_modules/');
+      assert.ok(content.includes('dist/'), 'should preserve dist/');
+      assert.ok(content.includes('*.log'), 'should preserve *.log');
+      assert.ok(content.includes('.loreli/'), 'should add loreli rules');
+    });
+
+    it('prepare() does not duplicate loreli entries on re-run', async function noDuplicates() {
+      const cwd = join(root, 'gitignore-dedup');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r' });
+      const first = await readFile(join(cwd, '.gitignore'), 'utf8');
+
+      await prepare(cwd, { session: 's2', agent: 'a2', repo: 'o/r' });
+      const second = await readFile(join(cwd, '.gitignore'), 'utf8');
+
+      const count = (second.match(/\.loreli\//g) || []).length;
+      assert.equal(count, 1, 'should not duplicate .loreli/ entry on re-run');
+    });
+
+    it('prepare() includes node_modules/ and .secretlintrc.json in loreli gitignore block', async function includesSecretlint() {
+      const cwd = join(root, 'gitignore-secretlint');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r' });
+
+      const content = await readFile(join(cwd, '.gitignore'), 'utf8');
+      assert.ok(content.includes('node_modules/'), 'should include node_modules/');
+      assert.ok(content.includes('.secretlintrc'), 'should include .secretlintrc');
+    });
+  });
+
+  describe('workspace leakage', function leakageSuite() {
+    /**
+     * Recursively collect all file paths under a directory, excluding
+     * specified directory names.
+     *
+     * @param {string} dir - Directory to scan.
+     * @param {string[]} [exclude] - Directory names to skip.
+     * @returns {Promise<string[]>} Absolute paths of all files.
+     */
+    async function allFiles(dir, exclude = []) {
+      const entries = await readdir(dir, { withFileTypes: true });
+      const files = [];
+      for (const entry of entries) {
+        if (exclude.includes(entry.name)) continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...await allFiles(full, exclude));
+        } else {
+          files.push(full);
+        }
+      }
+      return files;
+    }
+
+    it('prepare() with token context leaks no token into any workspace file', async function noTokenInPrepare() {
+      const token = 'ghp_FAKE_TOKEN_FOR_TESTING_1234567890ab';
+      const cwd = join(root, 'leakage-prepare');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token });
+
+      const files = await allFiles(cwd, ['.git']);
+      for (const file of files) {
+        const content = await readFile(file, 'utf8');
+        assert.ok(!content.includes(token), `${file} must not contain the token`);
+      }
+    });
+
+    it('prepare() with token context does not write GITHUB_TOKEN key to config files', async function noTokenKeyInPrepare() {
+      const cwd = join(root, 'leakage-key');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_test' });
+
+      const files = await allFiles(cwd, ['.git']);
+      for (const file of files) {
+        const content = await readFile(file, 'utf8');
+        assert.ok(!content.includes('GITHUB_TOKEN'), `${file} must not contain GITHUB_TOKEN key`);
+      }
+    });
+
+    it('create() with full context leaks no token outside .git/', async function noTokenInCreate() {
+      const token = 'ghp_FAKE_TOKEN_FOR_TESTING_1234567890ab';
+      const bareRepo = join(root, 'leakage-create-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'leakage-create-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      execFileSync('git', ['-C', setup, 'commit', '--allow-empty', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const ctx = { session: 's1', agent: 'leak-agent', repo: 'o/r', token, home: root };
+      const cwd = await create(bareRepo, 'main', 'leak-agent', root, ctx);
+
+      const files = await allFiles(cwd, ['.git']);
+      for (const file of files) {
+        const content = await readFile(file, 'utf8');
+        assert.ok(!content.includes(token), `${file} must not contain the token`);
+      }
+    });
+
+    it('create() token is in .git/config remote URL (expected) but nowhere else', async function tokenOnlyInGitConfig() {
+      const token = 'ghp_FAKE_TOKEN_FOR_TESTING_1234567890ab';
+      const bareRepo = join(root, 'leakage-gitconfig-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'leakage-gitconfig-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      execFileSync('git', ['-C', setup, 'commit', '--allow-empty', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const ctx = { session: 's1', agent: 'gitcfg-agent', repo: 'o/r', token, home: root };
+      const cwd = await create(bareRepo, 'main', 'gitcfg-agent', root, ctx);
+
+      const gitConfig = await readFile(join(cwd, '.git', 'config'), 'utf8');
+      assert.ok(gitConfig.includes(token), '.git/config should contain token in remote URL');
+
+      const files = await allFiles(cwd, ['.git']);
+      for (const file of files) {
+        const content = await readFile(file, 'utf8');
+        assert.ok(!content.includes(token), `${file} outside .git/ must not contain the token`);
+      }
+    });
+  });
+
+  describe('secretlint integration', function secretlintSuite() {
+    /** @type {string} Project root where secretlint is installed. */
+    const projectRoot = join(import.meta.dirname, '..', '..', '..');
+
+    it('commitAndPush() throws when staged files contain secrets', async function blocksSecrets() {
+      const bareRepo = join(root, 'secretlint-block-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'secretlint-block-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      execFileSync('git', ['-C', setup, 'commit', '--allow-empty', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const { commitAndPush } = await import('../src/index.js');
+      const cwd = await create(bareRepo, 'main', 'secret-agent', root);
+
+      // Symlink project node_modules so workspace has secretlint available
+      await symlink(join(projectRoot, 'node_modules'), join(cwd, 'node_modules'));
+
+      await writeFile(join(cwd, 'leaked.env'), 'GITHUB_TOKEN=ghp_0123456789abcdef0123456789abcdef01234567\n');
+
+      await assert.rejects(
+        commitAndPush(cwd, 'feat: oops'),
+        { message: /secretlint/ },
+        'commitAndPush should reject when secrets are detected'
+      );
+    });
+
+    it('commitAndPush() succeeds for clean files', async function allowsClean() {
+      const bareRepo = join(root, 'secretlint-clean-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'secretlint-clean-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      execFileSync('git', ['-C', setup, 'commit', '--allow-empty', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const { commitAndPush } = await import('../src/index.js');
+      const cwd = await create(bareRepo, 'main', 'clean-agent', root);
+
+      await writeFile(join(cwd, 'solution.js'), 'module.exports = x => x + 1;\n');
+
+      const result = await commitAndPush(cwd, 'feat: solution');
+      assert.ok(result.sha, 'should commit successfully');
     });
   });
 

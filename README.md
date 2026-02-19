@@ -386,6 +386,10 @@ agents:
   disallowedTools:         # CLI tools denied in agent workspaces
     - gh
     - curl
+prompts:
+  action: .loreli/action.md   # custom prompt for action agents (relative to repo root)
+  reviewer: .loreli/review.md # custom prompt for reviewer agents
+  planner: .loreli/planner.md # custom prompt for planner agents
 ```
 
 Config values are resolved through four layers (highest priority first):
@@ -398,6 +402,70 @@ flowchart LR
 ```
 
 See [packages/config/README.md](packages/config/README.md) for the full schema and API reference.
+
+## Custom Prompt Extensions
+
+Projects can inject custom instructions into agent prompts by setting `prompts.{role}` in `loreli.yml`. Each key maps to a role (`action`, `reviewer`, `planner`) and the value is a file path relative to the repository root. Loreli reads the file from the target repo (via the GitHub API) once per session and prepends its content to the rendered prompt — after the built-in autonomous preamble, before the role-specific template.
+
+This mechanism addresses a common need: different repositories have different coding standards, architectural constraints, or domain knowledge that agents should follow. Per-role prompts let you tailor instructions to each role — action agents might need coding standards and API constraints, while reviewers need quality gates and review checklists.
+
+### Setup
+
+Create prompt files in your repository — for example under `.loreli/`:
+
+```markdown
+<!-- .loreli/action.md -->
+<project-rules>
+
+- This project uses the internal Design System v3 — import components from `@acme/ds3`.
+- All API calls must go through the gateway at `https://api.internal.acme.com`.
+- Never use inline styles; use CSS modules exclusively.
+- Database migrations require a paired rollback script in `db/rollback/`.
+
+</project-rules>
+```
+
+```markdown
+<!-- .loreli/review.md -->
+<review-standards>
+
+- Every PR must have at least 90% test coverage on changed files.
+- Flag any direct database queries — all access must go through the ORM.
+- Reject PRs that introduce new `any` types in TypeScript.
+
+</review-standards>
+```
+
+Then reference them in `loreli.yml`:
+
+```yaml
+prompts:
+  action: .loreli/action.md
+  reviewer: .loreli/review.md
+  planner: .loreli/planner.md  # optional — omit roles that don't need custom prompts
+```
+
+After the next `start()`, each agent role receives only its own custom instructions at the top of its prompt, before the role-specific template content. Roles without a configured prompt file are unaffected.
+
+### How It Works
+
+The custom prompt flows through the same rendering pipeline as the autonomous preamble — `Workflow.render()` and `Workflow.renderFrom()` resolve `prompts.{role}` from config and prepend the content automatically. The injection order is:
+
+1. **Autonomous preamble** — built-in headless operation directives (always present)
+2. **Custom prompt** — role-specific project instructions from `prompts.{role}` (when configured)
+3. **Role template** — the action/planner/reviewer prompt
+
+The file is read once from GitHub when the first prompt for that role is rendered and cached for the remainder of the session. If the file is missing or unreadable, rendering continues normally without it — agents are never blocked by a missing custom prompt.
+
+### Guidelines
+
+The custom prompt is static text — it is not processed through Mustache templates. Tailor each role's prompt to its responsibilities:
+
+- **Action prompts**: coding standards, architecture constraints, API endpoints, forbidden patterns, required tooling, domain terminology
+- **Reviewer prompts**: quality gates, review checklists, coverage requirements, security policies, patterns to flag
+- **Planner prompts**: planning methodology, decomposition guidelines, estimation rules, scope constraints
+
+Wrap content in descriptive XML tags (e.g. `<project-rules>`, `<review-standards>`) so agents can clearly identify the boundary between project instructions and role instructions.
 
 ## Human In The Loop (HITL)
 

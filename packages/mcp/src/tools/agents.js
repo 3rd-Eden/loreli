@@ -252,7 +252,8 @@ export default {
           description: 'Operation: "list" or "check".',
           enum: ['list', 'check']
         },
-        name: { type: 'string', description: 'Agent identity name (required for single-agent check, omit for all).' }
+        name: { type: 'string', description: 'Agent identity name (required for single-agent check, omit for all).' },
+        lines: { type: 'number', description: 'Number of terminal output lines to capture per agent in "list" mode. Defaults to 40.' }
       },
       required: ['action']
     },
@@ -281,22 +282,34 @@ export default {
           return { content: [{ type: 'text', text: 'No agents registered.' }] };
         }
 
-        const lines = agents.map(function format([name, agent]) {
-          return [
+        const captureLines = args.lines ?? 40;
+        const parts = [];
+        parts.push('Name | Theme | Faction | Provider | Role | State');
+
+        for (const [name, agent] of agents) {
+          parts.push([
             name,
             agent.identity?.theme ?? 'unknown',
             agent.identity?.faction ?? 'unknown',
             agent.identity?.provider ?? 'unknown',
             agent.role ?? 'unknown',
             agent.state ?? 'unknown'
-          ].join(' | ');
-        });
+          ].join(' | '));
+
+          try {
+            if (typeof agent.capture === 'function') {
+              const output = (await agent.capture(captureLines))?.trim();
+              if (output) {
+                parts.push(`  Terminal:\n${output.split('\n').map(function indent(l) { return `    ${l}`; }).join('\n')}`);
+              } else {
+                parts.push('  Terminal: (no output)');
+              }
+            }
+          } catch { parts.push('  Terminal: (unavailable)'); }
+        }
 
         return {
-          content: [{
-            type: 'text',
-            text: `Name | Theme | Faction | Provider | Role | State\n${lines.join('\n')}`
-          }]
+          content: [{ type: 'text', text: parts.join('\n') }]
         };
       }
 

@@ -201,6 +201,14 @@ export function validate(raw) {
     if (typeof raw.cleanup.autoprune === 'boolean') out.cleanup.autoprune = raw.cleanup.autoprune;
   }
 
+  if (raw.prompts && typeof raw.prompts === 'object') {
+    const prompts = {};
+    for (const role of ['action', 'reviewer', 'planner']) {
+      if (typeof raw.prompts[role] === 'string') prompts[role] = raw.prompts[role];
+    }
+    if (Object.keys(prompts).length) out.prompts = prompts;
+  }
+
   if (raw.github && typeof raw.github === 'object') {
     out.github = {};
     if (typeof raw.github.token === 'string') out.github.token = raw.github.token;

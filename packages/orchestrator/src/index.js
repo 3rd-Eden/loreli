@@ -1,4 +1,5 @@
 import { rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { Factory, Session } from 'loreli/agent';
 import { prepare } from 'loreli/workspace';
@@ -100,6 +101,9 @@ export class Orchestrator extends EventEmitter {
 
     /** @type {Map<string, string>} Last known activity timestamp per agent. */
     this._lastActivity = new Map();
+
+    /** @type {Map<string, string>} MD5 hash of last captured pane output per agent for tmux-based activity detection. */
+    this._lastPaneHash = new Map();
 
     /** @type {NodeJS.Timeout|null} Reactor polling interval handle. */
     this._watchHandle = null;
@@ -376,6 +380,7 @@ export class Orchestrator extends EventEmitter {
 
     this.agents.delete(name);
     this._lastActivity.delete(name);
+    this._lastPaneHash.delete(name);
     this._removed.add(name);
     this.identityRegistry.release(agent.identity);
     log.info(`agent shut down: ${name}`);
@@ -417,6 +422,7 @@ export class Orchestrator extends EventEmitter {
 
     this.agents.delete(name);
     this._lastActivity.delete(name);
+    this._lastPaneHash.delete(name);
     this._removed.add(name);
     this.identityRegistry.release(agent.identity);
 
@@ -506,6 +512,33 @@ export class Orchestrator extends EventEmitter {
   }
 
   /**
+   * Check whether an agent's tmux pane has new output since the last
+   * check. When output changes, the agent is provably active — update
+   * `_lastActivity` and return `true`. This is the ground truth signal
+   * that feeds into `health()` and, transitively, the proof-of-life
+   * responder.
+   *
+   * @param {string} name - Agent identity name.
+   * @returns {Promise<boolean>} True when pane output changed (agent is active).
+   */
+  async refresh(name) {
+    const agent = this.agents.get(name);
+    if (!agent?.capture) return false;
+
+    try {
+      const output = await agent.capture(50);
+      const digest = createHash('md5').update(output ?? '').digest('hex');
+      const prev = this._lastPaneHash.get(name);
+      this._lastPaneHash.set(name, digest);
+      if (prev && prev !== digest) {
+        this._lastActivity.set(name, new Date().toISOString());
+        return true;
+      }
+      return false;
+    } catch { return false; }
+  }
+
+  /**
    * Lightweight internal LLM call for workflow decisions.
    *
    * Uses the MCP host's createMessage API when available. Returns null
@@ -552,6 +585,11 @@ export class Orchestrator extends EventEmitter {
 
     const output = await agent.capture().catch(function noop() { return ''; });
     const outputLength = output.length;
+
+    // Local proof-of-life: check tmux pane for real activity before
+    // declaring staleness. Agent-side MCP tool calls don't update
+    // _lastActivity, but they DO produce terminal output.
+    await this.refresh(name);
 
     const lastTs = this._lastActivity.get(name);
     if (lastTs) {
@@ -938,6 +976,7 @@ export class Orchestrator extends EventEmitter {
           if (elapsed > stallTimeout * 3) {
             self.agents.delete(name);
             self._lastActivity.delete(name);
+            self._lastPaneHash.delete(name);
             log.info(`stall: cleaned up dormant agent ${name}`);
           }
           continue;
@@ -945,6 +984,11 @@ export class Orchestrator extends EventEmitter {
 
         const last = self._lastActivity.get(name);
         if (!last) continue;
+
+        // Local proof-of-life: check tmux pane for real activity
+        // before escalating. If output changed, _lastActivity is
+        // now current and the tier checks naturally skip.
+        if (await self.refresh(name)) continue;
 
         const elapsed = now - new Date(last).getTime();
 

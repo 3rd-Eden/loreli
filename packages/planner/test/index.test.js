@@ -1984,6 +1984,34 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.ok(result.includes('planning agent'));
     });
 
+    it('contains autonomous-mode directives prohibiting interactive behavior', async function autonomousMode() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const workflow = new PlannerWorkflow(orch, null);
+      const rendered = await workflow.render({
+        name: 'soundwave-0',
+        repo: 'owner/repo',
+        faction: 'decepticon',
+        provider: 'anthropic',
+        objective: 'Build auth',
+        plan: true
+      });
+
+      const lower = rendered.toLowerCase();
+
+      assert.ok(lower.includes('autonomous'),
+        'prompt must declare the agent runs autonomously');
+      assert.ok(lower.includes('never ask') || lower.includes('do not ask'),
+        'prompt must prohibit asking clarifying questions');
+      assert.ok(lower.includes('headless') || lower.includes('non-interactive') || lower.includes('no human'),
+        'prompt must explain there is no human to respond');
+      assert.ok(lower.includes('default') || lower.includes('best judgment'),
+        'prompt must instruct the agent to use defaults or best judgment');
+    });
+
     it('renders planner template with revise variables', async function rendersRevision() {
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,

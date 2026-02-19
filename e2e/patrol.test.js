@@ -65,7 +65,7 @@ describe('E2E: reactive auto-spawn (patrol)', function patrol() {
     });
 
     assert.ok(!result.isError, `start failed: ${result.content?.[0]?.text}`);
-    assert.ok(result.content[0].text.includes('Bootstrapped'));
+    assert.ok(result.content[0].text.includes('Started'));
   });
 
   // ── Trigger: create issue (simulating a human on github.com) ──

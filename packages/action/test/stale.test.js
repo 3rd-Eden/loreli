@@ -67,7 +67,7 @@ function stubHub(opts = {}) {
   };
 }
 
-describe('ActionWorkflow', { concurrency: 1 }, function actionStaleSuite() {
+describe('ActionWorkflow', function actionStaleSuite() {
   describe('#_stale()', function staleSuite() {
 
     it('returns true for a local agent that is dormant', function localDormant() {
@@ -212,6 +212,157 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionStaleSuite() {
 
       const result = await wf._checkForeignClaim('owner/repo', 5, 'optimus-0');
       assert.equal(result, 'release', 'should allow release when own request timed out');
+    });
+  });
+
+  describe('#claimant() restart marker', function claimantRestartSuite() {
+
+    it('returns null after a restart marker', async function nullAfterRestart() {
+      const orch = stubOrch();
+      const hub = stubHub({
+        comments: {
+          10: [
+            { body: mark('claim', { agent: 'megatron-0' }) },
+            { body: mark('restart', { agent: 'megatron-0' }) }
+          ]
+        }
+      });
+      const wf = new ActionWorkflow(orch, hub);
+      const result = await wf.claimant('owner/repo', 10);
+      assert.equal(result, null, 'restart marker should clear the claim');
+    });
+
+    it('returns latest claimant when claim follows restart', async function reclaimAfterRestart() {
+      const orch = stubOrch();
+      const hub = stubHub({
+        comments: {
+          10: [
+            { body: mark('claim', { agent: 'megatron-0' }) },
+            { body: mark('restart', { agent: 'megatron-0' }) },
+            { body: mark('claim', { agent: 'soundwave-0' }) }
+          ]
+        }
+      });
+      const wf = new ActionWorkflow(orch, hub);
+      const result = await wf.claimant('owner/repo', 10);
+      assert.equal(result, 'soundwave-0', 'new claim after restart should be the claimant');
+    });
+  });
+
+  describe('#_dispatch() circuit breaker', function circuitBreakerSuite() {
+
+    it('resets count after restart marker', async function resetAfterRestart() {
+      const orch = stubOrch([
+        { identity: { name: 'act-0', provider: 'openai', claim() { return 'Claimed'; }, labels() { return ['loreli']; } }, role: 'action', state: 'spawned', send() {}, spawn() {} }
+      ]);
+      orch.storage = { home: '/tmp/test' };
+      orch.activity = function activity() {};
+
+      const hub = stubHub({
+        issues: [{ number: 10, title: 'Test', body: '', labels: ['loreli'] }],
+        comments: {
+          10: [
+            { body: mark('claim', { agent: 'old-0' }) },
+            { body: mark('release', { agent: 'old-0' }) },
+            { body: mark('claim', { agent: 'old-1' }) },
+            { body: mark('release', { agent: 'old-1' }) },
+            { body: mark('claim', { agent: 'old-2' }) },
+            { body: mark('release', { agent: 'old-2' }) },
+            { body: mark('restart', { agent: 'old-2' }) }
+          ]
+        }
+      });
+      // claimant returns null due to restart → unclaimed
+      // circuit breaker counts 0 releases after restart marker
+
+      const wf = new ActionWorkflow(orch, hub);
+      // Override claimFirst to always win
+      wf.claimFirst = async function claimFirst() { return true; };
+      wf.saveTask = async function saveTask() {};
+      wf.render = async function render() { return 'prompt'; };
+
+      await wf._dispatch('owner/repo');
+
+      // If the circuit breaker tripped, it would have labeled instead
+      // of dispatching. Check that no blocked label was applied.
+      const blocked = hub.posted.find(function isBlock(p) {
+        return has(p.body, 'circuit-breaker');
+      });
+      assert.equal(blocked, undefined,
+        'circuit breaker should NOT trip — restart marker resets the count');
+    });
+
+    it('resets count after own escalation comment', async function resetAfterEscalation() {
+      const orch = stubOrch([
+        { identity: { name: 'act-0', provider: 'openai', claim() { return 'Claimed'; }, labels() { return ['loreli']; } }, role: 'action', state: 'spawned', send() {}, spawn() {} }
+      ]);
+      orch.storage = { home: '/tmp/test' };
+      orch.activity = function activity() {};
+
+      const hub = stubHub({
+        issues: [{ number: 10, title: 'Test', body: '', labels: ['loreli'] }],
+        comments: {
+          10: [
+            { body: mark('claim', { agent: 'old-0' }) },
+            { body: mark('release', { agent: 'old-0' }) },
+            { body: mark('claim', { agent: 'old-1' }) },
+            { body: mark('release', { agent: 'old-1' }) },
+            { body: mark('claim', { agent: 'old-2' }) },
+            { body: mark('release', { agent: 'old-2' }) },
+            { body: mark('circuit-breaker', { releases: '3' }) }
+          ]
+        }
+      });
+
+      const wf = new ActionWorkflow(orch, hub);
+      wf.claimFirst = async function claimFirst() { return true; };
+      wf.saveTask = async function saveTask() {};
+      wf.render = async function render() { return 'prompt'; };
+
+      await wf._dispatch('owner/repo');
+
+      const blocked = hub.posted.find(function isBlock(p) {
+        return has(p.body, 'circuit-breaker');
+      });
+      assert.equal(blocked, undefined,
+        'circuit breaker should NOT trip — escalation comment resets the count');
+    });
+
+    it('still trips for releases after reset', async function tripsAfterReset() {
+      const orch = stubOrch([
+        { identity: { name: 'act-0', provider: 'openai', claim() { return 'Claimed'; }, labels() { return ['loreli']; } }, role: 'action', state: 'spawned', send() {}, spawn() {} }
+      ]);
+      orch.clientIdentity = { name: 'Loreli', provider: 'loreli' };
+      orch.storage = { home: '/tmp/test' };
+      orch.activity = function activity() {};
+
+      const hub = stubHub({
+        issues: [{ number: 10, title: 'Test', body: '', labels: ['loreli'] }],
+        comments: {
+          10: [
+            { body: mark('circuit-breaker', { releases: '3' }) },
+            { body: mark('claim', { agent: 'new-0' }) },
+            { body: mark('release', { agent: 'new-0' }) },
+            { body: mark('claim', { agent: 'new-1' }) },
+            { body: mark('release', { agent: 'new-1' }) },
+            { body: mark('claim', { agent: 'new-2' }) },
+            { body: mark('release', { agent: 'new-2' }) }
+          ]
+        }
+      });
+
+      hub.ensure = async function ensure() { return []; };
+      hub.label = async function label() {};
+
+      const wf = new ActionWorkflow(orch, hub);
+
+      await wf._dispatch('owner/repo');
+
+      const tripped = hub.posted.find(function isCb(p) {
+        return has(p.body, 'circuit-breaker');
+      });
+      assert.ok(tripped,
+        'circuit breaker should trip — 3 new releases after the last reset');
     });
   });
 });

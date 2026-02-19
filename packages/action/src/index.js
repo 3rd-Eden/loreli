@@ -76,9 +76,8 @@ export class ActionWorkflow extends Workflow {
   /**
    * Evaluate a foreign claim through the proof-of-life protocol.
    *
-   * Checks GitHub activity and existing proof-of-life markers to
-   * determine whether the foreign claim should be left alone, has a
-   * pending request, or can be released.
+   * Delegates to the base Workflow `check()` method which implements
+   * the unified, status-aware PoL gate.
    *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} number - Issue number.
@@ -86,37 +85,7 @@ export class ActionWorkflow extends Workflow {
    * @returns {Promise<string>} 'active'|'requested'|'pending'|'release'.
    */
   async _checkForeignClaim(repo, number, agent) {
-    const timeout = this.orchestrator.cfg?.get?.('proofOfLife.timeout') ?? 300000;
-    const orch = this.orchestrator.sessionId;
-
-    // Check for a request from THIS orchestrator first
-    const ours = await this.findProofOfLifeRequest(repo, number, agent, orch);
-    if (ours) {
-      const response = await this.findAliveResponse(repo, number, agent, Number(ours.ts));
-      if (response) return 'active';
-      if (Date.now() - Number(ours.ts) > timeout) return 'release';
-      return 'pending';
-    }
-
-    // Check for ANY request (possibly from a dead orchestrator)
-    const any = await this.findProofOfLifeRequest(repo, number, agent);
-    if (any) {
-      const response = await this.findAliveResponse(repo, number, agent, Number(any.ts));
-      if (response) return 'active';
-      // Expired request from a different orchestrator — post our own
-      if (Date.now() - Number(any.ts) > timeout) {
-        await this.requestProofOfLife(repo, number, agent);
-        return 'requested';
-      }
-      return 'pending';
-    }
-
-    // No request exists — check if claim has recent activity
-    const recent = await this.hasRecentActivity(repo, number, timeout);
-    if (recent) return 'active';
-
-    await this.requestProofOfLife(repo, number, agent);
-    return 'requested';
+    return this.check(repo, number, agent);
   }
 
   /**
@@ -252,11 +221,21 @@ export class ActionWorkflow extends Workflow {
         const issue = unclaimed[i];
         const agent = available[i];
 
-        // Circuit breaker: count release markers to detect re-claim loops.
-        // After maxClaims releases, the issue is presumed impossible and
-        // escalated to HITL instead of dispatching another agent.
+        // Circuit breaker: count release markers since the last reset point
+        // (circuit-breaker escalation or system restart marker). After
+        // maxClaims releases, the issue is escalated to HITL. The high-
+        // water mark ensures that human label removal and system restarts
+        // reset the counter without needing a separate reset mechanism.
         const comments = await this.hub.comments(repo, issue.number);
-        const releases = comments.filter(function isRelease(c) { return has(c.body, 'release'); }).length;
+        let gateIdx = -1;
+        for (let j = comments.length - 1; j >= 0; j--) {
+          if (has(comments[j].body, 'circuit-breaker') || has(comments[j].body, 'restart')) {
+            gateIdx = j;
+            break;
+          }
+        }
+        const releases = comments.slice(gateIdx + 1)
+          .filter(function isRelease(c) { return has(c.body, 'release'); }).length;
         if (releases >= maxClaims) {
           log.warn(`circuit-breaker: issue #${issue.number} released ${releases} times — escalating to HITL`);
           try {
@@ -269,8 +248,9 @@ export class ActionWorkflow extends Workflow {
             const mentions = reviewers.length
               ? reviewers.map(function mention(r) { return `@${r}`; }).join(' ') + ' '
               : '';
+            const cbMarker = mark('circuit-breaker', { releases: String(releases) });
             await this.hub.as(this.orchestrator.clientIdentity, 'orchestrator')
-              .comment(repo, issue.number, `${mentions}This issue has been claimed and released ${releases} times without completion. Human attention required.`);
+              .comment(repo, issue.number, `${cbMarker}\n${mentions}### Circuit breaker tripped\n\nThis issue has been claimed and released ${releases} times without a successful PR. Loreli has paused automatic retries to prevent further token waste.\n\n**What happened:**\nLoreli assigned an agent to this issue ${releases} times. Each attempt ended with the agent releasing the issue — either because the work could not be completed, the PR received changes-requested feedback from a reviewer and the action agent was no longer available, or an unrecoverable error occurred.\n\n**To resolve:**\n1. Check the closed PRs linked to this issue for patterns in the agent failures\n2. Review the issue description — it may be ambiguous, underspecified, or infeasible for an AI agent\n3. Update the issue with clearer acceptance criteria or a simpler scope if needed\n4. Remove the \`loreli:blocked\` label from this issue — Loreli will automatically retry with a fresh agent\n5. If this issue should not be automated, close it instead`);
           } catch (err) { log.warn(`circuit-breaker: HITL escalation failed for #${issue.number}: ${err.message}`); }
           continue;
         }
@@ -379,7 +359,7 @@ export class ActionWorkflow extends Workflow {
       if (has(c.body, 'claim')) {
         agent = parse(c.body, 'claim')?.agent ?? c.author;
       }
-      if (has(c.body, 'release')) {
+      if (has(c.body, 'release') || has(c.body, 'restart')) {
         agent = null;
       }
     }

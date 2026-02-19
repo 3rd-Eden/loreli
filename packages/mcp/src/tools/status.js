@@ -39,6 +39,17 @@ export default {
 
       for (const [name, agent] of agents) {
         lines.push(`  ${name} | ${agent.role ?? '?'} | ${agent.state ?? '?'} | ${agent.identity?.provider ?? '?'}`);
+
+        try {
+          if (typeof agent.capture === 'function') {
+            const output = (await agent.capture(20))?.trim();
+            if (output) {
+              lines.push(`  Terminal:\n${output.split('\n').map(function indent(l) { return `    ${l}`; }).join('\n')}`);
+            } else {
+              lines.push('  Terminal: (no output)');
+            }
+          }
+        } catch { lines.push('  Terminal: (unavailable)'); }
       }
 
       // --- Live GitHub data (only if hub is available) ---

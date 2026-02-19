@@ -88,43 +88,16 @@ export class ReviewWorkflow extends Workflow {
    * Check whether a foreign reviewer (not in this orchestrator's agent
    * map) is still alive via the proof-of-life comment protocol.
    *
+   * Delegates to the base Workflow `check()` method which implements
+   * the unified, status-aware PoL gate.
+   *
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} prNum - PR number.
    * @param {object} tracking - Watched PR tracking object.
    * @returns {Promise<string>} 'active'|'requested'|'pending'|'release'.
    */
   async _checkForeignReviewer(repo, prNum, tracking) {
-    const timeout = this.orchestrator.cfg?.get?.('proofOfLife.timeout') ?? 300000;
-    const agent = tracking.reviewer;
-    const orch = this.orchestrator.sessionId;
-
-    // Check for a request from THIS orchestrator first
-    const ours = await this.findProofOfLifeRequest(repo, prNum, agent, orch);
-    if (ours) {
-      const response = await this.findAliveResponse(repo, prNum, agent, Number(ours.ts));
-      if (response) return 'active';
-      if (Date.now() - Number(ours.ts) > timeout) return 'release';
-      return 'pending';
-    }
-
-    // Check for ANY request (possibly from a dead orchestrator)
-    const any = await this.findProofOfLifeRequest(repo, prNum, agent);
-    if (any) {
-      const response = await this.findAliveResponse(repo, prNum, agent, Number(any.ts));
-      if (response) return 'active';
-      // Expired request from a different orchestrator — post our own
-      if (Date.now() - Number(any.ts) > timeout) {
-        await this.requestProofOfLife(repo, prNum, agent);
-        return 'requested';
-      }
-      return 'pending';
-    }
-
-    const recent = await this.hasRecentActivity(repo, prNum, timeout);
-    if (recent) return 'active';
-
-    await this.requestProofOfLife(repo, prNum, agent);
-    return 'requested';
+    return this.check(repo, prNum, tracking.reviewer);
   }
 
   /**
@@ -420,11 +393,16 @@ export class ReviewWorkflow extends Workflow {
       const last = this.orchestrator._lastActivity.get(tracking.reviewer);
       const idle = last ? now - new Date(last).getTime() : 0;
       if (idle > stallTimeout) {
-        log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} stalled (${Math.round(idle / 1000)}s)`);
+        const verdict = await this.check(repo, prNum, tracking.reviewer);
+        if (verdict !== 'release') {
+          log.debug(`scan: reviewer ${tracking.reviewer} on PR #${prNum} idle but PoL: ${verdict}`);
+          continue;
+        }
+        log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} confirmed stalled via PoL`);
         this._evictedRounds.set(prNum, tracking.rounds);
         this._watched.delete(prNum);
         await this._releaseReviewer(repo, prNum, tracking.reviewer,
-          `Review claim released — reviewer \`${tracking.reviewer}\` idle for ${Math.round(idle / 1000)}s.`);
+          `Review claim released — reviewer \`${tracking.reviewer}\` confirmed stalled.`);
       }
     }
 
@@ -639,6 +617,89 @@ export class ReviewWorkflow extends Workflow {
     return dispatched;
   }
 
+  // ── Restart ─────────────────────────────────────────
+
+  /**
+   * Close a stale PR and release its linked issue when the action
+   * agent is dead. Posts a themed comment on the PR, closes it via
+   * hub.closePull(), posts a `restart` marker on the linked issue
+   * (resets the circuit breaker counter), removes blocking labels,
+   * and kills the assigned reviewer.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} prNum - Pull request number.
+   * @param {object} tracking - Tracked PR state from _watched.
+   * @returns {Promise<void>}
+   */
+  async _restartAction(repo, prNum, tracking) {
+    const identity = this.orchestrator.clientIdentity;
+
+    // Derive the linked issue number from the PR branch name.
+    // Convention: {agent}/issue-{N}
+    let issueNum = null;
+    try {
+      const pr = await this.hub.pull(repo, prNum);
+      const match = pr.head?.match(/\/issue-(\d+)$/);
+      if (match) issueNum = Number(match[1]);
+    } catch (err) {
+      log.warn(`_restartAction: failed to fetch PR #${prNum}: ${err.message}`);
+    }
+
+    // Post a themed comment on the PR before closing.
+    if (identity) {
+      try {
+        await this.hub.as(identity, 'orchestrator')
+          .comment(repo, prNum,
+            `**Restarting** — action agent \`${tracking.agent}\` is no longer available. ` +
+            'Closing this PR and releasing the linked issue for re-dispatch.');
+      } catch (err) {
+        log.warn(`_restartAction: comment failed on PR #${prNum}: ${err.message}`);
+      }
+    }
+
+    try {
+      await this.hub.closePull(repo, prNum);
+    } catch (err) {
+      log.warn(`_restartAction: closePull failed for PR #${prNum}: ${err.message}`);
+    }
+
+    // Post restart marker on the linked issue — claimant() treats
+    // this as a release, and the circuit breaker uses it as a high-
+    // water mark (releases before this point are ignored).
+    if (issueNum && identity) {
+      try {
+        const restartMarker = mark('restart', { agent: tracking.agent });
+        await this.hub.as(identity, 'orchestrator')
+          .comment(repo, issueNum, `${restartMarker}\nAction restarted — previous agent \`${tracking.agent}\` was unavailable.`);
+      } catch (err) {
+        log.warn(`_restartAction: restart marker failed on issue #${issueNum}: ${err.message}`);
+      }
+
+      // Remove blocking labels so dispatch can pick up the issue.
+      try {
+        await this.hub.unlabel(repo, issueNum, 'loreli:blocked');
+        await this.hub.unlabel(repo, issueNum, 'loreli:needs-attention');
+      } catch (err) {
+        log.warn(`_restartAction: unlabel failed on issue #${issueNum}: ${err.message}`);
+      }
+    }
+
+    this._watched.delete(prNum);
+    this._completed.add(prNum);
+
+    // Kill the reviewer — the PR is closed, no review needed.
+    if (tracking.reviewer && this.orchestrator.agents.has(tracking.reviewer)) {
+      try {
+        await this.orchestrator.kill(tracking.reviewer);
+      } catch (err) {
+        log.warn(`_restartAction: kill reviewer ${tracking.reviewer} failed: ${err.message}`);
+      }
+    }
+
+    log.info(`forward: restarted PR #${prNum} — action agent ${tracking.agent} is dead` +
+      (issueNum ? `, issue #${issueNum} released for re-dispatch` : ''));
+  }
+
   // ── Forward ───────────────────────────────────────────
 
   /**
@@ -691,7 +752,10 @@ export class ReviewWorkflow extends Workflow {
       }
 
       const agent = this.orchestrator.agents.get(tracking.agent);
-      if (!agent) continue;
+      if (!agent) {
+        await this._restartAction(repo, prNum, tracking);
+        continue;
+      }
 
       // One-shot agents go dormant after relay(). Respawn so they can
       // receive review feedback. The fresh tmux pane picks up the

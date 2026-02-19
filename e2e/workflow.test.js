@@ -92,7 +92,7 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
       });
 
       assert.ok(!result.isError, `start failed: ${result.content?.[0]?.text}`);
-      assert.ok(result.content[0].text.includes('Bootstrapped'));
+      assert.ok(result.content[0].text.includes('Started'));
     });
 
     it('adds a planner agent', async function addPlanner() {

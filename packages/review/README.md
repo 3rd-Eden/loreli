@@ -69,18 +69,24 @@ review.reactor()
 
 These are called sequentially on every tick to drive the PR lifecycle. Risk handlers (`loreli/risk`) must be registered **before** review handlers so labels are applied before `scan()` checks for them.
 
-### Foreign Reviewer Eviction
+### Reviewer Eviction (Unified Proof-of-Life)
 
-When `scan()` detects a PR tracked by a reviewer not in the local orchestrator's agents map, it uses the proof-of-life protocol before evicting:
+All eviction decisions in `scan()` route through the proof-of-life protocol as the single authority. Both local idle agents and foreign agents go through the same gate — `this.check()` from the base Workflow class.
 
-1. **Locally removed?** — If the reviewer is in `orchestrator._removed`, evict immediately (killed by our stall detection).
-2. **Proof-of-life check** — For truly foreign reviewers, `_checkForeignReviewer()` runs the orchestrator-scoped protocol:
-   - Check for a proof-of-life request from **this** orchestrator (matched by `sessionId`). If found, resolve it: alive → active, expired → release.
-   - Check for **any** request (from a dead predecessor). If found and expired, post a fresh request from this orchestrator instead of evicting — the agent deserves a chance to respond to the new owner.
-   - If no request exists, check recent activity. If stale, post a new request.
-3. **Evict or wait** — Only releases the tracking entry when the current orchestrator's own proof-of-life request expires with no response.
+**Immediate eviction** (no PoL needed — agent is definitively dead):
+- **Dormant agents** — process exited, `agent.state === 'dormant'`.
+- **Locally removed agents** — `orchestrator._removed.has(name)`, killed by stall detection.
 
-This prevents reviewer duplication when multiple orchestrators watch the same repository. A restarted orchestrator sees existing review claims on GitHub and verifies liveness before reclaiming.
+**PoL-gated eviction** (agent might be alive — must verify first):
+- **Foreign reviewers** (not in agents map) — `this.check()` posts a PoL request and waits for the owning orchestrator to respond.
+- **Local idle reviewers** (`_lastActivity` > stall timeout) — `this.check()` posts a PoL request. The local responder calls `health()` (which uses `refresh()` for tmux activity detection) and posts a status-aware alive response. If `status: 'healthy'`, the agent is kept. If `status: 'unhealthy'`, the agent is evicted.
+
+The `check()` method returns:
+- `'active'` — agent proved alive (healthy alive response or recent GitHub activity). Skip eviction.
+- `'requested'` / `'pending'` — PoL in progress. Skip eviction this tick, check again next tick.
+- `'release'` — agent confirmed stalled (unhealthy alive response, expired request with no response, or timeout). Proceed with eviction.
+
+This eliminates the previous competing systems where foreign agents were protected by PoL but local agents were evicted directly based on `_lastActivity` — causing false evictions of agents actively working but not updating the orchestrator's activity tracker.
 
 ### Release Markers
 
@@ -88,11 +94,31 @@ Every eviction path in `scan()` posts a `review-release` marker comment on the P
 
 `hydrate()` checks for a `review-release` marker after the `review-claim` for the same agent. If found, the claim is considered invalidated and the PR is skipped.
 
+### Dead Action Agent Recovery
+
+When `forward()` detects a `REQUEST_CHANGES` review but the original action agent is dead (not in the orchestrator's agents map), it calls `_restartAction()` instead of silently skipping the PR.
+
+`_restartAction()` performs the following steps:
+
+1. Fetches the PR to extract the linked issue number from the branch name (`{agent}/issue-{N}`).
+2. Posts a themed comment on the PR explaining the restart.
+3. Closes the PR via `hub.closePull()`.
+4. Posts a `restart` marker on the linked issue — this releases the claim (recognized by `claimant()` in the action workflow) and resets the circuit breaker counter.
+5. Removes `loreli:blocked` and `loreli:needs-attention` labels from the issue if present.
+6. Removes the PR from `_watched` and adds it to `_completed`.
+7. Kills the assigned reviewer.
+
+On the next reactor tick, the action workflow's `_dispatch()` sees the unclaimed issue and assigns a fresh agent to start the work from scratch. This avoids the complexity of recovering stale branches, merge conflicts, or corrupted workspace state.
+
 ## Errors
 
 | Error | When | Resolution |
 |-------|------|------------|
 | `No reviewers configured for HITL` | hitl() called without human reviewers | Configure reviewers in loreli.yml |
+
+## Autonomous Operation
+
+Reviewer agents run in headless tmux panes with no human operator. The `Workflow.render()` method automatically prepends a shared autonomous-mode preamble to every rendered prompt, instructing agents to never ask clarifying questions, skip interactive skills, and proceed with best judgment. See the `loreli/workflow` README for details on the preamble. The orchestrator's stall detection acts as a safety net for agents that block despite these directives.
 
 ## Scope Boundary
 

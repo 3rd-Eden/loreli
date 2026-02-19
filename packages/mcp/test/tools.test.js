@@ -75,6 +75,44 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
       await orch.kill(agent.identity.name);
     });
+
+    it('includes terminal output per agent (default 40 lines)', async function listWithCapture(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      const ctx = { orchestrator: orch };
+      const result = await tools.agents.exec({ action: 'list' }, ctx);
+      const text = result.content[0].text;
+      assert.ok(text.includes('Terminal:'), 'should include terminal output section');
+
+      await orch.kill(agent.identity.name);
+    });
+
+    it('respects custom lines parameter for terminal capture', async function listCustomLines(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      const ctx = { orchestrator: orch };
+      const result = await tools.agents.exec({ action: 'list', lines: 5 }, ctx);
+      const text = result.content[0].text;
+      assert.ok(text.includes('Terminal:'), 'should include terminal output with custom lines');
+
+      await orch.kill(agent.identity.name);
+    });
   });
 
   describe('#agents (action=check)', function healthCheckTool() {
@@ -243,6 +281,25 @@ describe('tool handlers (direct exec)', function directToolExec() {
       assert.ok(text.includes('Agents: 1'));
       assert.ok(text.includes(agent.identity.name));
       assert.ok(text.includes('planner'));
+
+      await orch.kill(agent.identity.name);
+    });
+
+    it('includes terminal output per agent (20 lines)', async function statusWithCapture(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      const ctx = { orchestrator: orch, hub: null, storage, repo: 'owner/repo' };
+      const result = await tools.team_status.exec({}, ctx);
+      const text = result.content[0].text;
+      assert.ok(text.includes('Terminal:'), 'should include terminal output section');
 
       await orch.kill(agent.identity.name);
     });

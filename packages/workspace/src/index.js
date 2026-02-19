@@ -54,7 +54,7 @@ function codexToml(context) {
   if (context?.session) {
     toml += `\n[mcp_servers.loreli.env]\nLORELI_SESSION = "${context.session}"\nLORELI_AGENT = "${context.agent}"\nLORELI_REPO = "${context.repo}"\n`;
     if (context.home) toml += `LORELI_HOME = "${context.home}"\n`;
-    if (context.token) toml += `GITHUB_TOKEN = "${context.token}"\n`;
+    // GITHUB_TOKEN is NOT written to TOML config — propagated via backend _env.
   }
   return toml;
 }
@@ -89,20 +89,93 @@ export const CONFIGS = [
  */
 export function denyScript(denied) {
   const pattern = denied.join('|');
-  return [
+  const lines = [
     '#!/bin/bash',
     '# .loreli/deny.sh — Loreli agent command deny hook',
-    '# Blocks commands whose first token matches the deny list.',
     '# Exit 2 = block (universal signal for Claude Code and Cursor Agent).',
     '',
     'INPUT=$(cat)',
     'CMD=$(echo "$INPUT" | jq -r \'.tool_input.command // .command // empty\' 2>/dev/null)',
     'FIRST=$(echo "$CMD" | awk \'{print $1}\')',
     '',
+    '# Protected-path whitelist: block any command referencing scaffolding',
+    '# or security files unless the command is clearly read-only.',
+    'PROTECTED=\'\\.(gitignore|mcp\\.json|secretlintrc)|\\.(git/hooks|cursor/|codex/|claude/|loreli/)\'',
+    'if echo "$CMD" | grep -qE "$PROTECTED"; then',
+    '  case "$FIRST" in',
+    '    cat|less|head|tail|grep|rg|wc|file|ls|stat|find|diff) exit 0 ;;',
+    '  esac',
+    '  echo "$CMD" | grep -qE \'(^|[[:space:]])git[[:space:]]+(diff|log|show|status|branch|remote)\' && exit 0',
+    '  exit 2',
+    'fi',
+    '',
+    '# Commit-family --no-verify blocking: prevent agents from bypassing',
+    '# pre-commit hooks regardless of how they invoke git.',
+    'if echo "$CMD" | grep -qE \'(commit|merge|cherry-pick|revert|rebase)\'; then',
+    '  echo "$CMD" | grep -qE \'(--no-verify|[[:space:]]-n[[:space:]]|[[:space:]]-n$)\' && exit 2',
+    'fi',
+    '',
+    '# Scaffolding-file staging check: block commits that include loreli',
+    '# scaffolding files in the staging area.',
+    'if echo "$CMD" | grep -qE \'(^|[[:space:]])git[[:space:]]+(commit|merge|cherry-pick|revert)\'; then',
+    '  SCAFFOLDING=\'^\\.mcp\\.json$|^\\.codex/|^\\.cursor/|^\\.claude/|^\\.loreli/|^\\.gitignore$|^\\.secretlintrc\'',
+    '  git diff --cached --name-only 2>/dev/null | grep -qE "$SCAFFOLDING" && exit 2',
+    '',
+    '  # Secretlint check: scan staged files for secrets before commit.',
+    '  # Conditional on secretlint being installed in the workspace.',
+    '  FILES=$(git diff --cached --name-only 2>/dev/null)',
+    '  if [ -n "$FILES" ] && [ -x ./node_modules/.bin/secretlint ]; then',
+    '    echo "$FILES" | xargs ./node_modules/.bin/secretlint 2>/dev/null',
+    '    [ $? -ne 0 ] && exit 2',
+    '  fi',
+    'fi',
+    '',
+    '# First-token deny list',
     'case "$FIRST" in',
     `  ${pattern}) exit 2 ;;`,
     '  *) exit 0 ;;',
     'esac',
+    ''
+  ];
+  return lines.join('\n');
+}
+
+/**
+ * Generate the protect shell script for Claude file-write interception.
+ *
+ * Reads JSON from stdin (Claude PreToolUse hook format), extracts the
+ * file path from `tool_input.file_path` or `tool_input.path`, normalizes
+ * it (removes `./` prefix, resolves `../`), and blocks writes to
+ * protected scaffolding and security paths.
+ *
+ * Exit code 2 = block (universal signal for Claude Code hooks).
+ *
+ * @returns {string} Shell script content.
+ */
+export function protectScript() {
+  return [
+    '#!/bin/bash',
+    '# .loreli/protect.sh — Loreli agent file-write protection hook',
+    '# Blocks writes to scaffolding and security files.',
+    '',
+    'INPUT=$(cat)',
+    'FILE=$(echo "$INPUT" | jq -r \'.tool_input.file_path // .tool_input.path // empty\' 2>/dev/null)',
+    '',
+    '# Normalize path: strip leading ./, collapse /./,  resolve ../',
+    'FILE=$(echo "$FILE" | sed \'s|^\\./||; s|/\\./|/|g\')',
+    'while echo "$FILE" | grep -q \'[^/][^/]*/\\.\\./\'; do',
+    '  FILE=$(echo "$FILE" | sed \'s|[^/][^/]*/\\.\\./||\')',
+    'done',
+    '',
+    'echo "$FILE" | grep -qE \'(^|/)\\.(gitignore)$\' && exit 2',
+    'echo "$FILE" | grep -qE \'(^|/)\\.mcp\\.json$\' && exit 2',
+    'echo "$FILE" | grep -qE \'(^|/)\\.secretlintrc\' && exit 2',
+    'echo "$FILE" | grep -qE \'(^|/)\\.git/\' && exit 2',
+    'echo "$FILE" | grep -qE \'(^|/)\\.cursor/\' && exit 2',
+    'echo "$FILE" | grep -qE \'(^|/)\\.codex/\' && exit 2',
+    'echo "$FILE" | grep -qE \'(^|/)\\.claude/\' && exit 2',
+    'echo "$FILE" | grep -qE \'(^|/)\\.loreli/\' && exit 2',
+    'exit 0',
     ''
   ].join('\n');
 }
@@ -169,17 +242,10 @@ export function cursorHooks(denied) {
 }
 
 /**
- * Marker string used to identify Loreli's deny hook entry in hooks files.
- * Both Claude and Cursor hook entries reference this script path.
- * @type {string}
- */
-const DENY_MARKER = 'deny.sh';
-
-/**
  * Read-merge-write a hook entry into an existing JSON hooks file.
  *
  * Preserves all existing content (hooks, permissions, other keys).
- * Identifies Loreli's entry by searching for the deny marker in the
+ * Identifies the Loreli entry by searching for `marker` in the
  * command string. If found, updates in place; otherwise appends.
  *
  * If the file does not exist or contains invalid JSON, starts fresh.
@@ -187,10 +253,11 @@ const DENY_MARKER = 'deny.sh';
  * @param {string} path - Absolute path to the hooks JSON file.
  * @param {string} key - Hook event name (e.g. 'PreToolUse', 'beforeShellExecution').
  * @param {object} entry - The hook entry object to merge.
+ * @param {string} marker - String to search for in existing entries to detect Loreli's hook.
  * @param {object} [rootDefaults] - Default root-level keys to set if missing (e.g. `{ version: 1 }`).
  * @returns {Promise<void>}
  */
-async function mergeHook(path, key, entry, rootDefaults) {
+async function mergeHook(path, key, entry, marker, rootDefaults) {
   let config = {};
   try {
     config = JSON.parse(await readFile(path, 'utf8'));
@@ -198,7 +265,6 @@ async function mergeHook(path, key, entry, rootDefaults) {
     // File doesn't exist or isn't valid JSON — start fresh
   }
 
-  // Apply root-level defaults (e.g. Cursor's required `version: 1`)
   if (rootDefaults) {
     for (const [k, v] of Object.entries(rootDefaults)) {
       if (config[k] === undefined) config[k] = v;
@@ -213,7 +279,7 @@ async function mergeHook(path, key, entry, rootDefaults) {
   // Cursor hooks use `.command` directly.
   const idx = config.hooks[key].findIndex(
     function isLoreli(h) {
-      return h.command?.includes(DENY_MARKER) || h.hooks?.[0]?.command?.includes(DENY_MARKER);
+      return h.command?.includes(marker) || h.hooks?.[0]?.command?.includes(marker);
     }
   );
 
@@ -309,9 +375,8 @@ function mcpJson(context) {
     // Propagate storage location so the agent subprocess uses the
     // same session directory as the host process that spawned it.
     if (context.home) entry.env.LORELI_HOME = context.home;
-    // Propagate token so the agent subprocess can create a hub
-    // for stamped GitHub operations via its own MCP tools.
-    if (context.token) entry.env.GITHUB_TOKEN = context.token;
+    // GITHUB_TOKEN is NOT written to config files — it's propagated
+    // via backend _env to prevent token exposure in committed files.
   }
   return JSON.stringify({ mcpServers: { loreli: entry } }, null, 2) + '\n';
 }
@@ -350,16 +415,25 @@ export async function prepare(cwd, context) {
   const flag = context ? 'w' : 'wx';
   const toml = context ? codexToml(context) : CODEX_TOML;
 
-  // A .gitignore prevents scaffolding files from being committed to
-  // the target repo when commitAndPush() runs after a oneshot agent.
-  // Without this, MCP configs, prompts, and deny scripts would pollute
-  // the target repository's git history.
-  const gitignore = [
-    '.mcp.json', '.codex/', '.cursor/', '.claude/', '.loreli/'
-  ].join('\n') + '\n';
+  // Read-then-merge .gitignore: preserve existing rules, append loreli
+  // rules only if missing. Prevents destroying the repo's gitignore.
+  const LORELI_MARKER = '.loreli/';
+  const loreligitignore = [
+    '.mcp.json', '.codex/', '.cursor/', '.claude/', '.loreli/',
+    'node_modules/', '.secretlintrc.json'
+  ];
+
+  let existingIgnore = '';
+  try {
+    existingIgnore = await readFile(join(cwd, '.gitignore'), 'utf8');
+  } catch { /* file doesn't exist — will create */ }
+
+  if (!existingIgnore.includes(LORELI_MARKER)) {
+    const block = '\n# loreli scaffolding\n' + loreligitignore.join('\n') + '\n';
+    await writeFile(join(cwd, '.gitignore'), existingIgnore + block);
+  }
 
   const writes = [
-    writeFile(join(cwd, '.gitignore'), gitignore, { flag: 'w' }),
     writeFile(join(cwd, '.mcp.json'), json, { flag }),
     mkdir(join(cwd, '.cursor'), { recursive: true })
       .then(() => writeFile(join(cwd, '.cursor', 'mcp.json'), json, { flag })),
@@ -367,42 +441,64 @@ export async function prepare(cwd, context) {
       .then(() => writeFile(join(cwd, '.codex', 'config.toml'), toml, { flag }))
   ];
 
-  // Scaffold deny enforcement files when a deny list is provided.
-  // deny.sh is always overwritten — it's our own directory and the
-  // deny list may have changed between sessions.
+  // Security hooks are ALWAYS scaffolded regardless of deny list.
+  // deny.sh is overwritten every call (deny list may change).
+  // protect.sh is overwritten every call (script may be updated).
   // Hooks files are merged to preserve existing repo hooks.
-  const denied = context?.denied;
-  if (denied?.length) {
-    /** @type {object} Claude PreToolUse hook entry for deny enforcement. */
-    const claudeEntry = {
-      matcher: 'Bash',
-      hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/deny.sh"' }]
-    };
+  const denied = context?.denied ?? [];
 
-    /** @type {object} Cursor beforeShellExecution hook entry for deny enforcement. */
-    const cursorEntry = {
-      command: '.loreli/deny.sh',
-      matcher: cursorMatcher(denied)
-    };
+  /** @type {object} Claude PreToolUse hook entries for deny + protect. */
+  const claudeDeny = {
+    matcher: 'Bash',
+    hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/deny.sh"' }]
+  };
+  const claudeProtect = {
+    matcher: 'Write|Edit|MultiEdit',
+    hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/protect.sh"' }]
+  };
 
-    writes.push(
-      mkdir(join(cwd, '.loreli'), { recursive: true })
-        .then(() => writeFile(join(cwd, '.loreli', 'deny.sh'), denyScript(denied), { mode: 0o755 })),
-      mkdir(join(cwd, '.claude'), { recursive: true })
-        .then(() => mergeHook(
-          join(cwd, '.claude', 'settings.local.json'),
-          'PreToolUse',
-          claudeEntry
-        )),
-      mkdir(join(cwd, '.cursor'), { recursive: true })
-        .then(() => mergeHook(
-          join(cwd, '.cursor', 'hooks.json'),
-          'beforeShellExecution',
-          cursorEntry,
-          { version: 1 }
-        ))
-    );
-  }
+  // Expanded cursor matcher: route dangerous commands through deny.sh.
+  const dangerousCommands = [
+    ...denied,
+    'git', 'rm', 'mv', 'chmod', 'sed', 'perl', 'tee', 'truncate',
+    'node', 'python', 'python3', 'ruby'
+  ];
+  const uniqueCommands = [...new Set(dangerousCommands)];
+
+  /** @type {object} Cursor beforeShellExecution hook entry. */
+  const cursorEntry = {
+    command: '.loreli/deny.sh',
+    matcher: cursorMatcher(uniqueCommands)
+  };
+
+  // Secretlint config: written on every prepare so updates propagate.
+  const secretlintrc = JSON.stringify({
+    rules: [{ id: '@secretlint/secretlint-rule-preset-recommend' }]
+  }, null, 2) + '\n';
+
+  writes.push(
+    writeFile(join(cwd, '.secretlintrc.json'), secretlintrc),
+    mkdir(join(cwd, '.loreli'), { recursive: true })
+      .then(() => Promise.all([
+        writeFile(join(cwd, '.loreli', 'deny.sh'), denyScript(denied), { mode: 0o755 }),
+        writeFile(join(cwd, '.loreli', 'protect.sh'), protectScript(), { mode: 0o755 })
+      ])),
+    mkdir(join(cwd, '.claude'), { recursive: true })
+      .then(() => mergeHook(
+        join(cwd, '.claude', 'settings.local.json'),
+        'PreToolUse', claudeDeny, 'deny.sh'
+      ))
+      .then(() => mergeHook(
+        join(cwd, '.claude', 'settings.local.json'),
+        'PreToolUse', claudeProtect, 'protect.sh'
+      )),
+    mkdir(join(cwd, '.cursor'), { recursive: true })
+      .then(() => mergeHook(
+        join(cwd, '.cursor', 'hooks.json'),
+        'beforeShellExecution', cursorEntry, 'deny.sh',
+        { version: 1 }
+      ))
+  );
 
   const results = await Promise.allSettled(writes);
 
@@ -694,6 +790,26 @@ export async function commitAndPush(cwd, message) {
     try {
       await run('git', ['-C', cwd, 'reset', 'HEAD', '--', pattern]);
     } catch { /* not staged or not tracked — nothing to unstage */ }
+  }
+
+  // Secretlint backstop: scan staged files for secrets before committing.
+  // This is the hard enforcement layer — covers all backends including
+  // Codex which has no IDE-level hook support.
+  // Conditional on secretlint being installed in the workspace.
+  const secretlintBin = join(cwd, 'node_modules', '.bin', 'secretlint');
+  let hasSecretlint = true;
+  try { await access(secretlintBin); } catch { hasSecretlint = false; }
+
+  if (hasSecretlint) {
+    const { stdout: staged } = await run('git', ['-C', cwd, 'diff', '--cached', '--name-only']);
+    if (staged.trim()) {
+      const files = staged.trim().split('\n');
+      try {
+        await run(secretlintBin, files, { cwd });
+      } catch {
+        throw new Error('commitAndPush blocked: secretlint detected secrets in staged files');
+      }
+    }
   }
 
   await run('git', ['-C', cwd, 'commit', '-m', message]);

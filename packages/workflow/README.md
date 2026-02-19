@@ -101,26 +101,39 @@ Find the opposing-provider agent for yin/yang review pairing. Delegates to the o
 
 Create and spawn a new agent via the orchestrator's factory. Convenience wrapper that delegates to `orchestrator.enlist()`.
 
+#### `workflow.custom()` → Promise\<string\>
+
+Load the project-specific custom prompt for this workflow's role from the `prompts.{role}` config key (e.g. `prompts.action`, `prompts.reviewer`, `prompts.planner`). Reads the file from the target repo via the hub on first call and caches the result on the instance. Returns an empty string when:
+
+- `prompts.{role}` is not configured for this workflow's role
+- The hub is unavailable (e.g. unit tests)
+- The repo is not set on the orchestrator
+- The file cannot be read (missing or inaccessible)
+
+Rendering never fails due to a missing custom prompt — this method degrades silently.
+
+**Returns**: `Promise<string>` — Custom prompt text, or empty string.
+
 #### `workflow.render(vars)` → Promise\<string\>
 
-Load and render this workflow's prompt template with Mustache variables.
+Load and render this workflow's prompt template with Mustache variables. Automatically prepends the shared autonomous-mode preamble and any per-role custom prompt from `prompts.{role}` (see [Autonomous Preamble](#autonomous-preamble) and [Custom Prompt Extensions](#custom-prompt-extensions) below).
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `vars` | `object` | Template variables (name, repo, faction, provider, model, labels) |
 
-**Returns**: `Promise<string>` — Rendered prompt text.
+**Returns**: `Promise<string>` — Rendered prompt text with preamble and custom prompt prepended.
 
 #### `workflow.renderFrom(path, vars)` → Promise\<string\>
 
-Load and render an arbitrary Mustache template. Used for cross-role rendering (e.g. review package rendering the action prompt for `forward()`).
+Load and render an arbitrary Mustache template. Used for cross-role rendering (e.g. review package rendering the action prompt for `forward()`). Automatically prepends the shared autonomous-mode preamble and any per-role custom prompt.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `path` | `string` | Absolute path to a `.md` template file |
 | `vars` | `object` | Template variables |
 
-**Returns**: `Promise<string>` — Rendered prompt text.
+**Returns**: `Promise<string>` — Rendered prompt text with preamble and custom prompt prepended.
 
 #### `workflow.dispatch(agent, vars)` → Promise\<void\>
 
@@ -131,9 +144,34 @@ Send a rendered prompt to an agent. Renders this workflow's template and dispatc
 | `agent` | `Agent` | Target agent |
 | `vars` | `object` | Template variables |
 
-### Proof-of-Life Methods
+### Proof-of-Life Protocol
 
-These methods implement the distributed coordination protocol. Workflows use them to verify whether foreign agents (from other orchestrator instances) are still alive before evicting their claims.
+These methods implement the distributed coordination protocol for verifying agent liveness before eviction. The `check()` method is the unified gate — all eviction decisions (local and foreign) route through it as the single authority.
+
+#### `workflow.check(repo, number, agent)` → Promise\<string\>
+
+Unified proof-of-life gate for all eviction decisions. Posts a PoL request if none exists, checks for alive responses, and considers the response status when making the verdict.
+
+**Status-aware**: an alive response with `status: 'unhealthy'` returns `'release'` (the agent's own orchestrator confirmed it is stalled). A `'healthy'` response returns `'active'`. This is what enables local agent eviction through PoL — when `health()` (enhanced with tmux pane detection via `refresh()`) confirms the agent is truly stalled, the PoL system correctly signals eviction.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `repo` | `string` | Repository in "owner/name" format |
+| `number` | `number` | Issue or PR number |
+| `agent` | `string` | Agent identity name to check |
+
+**Returns**: `'active'` | `'requested'` | `'pending'` | `'release'`
+
+| Return Value | Meaning |
+|-------------|---------|
+| `'active'` | Agent proved alive (healthy alive response or recent activity) |
+| `'requested'` | PoL request posted, check again next tick |
+| `'pending'` | PoL request exists, waiting for response |
+| `'release'` | Agent confirmed stalled (unhealthy alive, expired request, or timeout) |
+
+#### Low-Level Methods
+
+These are the building blocks that `check()` composes. They can be used directly for custom liveness logic.
 
 #### `workflow.requestProofOfLife(repo, number, agent)` → Promise\<void\>
 
@@ -219,6 +257,40 @@ orchestrator.register('proof-of-life', responder(orchestrator, hub));
 | `hub` | `BaseHub` | GitHub hub for reading/posting comments |
 
 **Returns**: `async function(repo)` — Reactor handler.
+
+## Autonomous Preamble
+
+All agent prompts run through `render()` or `renderFrom()`, which automatically prepend a shared preamble from `prompts/preamble.md`. This preamble instructs agents that they are running autonomously in a headless tmux pane and must never ask clarifying questions, invoke interactive skills, or wait for user input.
+
+The preamble is the single source of truth for autonomous-mode directives. Role-specific templates (action, planner, reviewer) do not duplicate this text — they inherit it through the rendering pipeline. This ensures every agent prompt carries the directive without per-template maintenance.
+
+The preamble is loaded once and cached for the lifetime of the process.
+
+## Custom Prompt Extensions
+
+Projects can inject per-role custom instructions into agent prompts by setting `prompts.{role}` in `loreli.yml`. Each key maps to a workflow role and the value is a file path relative to the repository root.
+
+```yaml
+# loreli.yml
+prompts:
+  action: .loreli/action.md
+  reviewer: .loreli/review.md
+  planner: .loreli/planner.md
+```
+
+When configured, `render()` and `renderFrom()` resolve `prompts.{this.constructor.role}` from config, read the file from the target repo via the hub, and insert its content between the autonomous preamble and the role-specific template:
+
+1. **Autonomous preamble** (`prompts/preamble.md`) — always present
+2. **Custom prompt** (`prompts.{role}`) — when configured for the current role
+3. **Role template** (action/planner/reviewer `.md` file)
+
+Each role resolves independently — an action workflow only reads `prompts.action`, a reviewer only reads `prompts.reviewer`. Roles without a configured prompt file are unaffected.
+
+The file is read once on the first `render()` call and cached on the `Workflow` instance for the remainder of the session. If the file is missing or unreadable, rendering continues normally — agents are never blocked by a missing custom prompt.
+
+The custom prompt is static text (not processed through Mustache). Tailor each role's prompt to its responsibilities: coding standards for action agents, quality gates for reviewers, methodology for planners.
+
+See the root [README](../../README.md#custom-prompt-extensions) for detailed usage examples and guidelines.
 
 ## Errors
 

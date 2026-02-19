@@ -100,6 +100,11 @@ export default {
     retention: ms('12h'),
     autoprune: true
   },
+  prompts: {
+    action: undefined,
+    reviewer: undefined,
+    planner: undefined
+  },
   github: {
     token: undefined
   }

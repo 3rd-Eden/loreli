@@ -40,7 +40,7 @@ describe('start (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOK
     });
     assert.ok(!result.isError, `Start failed: ${result.content?.[0]?.text}`);
     const text = result.content[0].text;
-    assert.ok(text.includes('Bootstrapped'));
+    assert.ok(text.includes('Started'));
     assert.ok(text.includes(TEST_REPO));
     assert.ok(text.includes('pokemon'));
     assert.ok(loreli.ctx.config);
@@ -74,7 +74,7 @@ describe('start (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOK
       arguments: { repo: TEST_REPO, theme: 'pokemon' }
     });
     assert.ok(!result.isError, `Re-start failed: ${result.content?.[0]?.text}`);
-    assert.ok(result.content[0].text.includes('Bootstrapped'));
+    assert.ok(result.content[0].text.includes('Started'));
   });
 
   it('is a no-op when server is already hydrated as an agent server', async function agentNoOp() {

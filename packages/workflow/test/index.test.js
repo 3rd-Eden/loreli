@@ -4,19 +4,27 @@ import { writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Storage } from 'loreli/session';
+import { Config } from 'loreli/config';
 
 import { Workflow } from '../src/index.js';
 
 /**
  * Minimal orchestrator stub that provides the interface Workflow expects.
  * Uses real Maps and arrays — no mock frameworks.
+ *
+ * @param {object} [storage]
+ * @param {string} [sessionId]
+ * @param {object} [cfg] - Config instance (or null).
+ * @returns {object}
  */
-function createOrchestrator(storage, sessionId) {
+function createOrchestrator(storage, sessionId, cfg) {
   const agents = new Map();
   return {
     agents,
     storage: storage ?? null,
     sessionId: sessionId ?? null,
+    cfg: cfg ?? null,
+    repo: null,
     identityRegistry: {
       pair(identity, candidates) {
         return candidates.find(function match(c) {
@@ -114,6 +122,140 @@ describe('loreli/workflow', function loreliWorkflow() {
         assert.ok(result.includes('you are action'));
         assert.ok(result.includes('on owner/repo'));
       });
+
+      it('prepends the autonomous-mode preamble to every rendered prompt', async function preambleInjected() {
+        const orch = createOrchestrator();
+        const wf = new TestWorkflow(orch, {});
+
+        const result = await wf.render({ name: 'optimus-0', repo: 'owner/repo' });
+        const lower = result.toLowerCase();
+
+        assert.ok(lower.includes('autonomous'),
+          'rendered prompt must include the preamble autonomous directive');
+        assert.ok(lower.includes('never ask') || lower.includes('do not ask'),
+          'preamble must prohibit asking clarifying questions');
+        assert.ok(lower.includes('headless') || lower.includes('non-interactive') || lower.includes('no human'),
+          'preamble must explain there is no human to respond');
+      });
+
+      it('places the preamble before the role-specific template content', async function preambleFirst() {
+        const orch = createOrchestrator();
+        const wf = new TestWorkflow(orch, {});
+
+        const result = await wf.render({ name: 'optimus-0', repo: 'owner/repo' });
+        const lower = result.toLowerCase();
+        const preambleIdx = lower.indexOf('autonomous');
+        const templateIdx = lower.indexOf('hello optimus-0');
+
+        assert.ok(preambleIdx < templateIdx,
+          'preamble must appear before the role-specific template content');
+      });
+
+      it('injects per-role custom prompt from prompts.{role} config', async function customPrompt() {
+        const cfg = new Config();
+        cfg.merge({ prompts: { action: '.loreli/action-prompt.md' } });
+        const orch = createOrchestrator(null, null, cfg);
+        orch.repo = 'owner/repo';
+
+        const hub = {
+          async read(repo, path) {
+            if (path === '.loreli/action-prompt.md') {
+              return { content: 'Use our internal API at https://api.example.com for all requests.' };
+            }
+            return null;
+          }
+        };
+
+        const wf = new TestWorkflow(orch, hub);
+        const result = await wf.render({ name: 'optimus-0', repo: 'owner/repo' });
+
+        assert.ok(result.includes('https://api.example.com'),
+          'rendered prompt must include the role-specific custom prompt content');
+      });
+
+      it('ignores prompts for other roles', async function ignoresOtherRoles() {
+        const cfg = new Config();
+        cfg.merge({ prompts: { reviewer: '.loreli/reviewer.md' } });
+        const orch = createOrchestrator(null, null, cfg);
+        orch.repo = 'owner/repo';
+
+        let called = false;
+        const hub = {
+          async read() { called = true; return { content: 'Reviewer rules.' }; }
+        };
+
+        const wf = new TestWorkflow(orch, hub);
+        const result = await wf.render({ name: 'optimus-0', repo: 'owner/repo' });
+
+        assert.ok(!called, 'hub.read must not be called for a different role');
+        assert.ok(!result.includes('Reviewer rules'),
+          'reviewer prompt must not appear in action render');
+      });
+
+      it('places custom prompt between preamble and role-specific template', async function customPromptOrder() {
+        const cfg = new Config();
+        cfg.merge({ prompts: { action: 'project-rules.md' } });
+        const orch = createOrchestrator(null, null, cfg);
+        orch.repo = 'owner/repo';
+
+        const hub = {
+          async read() {
+            return { content: '<project-rules>Follow coding standards X and Y.</project-rules>' };
+          }
+        };
+
+        const wf = new TestWorkflow(orch, hub);
+        const result = await wf.render({ name: 'optimus-0', repo: 'owner/repo' });
+
+        const preambleIdx = result.toLowerCase().indexOf('autonomous');
+        const customIdx = result.indexOf('project-rules');
+        const templateIdx = result.indexOf('Hello optimus-0');
+
+        assert.ok(preambleIdx < customIdx, 'preamble must come before custom prompt');
+        assert.ok(customIdx < templateIdx, 'custom prompt must come before role template');
+      });
+
+      it('skips custom prompt when prompts.{role} is not configured', async function noCustomPrompt() {
+        const orch = createOrchestrator();
+        const wf = new TestWorkflow(orch, {});
+
+        const result = await wf.render({ name: 'optimus-0', repo: 'owner/repo' });
+        assert.ok(result.includes('Hello optimus-0'),
+          'prompt still renders normally without custom prompt');
+      });
+
+      it('skips custom prompt gracefully when hub.read returns null', async function hubReturnsNull() {
+        const cfg = new Config();
+        cfg.merge({ prompts: { action: 'nonexistent.md' } });
+        const orch = createOrchestrator(null, null, cfg);
+        orch.repo = 'owner/repo';
+
+        const hub = { async read() { return null; } };
+
+        const wf = new TestWorkflow(orch, hub);
+        const result = await wf.render({ name: 'optimus-0', repo: 'owner/repo' });
+
+        assert.ok(result.includes('Hello optimus-0'),
+          'prompt renders without custom content when file is missing');
+      });
+
+      it('caches custom prompt content after first load', async function cachesCustom() {
+        let calls = 0;
+        const cfg = new Config();
+        cfg.merge({ prompts: { action: 'cached.md' } });
+        const orch = createOrchestrator(null, null, cfg);
+        orch.repo = 'owner/repo';
+
+        const hub = {
+          async read() { calls++; return { content: 'Cached content.' }; }
+        };
+
+        const wf = new TestWorkflow(orch, hub);
+        await wf.render({ name: 'a', repo: 'r' });
+        await wf.render({ name: 'b', repo: 'r' });
+
+        assert.equal(calls, 1, 'hub.read should only be called once');
+      });
     });
 
     describe('#renderFrom', function renderFromSuite() {
@@ -127,6 +269,42 @@ describe('loreli/workflow', function loreliWorkflow() {
         const result = await wf.renderFrom(otherPath, { name: 'megatron-0', target: 'PR #42' });
         assert.ok(result.includes('Cross-role: megatron-0'));
         assert.ok(result.includes('reviews PR #42'));
+      });
+
+      it('prepends the autonomous-mode preamble to cross-role renders', async function preambleCrossRole() {
+        const otherPath = join(tmpDir, 'other.md');
+        await writeFile(otherPath, 'Cross-role: {{name}} reviews {{target}}.');
+
+        const orch = createOrchestrator();
+        const wf = new TestWorkflow(orch, {});
+
+        const result = await wf.renderFrom(otherPath, { name: 'megatron-0', target: 'PR #42' });
+        const lower = result.toLowerCase();
+
+        assert.ok(lower.includes('autonomous'),
+          'renderFrom must also include the preamble');
+      });
+
+      it('injects per-role custom prompt in renderFrom', async function customPromptRenderFrom() {
+        const otherPath = join(tmpDir, 'cross.md');
+        await writeFile(otherPath, 'Cross-role: {{name}}.');
+
+        const cfg = new Config();
+        cfg.merge({ prompts: { action: 'team-rules.md' } });
+        const orch = createOrchestrator(null, null, cfg);
+        orch.repo = 'owner/repo';
+
+        const hub = {
+          async read() { return { content: 'Always pair-program on critical paths.' }; }
+        };
+
+        const wf = new TestWorkflow(orch, hub);
+        const result = await wf.renderFrom(otherPath, { name: 'jazz-0' });
+
+        assert.ok(result.includes('Always pair-program'),
+          'renderFrom must include custom prompt content');
+        assert.ok(result.includes('Cross-role: jazz-0'),
+          'renderFrom must still render the template');
       });
     });
 

@@ -135,11 +135,12 @@ export class CliAgent extends Agent {
   /**
    * Capture the current output of the agent's tmux pane.
    *
+   * @param {number} [lines] - Number of history lines to capture.
    * @returns {Promise<string>} Captured terminal output.
    */
-  async capture() {
+  async capture(lines) {
     if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
-    return this.tmux.capture(this.paneId);
+    return this.tmux.capture(this.paneId, lines);
   }
 
   /**

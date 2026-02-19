@@ -1,0 +1,83 @@
+name: Loreli Work Item
+description: Structured work item for Loreli agent orchestration. Issues created with this template are automatically labeled for agent dispatch.
+title: "[Loreli]: "
+labels: ["loreli"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This template produces issues that Loreli agents can act on directly.
+        Write each section as if briefing an engineer who has never seen this
+        codebase — specific, testable, and unambiguous.
+
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective
+      description: What needs to be done, in one sentence. Be precise — this becomes the agent's mission.
+      placeholder: "Add exponential backoff retry logic to the GitHub API client for transient failures."
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: >
+        Specific, testable conditions that define "done". Each criterion must be
+        independently verifiable by someone who did not write the code. Aim for
+        3+ criteria — vague items like "works correctly" will be rejected.
+      placeholder: |
+        - [ ] Retries on 429 and 5xx status codes, up to 3 attempts.
+        - [ ] Uses exponential backoff: 1s, 2s, 4s base delays with jitter.
+        - [ ] Non-retryable errors (4xx except 429) propagate immediately.
+        - [ ] Retry attempts are logged with attempt number and delay.
+    validations:
+      required: true
+
+  - type: textarea
+    id: testing
+    attributes:
+      label: Testing Strategy
+      description: >
+        Concrete test scenarios to write before implementation (TDD). Name
+        specific inputs, expected behaviors, and edge cases. Agents write
+        tests first — this section tells them what to test.
+      placeholder: |
+        - Test that 429 responses trigger retry with correct backoff timing.
+        - Test that 500/502/503 trigger retry.
+        - Test that 400/401/404 propagate immediately without retry.
+        - Test that max retries is respected and final error surfaces.
+        - Test jitter produces non-deterministic delays within expected bounds.
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope Boundaries
+      description: What is explicitly NOT included in this work. Helps agents avoid scope creep.
+      placeholder: "Does NOT include circuit breaker patterns, request queuing, or rate limit header parsing."
+    validations:
+      required: false
+
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Other issues, PRs, or external work this depends on. Link them if possible.
+      placeholder: "Depends on #42 (API client refactor)."
+    validations:
+      required: false
+
+  - type: dropdown
+    id: complexity
+    attributes:
+      label: Estimated Complexity
+      description: Rough sizing to help the orchestrator allocate the right agent tier.
+      options:
+        - Low
+        - Medium
+        - High
+    validations:
+      required: true

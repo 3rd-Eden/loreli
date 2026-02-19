@@ -658,6 +658,18 @@ export class GitHubHub extends BaseHub {
   }
 
   /**
+   * Close a pull request without merging.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {number} number - Pull request number.
+   * @returns {Promise<void>}
+   */
+  async closePull(repo, number) {
+    const [owner, name] = this.parse(repo);
+    await this.client.pulls.update({ owner, repo: name, pull_number: number, state: 'closed' });
+  }
+
+  /**
    * List files changed in a pull request.
    *
    * @param {string} repo - "owner/name" repository.

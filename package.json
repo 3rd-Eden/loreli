@@ -28,12 +28,15 @@
   "scripts": {
     "pretest": "node scripts/clean-test-repo.js",
     "test": "node --test --test-concurrency=1 --experimental-test-coverage packages/*/test/*.test.js",
-    "e2e": "node scripts/clean-test-repo.js && node --test --test-concurrency=1 e2e/*.test.js"
+    "e2e": "node scripts/clean-test-repo.js && node --test --test-concurrency=1 e2e/*.test.js",
+    "lint:secrets": "secretlint '**/*'"
   },
   "dependencies": {
     "@mcp-layer/cli": "^1.0.0",
+    "@secretlint/secretlint-rule-preset-recommend": "^11.3.1",
     "ms": "^2.1.3",
-    "mustache": "^4.2.0"
+    "mustache": "^4.2.0",
+    "secretlint": "^11.3.1"
   },
   "engines": {
     "node": ">=24"

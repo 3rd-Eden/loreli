@@ -190,6 +190,12 @@ log:
   maxSize: 10485760          # 10 MB per log file
   maxFiles: 3                # rotation file count
 
+# --- Custom Prompt Extensions ---
+prompts:
+  action: .loreli/action.md    # custom prompt for action agents (relative to repo root)
+  reviewer: .loreli/review.md  # custom prompt for reviewer agents
+  planner: .loreli/planner.md  # custom prompt for planner agents
+
 # --- Tmux ---
 tmux:
   session: loreli            # tmux session name
@@ -235,6 +241,9 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `proofOfLife.timeout` | `300000` | Proof-of-life response timeout (ms, default 5m) |
 | `cleanup.retention` | `43200000` | Prune sessions older than this (ms, default 12h) |
 | `cleanup.autoprune` | `true` | Run prune at start |
+| `prompts.action` | `undefined` | Custom prompt file for action agents (relative to repo root) |
+| `prompts.reviewer` | `undefined` | Custom prompt file for reviewer agents (relative to repo root) |
+| `prompts.planner` | `undefined` | Custom prompt file for planner agents (relative to repo root) |
 | `tmux.session` | `loreli` | Tmux session name |
 | `tmux.capture` | `500` | Pane capture history lines |
 

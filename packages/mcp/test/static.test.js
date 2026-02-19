@@ -38,11 +38,13 @@ describe('scaffolding templates', function scaffolding() {
   it('provides YAML-based issue form templates', async function issueTemplate() {
     const dir = join(__dirname, '..', 'scaffolding', 'ISSUE_TEMPLATE');
     const files = await readdir(dir);
-    assert.ok(files.includes('task.yml'), 'Expected task.yml in ISSUE_TEMPLATE');
+    assert.ok(files.includes('loreli.yml'), 'Expected loreli.yml in ISSUE_TEMPLATE');
 
-    const task = await readFile(join(dir, 'task.yml'), 'utf8');
-    assert.ok(task.includes('name:'));
-    assert.ok(task.includes('Acceptance Criteria'));
+    const form = await readFile(join(dir, 'loreli.yml'), 'utf8');
+    assert.ok(form.includes('name:'));
+    assert.ok(form.includes('labels: ["loreli"]'));
+    assert.ok(form.includes('Acceptance Criteria'));
+    assert.ok(form.includes('Testing Strategy'));
   });
 
   it('provides a default loreli.yml config scaffold', async function loreliYml() {
