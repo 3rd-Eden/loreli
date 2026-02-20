@@ -61,19 +61,6 @@ export function codexToml(context) {
   return toml;
 }
 
-/**
- * MCP config files to ensure in both local workspaces and remote repos.
- *
- * Each entry lists the file path, format, and the string marker used
- * to detect whether loreli is already configured.
- *
- * @type {Array<{path: string, format: 'json'|'toml', marker: string}>}
- */
-export const CONFIGS = [
-  { path: '.mcp.json', format: 'json', marker: 'loreli' },
-  { path: '.cursor/mcp.json', format: 'json', marker: 'loreli' },
-  { path: '.codex/config.toml', format: 'toml', marker: 'mcp_servers.loreli' }
-];
 
 /**
  * Generate the common deny shell script content.

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-import { prepare, pathFor, create, clean, reset, checkout, mirror, prune, MCP_JSON, CODEX_TOML, ENTRY, CONFIGS, denyScript, protectScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
+import { prepare, pathFor, create, clean, reset, checkout, mirror, prune, MCP_JSON, CODEX_TOML, ENTRY, denyScript, protectScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
 
 describe('loreli/workspace', function loreliWorkspace() {
   let root;
@@ -1893,19 +1893,5 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.deepEqual(ENTRY.args, ['loreli', 'mcp']);
     });
 
-    it('CONFIGS lists all supported config locations', function configsList() {
-      assert.ok(Array.isArray(CONFIGS));
-      assert.ok(CONFIGS.length >= 3);
-
-      const paths = CONFIGS.map(function p(c) { return c.path; });
-      assert.ok(paths.includes('.mcp.json'));
-      assert.ok(paths.includes('.cursor/mcp.json'));
-      assert.ok(paths.includes('.codex/config.toml'));
-
-      for (const cfg of CONFIGS) {
-        assert.ok(cfg.format === 'json' || cfg.format === 'toml');
-        assert.equal(typeof cfg.marker, 'string');
-      }
-    });
   });
 });

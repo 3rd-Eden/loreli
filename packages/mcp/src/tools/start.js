@@ -5,7 +5,7 @@ import { Config, check } from 'loreli/config';
 import { hub as createHub, definitions } from 'loreli/hub';
 import { logger, bind } from 'loreli/log';
 import { models } from 'loreli/agent';
-import { ENTRY, CODEX_TOML, CONFIGS as LEGACY_CONFIGS, prune as pruneWorkspaces } from 'loreli/workspace';
+import { ENTRY, CODEX_TOML, prune as pruneWorkspaces } from 'loreli/workspace';
 import { Tmux } from 'loreli/tmux';
 import { responder } from 'loreli/workflow';
 
@@ -162,10 +162,8 @@ export default {
       // Ensure MCP configs exist with the loreli server entry for each
       // supported agent CLI (Claude, Cursor, Codex). Config paths come
       // from the backend registry so adding a backend doesn't require
-      // touching this tool. Falls back to legacy CONFIGS if registry
-      // has no backends loaded yet.
-      const configPaths = backendRegistry.configPaths();
-      await ensureMcpConfigs(ctx.hub, repo, scaffolded, configPaths.length ? configPaths : LEGACY_CONFIGS);
+      // touching this tool.
+      await ensureMcpConfigs(ctx.hub, repo, scaffolded, backendRegistry.configPaths());
 
       // Ensure .gitignore contains Loreli artifact entries so agent-
       // generated files (.loreli/, .claude/, .cursor/hooks.json) never
