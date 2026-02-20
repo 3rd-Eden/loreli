@@ -413,4 +413,58 @@ describe('loreli/workflow', function loreliWorkflow() {
       });
     });
   });
+
+  describe('#claimFirstDiscussion', function claimFirstDiscussionSuite() {
+    class ClaimTestWorkflow extends Workflow {
+      static role = 'action';
+      static template = null;
+      reactor() { return {}; }
+    }
+
+    it('wins when no prior claim exists', async function firstClaim() {
+      const posted = [];
+      const hub = {
+        discussion: async function discussion() {
+          return { id: 'D_1', number: 1, comments: [...posted] };
+        },
+        as: function as() {
+          return {
+            discussionComment: async function discussionComment(discId, body) {
+              posted.push({ id: `c-${posted.length}`, body, author: 'test' });
+            }
+          };
+        }
+      };
+
+      const orch = createOrchestrator(null, null);
+      const wf = new ClaimTestWorkflow(orch, hub);
+      const identity = { name: 'optimus-0' };
+      const won = await wf.claimFirstDiscussion('owner/repo', 1, 'D_1', 'review-claim', identity, 'reviewer');
+      assert.ok(won, 'should win with no prior claims');
+    });
+
+    it('wins re-review after a prior claim from a previous cycle', async function reclaimAfterRevise() {
+      const { mark } = await import('loreli/marker');
+      const oldClaim = { id: 'c-old', body: mark('review-claim', { agent: 'bumblebee-0' }), author: 'test' };
+      const posted = [];
+      const hub = {
+        discussion: async function discussion() {
+          return { id: 'D_1', number: 1, comments: [oldClaim, ...posted] };
+        },
+        as: function as() {
+          return {
+            discussionComment: async function discussionComment(discId, body) {
+              posted.push({ id: `c-${posted.length}`, body, author: 'test' });
+            }
+          };
+        }
+      };
+
+      const orch = createOrchestrator(null, null);
+      const wf = new ClaimTestWorkflow(orch, hub);
+      const identity = { name: 'optimus-0' };
+      const won = await wf.claimFirstDiscussion('owner/repo', 1, 'D_1', 'review-claim', identity, 'reviewer');
+      assert.ok(won, 'should win re-review despite prior claim from previous cycle');
+    });
+  });
 });

@@ -192,6 +192,11 @@ export function validate(raw) {
     }
   }
 
+  if (raw.workspace && typeof raw.workspace === 'object') {
+    out.workspace = {};
+    if (typeof raw.workspace.cleanup === 'boolean') out.workspace.cleanup = raw.workspace.cleanup;
+  }
+
   if (raw.cleanup && typeof raw.cleanup === 'object') {
     out.cleanup = {};
     const ret = raw.cleanup.retention;

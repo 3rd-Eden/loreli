@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
 import { resolve, env } from '../models.js';
+import { mcpJson } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 
 const log = logger('claude');
@@ -37,6 +38,51 @@ const READY_TIMEOUT = 60000;
  * @extends CliAgent
  */
 export class ClaudeBackend extends CliAgent {
+  /**
+   * Return the scaffold descriptor for Claude Code workspaces.
+   *
+   * Claude uses `${GITHUB_TOKEN}` interpolation in `.mcp.json` —
+   * Claude Code resolves this from its parent process environment.
+   * Hooks use PreToolUse to delegate to deny.sh and protect.sh.
+   *
+   * @param {object} [context] - Agent context for env/token injection.
+   * @returns {object} Scaffold descriptor.
+   */
+  static scaffold(context) {
+    const denied = context?.denied ?? [];
+
+    return {
+      configs: [
+        {
+          path: '.mcp.json',
+          content: mcpJson(context, context ? { tokenRef: '${GITHUB_TOKEN}' } : {}),
+          marker: 'loreli',
+          format: 'json'
+        }
+      ],
+      hooks: [
+        {
+          path: '.claude/settings.local.json',
+          key: 'PreToolUse',
+          entry: {
+            matcher: 'Bash',
+            hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/deny.sh"' }]
+          },
+          marker: 'deny.sh'
+        },
+        {
+          path: '.claude/settings.local.json',
+          key: 'PreToolUse',
+          entry: {
+            matcher: 'Write|Edit|MultiEdit',
+            hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/protect.sh"' }]
+          },
+          marker: 'protect.sh'
+        }
+      ],
+      files: []
+    };
+  }
   /**
    * @param {object} opts
    * @param {object} opts.identity - Agent identity.

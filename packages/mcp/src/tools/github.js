@@ -246,7 +246,7 @@ export default {
         if (discNumber && ctx.hub.discussion) {
           try {
             const disc = await ctx.hub.discussion(agent.repo, discNumber);
-            const claimComment = disc.comments?.find(function isClaim(c) { return has(c.body, 'review-claim'); });
+            const claimComment = disc.comments?.findLast(function isClaim(c) { return has(c.body, 'review-claim'); });
             const claimedBy = parse(claimComment?.body, 'review-claim')?.agent;
             if (claimedBy && claimedBy !== agent.identity.name) {
               return {
@@ -341,7 +341,7 @@ export default {
       'are resolved automatically from your session.',
       '',
       'Actions:',
-      '- "create": Open a pull request for your work. Provide title, body, head branch, and optionally base branch (defaults to main). Include reasoning to document your approach and decisions. Your claimed issue is auto-referenced with "Closes #N". Your agent stamp and identity labels are applied automatically. (Action only)',
+      '- "create": Open a pull request for your work. Provide title, body, head branch, and optionally base branch (defaults to merge.base from config). Include reasoning to document your approach and decisions. Your claimed issue is auto-referenced with "Closes #N". Your agent stamp and identity labels are applied automatically. (Action only)',
       '- "review": Submit your review on the assigned PR. Provide event ("APPROVE" or "REQUEST_CHANGES") and body with your assessment. Include reasoning to document how you evaluated the code. Your agent stamp is applied automatically. (Reviewer only)'
     ].join('\n'),
     schema: {
@@ -355,7 +355,7 @@ export default {
         title: { type: 'string', description: 'PR title (required for create).' },
         body: { type: 'string', description: 'PR body or review body (required for both).' },
         head: { type: 'string', description: 'Head branch name (required for create).' },
-        base: { type: 'string', description: 'Base branch name (optional for create, defaults to "main").' },
+        base: { type: 'string', description: 'Base branch name (optional for create, defaults to merge.base from config).' },
         event: { type: 'string', description: 'Review event: "APPROVE" or "REQUEST_CHANGES" (required for review).' },
         reasoning: { type: 'string', description: 'Summary of your approach, key decisions, and trade-offs. Included as a collapsible trace in the PR body or review for human review.' }
       },
@@ -441,14 +441,32 @@ export default {
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
         const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
+        const base = args.base ?? ctx.config?.get?.('merge.base') ?? 'main';
 
-        const pr = await scoped.propose(agent.repo, {
-          title: args.title,
-          body,
-          head: args.head,
-          base: args.base ?? 'main',
-          labels
-        });
+        let pr;
+        let updated = false;
+        try {
+          pr = await scoped.propose(agent.repo, {
+            title: args.title,
+            body,
+            head: args.head,
+            base,
+            labels
+          });
+        } catch (err) {
+          const duplicate = err.status === 422 &&
+            JSON.stringify(err.response?.data ?? '').includes('already exists');
+          if (!duplicate) throw err;
+
+          log.info(`pr/create: PR already exists for ${args.head}, updating`);
+          const open = await ctx.hub.pulls(agent.repo);
+          const existing = open.find(function match(p) { return p.head === args.head; });
+          if (!existing) throw err;
+
+          await ctx.hub.update(agent.repo, existing.number, { title: args.title, body });
+          pr = existing;
+          updated = true;
+        }
 
         // Persist the PR number in the agent's task so subsequent
         // comment tool calls target the PR instead of the issue.
@@ -462,9 +480,10 @@ export default {
           } catch (err) { log.debug(`pr/create: task update failed: ${err.message}`); }
         }
 
-        log.info(`pr/create: "${args.title}" → PR #${pr.number}`);
+        const verb = updated ? 'Updated' : 'Created';
+        log.info(`pr/${verb.toLowerCase()}: "${args.title}" → PR #${pr.number}`);
         return {
-          content: [{ type: 'text', text: `Created PR #${pr.number}: ${args.title}\nURL: ${pr.url}` }]
+          content: [{ type: 'text', text: `${verb} PR #${pr.number}: ${args.title}\nURL: ${pr.url}` }]
         };
       }
 

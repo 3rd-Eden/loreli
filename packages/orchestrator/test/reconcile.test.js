@@ -6,8 +6,12 @@
  * gap where team_status shows agents as "working" after their
  * underlying processes have died.
  */
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { Orchestrator } from '../src/index.js';
 import { Registry } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
@@ -40,7 +44,10 @@ function fakeAgent(opts = {}) {
     set state(v) { state = v; },
     paneId: '%42',
     async alive() { return opts.alive ?? true; },
-    async capture() { return 'output'; },
+    async capture() {
+      if (opts.captureThrows) throw new Error('pane gone');
+      return opts.captureOutput ?? 'output';
+    },
     async stop() { stopped = true; state = 'dormant'; },
     get stopped() { return stopped; },
     canTransition(next) {
@@ -216,6 +223,93 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorReconcileSuite
       const orch = setup();
       const reconciled = await orch.reconcile();
       assert.deepEqual(reconciled, []);
+    });
+  });
+
+  describe('#snapshot()', function snapshotSuite() {
+    let tmpHome;
+
+    beforeEach(async function createTmpHome() {
+      tmpHome = await mkdtemp(join(tmpdir(), 'loreli-snap-'));
+    });
+
+    afterEach(async function cleanTmpHome() {
+      if (tmpHome) await rm(tmpHome, { recursive: true, force: true });
+    });
+
+    /**
+     * @param {object} [overrides]
+     * @returns {Orchestrator}
+     */
+    function snapshotSetup(overrides = {}) {
+      const config = new Config();
+      const registry = new Registry();
+      const backends = new BackendRegistry();
+
+      const orch = new Orchestrator({
+        hub: {},
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage: { home: tmpHome },
+        config
+      });
+      orch.sessionId = overrides.sessionId ?? 'test-session-1';
+      return orch;
+    }
+
+    it('reconcile writes death snapshot before removing agent', async function reconcileWritesSnapshot() {
+      const orch = snapshotSetup();
+      const logsDir = join(tmpHome, 'sessions', 'test-session-1', 'logs');
+      await mkdir(logsDir, { recursive: true });
+
+      const agent = fakeAgent({ name: 'dead-snap', alive: false, state: 'working', captureOutput: 'FATAL: API key expired\nstack trace here' });
+      orch.agents.set('dead-snap', agent);
+
+      await orch.reconcile();
+
+      const content = await readFile(join(logsDir, 'dead-snap.death.log'), 'utf8');
+      assert.ok(content.includes('API key expired'), 'death log should contain captured output');
+      assert.ok(content.includes('stack trace here'), 'death log should contain full output');
+    });
+
+    it('reconcile handles capture failure gracefully', async function reconcileCaptureFailure() {
+      const orch = snapshotSetup();
+      const logsDir = join(tmpHome, 'sessions', 'test-session-1', 'logs');
+      await mkdir(logsDir, { recursive: true });
+
+      const agent = fakeAgent({ name: 'broken-snap', alive: false, state: 'working', captureThrows: true });
+      orch.agents.set('broken-snap', agent);
+
+      const reconciled = await orch.reconcile();
+      assert.deepEqual(reconciled, ['broken-snap'], 'agent should still be removed even when capture fails');
+      assert.equal(orch.agents.has('broken-snap'), false);
+    });
+
+    it('kill writes death snapshot before stopping agent', async function killWritesSnapshot() {
+      const orch = snapshotSetup();
+      const logsDir = join(tmpHome, 'sessions', 'test-session-1', 'logs');
+      await mkdir(logsDir, { recursive: true });
+
+      const identity = orch.identityRegistry.acquire('transformers', 'anthropic');
+      const agent = fakeAgent({ name: identity.name, alive: true, state: 'working', captureOutput: 'KILLED: budget exceeded' });
+      agent.identity = identity;
+      orch.agents.set(identity.name, agent);
+
+      await orch.kill(identity.name);
+
+      const content = await readFile(join(logsDir, `${identity.name}.death.log`), 'utf8');
+      assert.ok(content.includes('budget exceeded'), 'death log should contain captured output');
+    });
+
+    it('snapshot skips silently when sessionId is missing', async function skipsWithoutSession() {
+      const orch = snapshotSetup();
+      orch.sessionId = null;
+
+      const agent = fakeAgent({ name: 'no-session', alive: false, state: 'working', captureOutput: 'should not write' });
+      orch.agents.set('no-session', agent);
+
+      const reconciled = await orch.reconcile();
+      assert.deepEqual(reconciled, ['no-session'], 'agent should still be removed');
     });
   });
 

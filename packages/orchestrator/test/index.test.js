@@ -345,7 +345,6 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
         backendRegistry: backends, storage
       });
       orch.sessionId = sid;
-      orch.repo = 'owner/repo';
 
       // Intercept spawn to check storage state at spawn time
       const originalSpawn = orch.spawn.bind(orch);
@@ -359,7 +358,6 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
 
       assert.ok(dataAtSpawnTime, 'session data should exist before spawn() is called');
       assert.equal(dataAtSpawnTime.role, 'reviewer', 'saved role should match');
-      assert.equal(dataAtSpawnTime.repo, 'owner/repo', 'saved repo should match');
       assert.ok(dataAtSpawnTime.identity, 'saved identity should exist');
 
       await orch.kill(enlisted.identity.name);

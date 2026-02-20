@@ -5,7 +5,7 @@ import { Config, check } from 'loreli/config';
 import { hub as createHub, definitions } from 'loreli/hub';
 import { logger, bind } from 'loreli/log';
 import { models } from 'loreli/agent';
-import { ENTRY, CODEX_TOML, CONFIGS, prune as pruneWorkspaces } from 'loreli/workspace';
+import { ENTRY, CODEX_TOML, CONFIGS as LEGACY_CONFIGS, prune as pruneWorkspaces } from 'loreli/workspace';
 import { Tmux } from 'loreli/tmux';
 import { responder } from 'loreli/workflow';
 
@@ -160,10 +160,12 @@ export default {
       await ensureDependency(ctx.hub, repo, scaffolded);
 
       // Ensure MCP configs exist with the loreli server entry for each
-      // supported agent CLI (Claude, Cursor, Codex). Merges into existing
-      // configs rather than overwriting, so user-configured MCP servers
-      // are preserved.
-      await ensureMcpConfigs(ctx.hub, repo, scaffolded);
+      // supported agent CLI (Claude, Cursor, Codex). Config paths come
+      // from the backend registry so adding a backend doesn't require
+      // touching this tool. Falls back to legacy CONFIGS if registry
+      // has no backends loaded yet.
+      const configPaths = backendRegistry.configPaths();
+      await ensureMcpConfigs(ctx.hub, repo, scaffolded, configPaths.length ? configPaths : LEGACY_CONFIGS);
 
       // Ensure .gitignore contains Loreli artifact entries so agent-
       // generated files (.loreli/, .claude/, .cursor/hooks.json) never
@@ -443,7 +445,7 @@ export default {
  * @param {string[]} scaffolded - Mutable list of scaffolded file descriptions (for reporting).
  * @returns {Promise<void>}
  */
-// MCP config constants (ENTRY, CODEX_TOML, CONFIGS) imported from @loreli/workspace
+// MCP config constants (ENTRY, CODEX_TOML) imported from @loreli/workspace
 // LORELI_TOML needs a leading newline for appending to existing TOML files
 const LORELI_TOML = `\n${CODEX_TOML}`;
 
@@ -463,10 +465,11 @@ const LORELI_TOML = `\n${CODEX_TOML}`;
  * @param {object} hub - GitHub hub instance.
  * @param {string} repo - "owner/name" repository.
  * @param {string[]} scaffolded - Mutable list of scaffolded file descriptions.
+ * @param {Array<{path: string, format: string, marker: string}>} configs - Config entries from backend registry.
  * @returns {Promise<void>}
  */
-async function ensureMcpConfigs(hub, repo, scaffolded) {
-  for (const entry of CONFIGS) {
+async function ensureMcpConfigs(hub, repo, scaffolded, configs) {
+  for (const entry of configs) {
     let existing;
     try {
       existing = await hub.read(repo, entry.path);

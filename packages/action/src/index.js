@@ -140,7 +140,7 @@ export class ActionWorkflow extends Workflow {
    *
    * The `dispatch` handler checks for dormant action agents and
    * unclaimed issues on each tick. When a dormant agent is found,
-   * its workspace is reset to origin/main, it is respawned, and
+   * its workspace is reset to the configured base branch, it is respawned, and
    * dispatched to the next unclaimed issue.
    *
    * @returns {Record<string, function>} Handler map.
@@ -272,8 +272,9 @@ export class ActionWorkflow extends Workflow {
         const home = this.orchestrator.storage?.home;
         const wsRoot = home ? `${home}/workspaces` : undefined;
         const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
+        const base = this.orchestrator.cfg?.get?.('merge.base') ?? 'main';
         try {
-          await reset(cwd, agent.identity.name, issue.number);
+          await reset(cwd, agent.identity.name, issue.number, base);
         } catch (err) {
           log.warn(`dispatch: workspace reset failed for ${agent.identity.name}: ${err.message}`);
         }
@@ -498,8 +499,9 @@ export class ActionWorkflow extends Workflow {
       const home = this.orchestrator.storage?.home;
       const wsRoot = home ? `${home}/workspaces` : undefined;
       const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
+      const base = this.orchestrator.cfg?.get?.('merge.base') ?? 'main';
       try {
-        await reset(cwd, agent.identity.name, issue.number);
+        await reset(cwd, agent.identity.name, issue.number, base);
       } catch (err) {
         log.warn(`work: branch reset failed for ${agent.identity.name}: ${err.message}`);
       }
@@ -659,7 +661,7 @@ export class ActionWorkflow extends Workflow {
               title: issue.title,
               body,
               head: branch,
-              base: 'main',
+              base: this.orchestrator.cfg?.get?.('merge.base') ?? 'main',
               labels
             });
             log.info(`relay: auto-created PR #${pr.number} for ${agent.identity.name}`);

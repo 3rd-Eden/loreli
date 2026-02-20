@@ -49,12 +49,14 @@ export const CODEX_TOML = '[mcp_servers.loreli]\ncommand = "npx"\nargs = ["lorel
  * @param {string} [context.repo] - Target repository (owner/name).
  * @returns {string} TOML string for .codex/config.toml.
  */
-function codexToml(context) {
+export function codexToml(context) {
   let toml = '[mcp_servers.loreli]\ncommand = "npx"\nargs = ["loreli", "mcp"]\n';
   if (context?.session) {
     toml += `\n[mcp_servers.loreli.env]\nLORELI_SESSION = "${context.session}"\nLORELI_AGENT = "${context.agent}"\nLORELI_REPO = "${context.repo}"\n`;
     if (context.home) toml += `LORELI_HOME = "${context.home}"\n`;
-    // GITHUB_TOKEN is NOT written to TOML config — propagated via backend _env.
+    // Codex env_vars whitelists parent process env vars for forwarding
+    // to the MCP subprocess — no literal secret in the file.
+    toml += 'env_vars = ["GITHUB_TOKEN"]\n';
   }
   return toml;
 }
@@ -362,9 +364,21 @@ export function pathFor(name, root = DEFAULT_ROOT) {
  * @param {string} [context.session] - Session ID.
  * @param {string} [context.agent] - Agent identity name.
  * @param {string} [context.repo] - Target repository (owner/name).
+ * @param {object} [opts] - Generation options.
+ * @param {string} [opts.tokenRef] - Host-specific interpolation
+ *   reference for GITHUB_TOKEN. Each MCP host resolves env
+ *   references with its own syntax:
+ *   - Claude Code: `${GITHUB_TOKEN}`
+ *   - Cursor IDE:  `${env:GITHUB_TOKEN}`
+ *   The file only contains a reference — never the literal secret.
+ * @param {string} [opts.envFile] - Path to a `.env` file that the
+ *   MCP host loads at spawn time. Used for cursor-agent which does
+ *   not support `${env:NAME}` interpolation. The secret lives in
+ *   the referenced file (inside `.git/`, unstageable), not in the
+ *   JSON config itself.
  * @returns {string} JSON string for .mcp.json files.
  */
-function mcpJson(context) {
+export function mcpJson(context, { tokenRef, envFile } = {}) {
   const entry = { ...ENTRY };
   if (context?.session) {
     entry.env = {
@@ -372,48 +386,127 @@ function mcpJson(context) {
       LORELI_AGENT: context.agent,
       LORELI_REPO: context.repo
     };
-    // Propagate storage location so the agent subprocess uses the
-    // same session directory as the host process that spawned it.
     if (context.home) entry.env.LORELI_HOME = context.home;
-    // GITHUB_TOKEN is NOT written to config files — it's propagated
-    // via backend _env to prevent token exposure in committed files.
+    if (tokenRef) entry.env.GITHUB_TOKEN = tokenRef;
   }
+  if (envFile) entry.envFile = envFile;
   return JSON.stringify({ mcpServers: { loreli: entry } }, null, 2) + '\n';
 }
 
 /**
- * Prepare an agent's working directory with MCP configs.
+ * Build legacy scaffold descriptors when no backends provide them.
  *
- * Scaffolds the minimum files that CLI backends expect:
- *  - `.mcp.json` — used by Claude's `--mcp-config` flag
- *  - `.cursor/mcp.json` — used by Cursor's workspace discovery
- *  - `.codex/config.toml` — used by Codex's config discovery
+ * Replicates the hardcoded Claude + Cursor + Codex scaffolding that
+ * prepare() previously contained inline. Used as a backward-compat
+ * fallback when callers don't pass explicit descriptors.
  *
- * Uses `{ flag: 'wx' }` (exclusive create) so existing files are
- * never overwritten. This makes prepare() safe to call on a
- * directory that already has configs (e.g. from a repo clone).
+ * @param {object} [context] - Agent context for env injection.
+ * @returns {object[]} Array of scaffold descriptors.
+ */
+function legacyDescriptors(context) {
+  const denied = context?.denied ?? [];
+  const dangerousCommands = [
+    ...denied,
+    'git', 'rm', 'mv', 'chmod', 'sed', 'perl', 'tee', 'truncate',
+    'node', 'python', 'python3', 'ruby'
+  ];
+  const unique = [...new Set(dangerousCommands)];
+
+  return [
+    {
+      configs: [{
+        path: '.mcp.json',
+        content: mcpJson(context, context ? { tokenRef: '${GITHUB_TOKEN}' } : {}),
+        marker: 'loreli',
+        format: 'json'
+      }],
+      hooks: [
+        {
+          path: '.claude/settings.local.json',
+          key: 'PreToolUse',
+          entry: {
+            matcher: 'Bash',
+            hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/deny.sh"' }]
+          },
+          marker: 'deny.sh'
+        },
+        {
+          path: '.claude/settings.local.json',
+          key: 'PreToolUse',
+          entry: {
+            matcher: 'Write|Edit|MultiEdit',
+            hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/protect.sh"' }]
+          },
+          marker: 'protect.sh'
+        }
+      ],
+      files: []
+    },
+    {
+      configs: [{
+        path: '.cursor/mcp.json',
+        content: mcpJson(context, context ? { envFile: '.git/loreli.env' } : {}),
+        marker: 'loreli',
+        format: 'json'
+      }],
+      hooks: [{
+        path: '.cursor/hooks.json',
+        key: 'beforeShellExecution',
+        entry: { command: '.loreli/deny.sh', matcher: cursorMatcher(unique) },
+        marker: 'deny.sh',
+        defaults: { version: 1 }
+      }],
+      files: context?.token
+        ? [{ path: '.git/loreli.env', content: `GITHUB_TOKEN=${context.token}\n`, mode: 0o600 }]
+        : []
+    },
+    {
+      configs: [{
+        path: '.codex/config.toml',
+        content: codexToml(context),
+        marker: 'mcp_servers.loreli',
+        format: 'toml'
+      }],
+      hooks: [],
+      files: []
+    }
+  ];
+}
+
+/**
+ * Prepare an agent's working directory with MCP configs, hooks, and
+ * security scaffolding.
  *
- * When context is provided, JSON configs include env vars for
- * LORELI_SESSION, LORELI_AGENT, and LORELI_REPO so the agent's
- * MCP server can hydrate state from the session store on startup.
+ * When `descriptors` are provided (from `BackendRegistry.scaffoldAll()`),
+ * uses them to determine which config files and hooks to write — no
+ * backend-specific knowledge needed. When omitted, falls back to
+ * built-in legacy descriptors for backward compatibility.
+ *
+ * Shared security scaffolding (deny.sh, protect.sh, secretlintrc,
+ * .gitignore) is always written regardless of descriptors.
+ *
+ * Uses `{ flag: 'wx' }` (exclusive create) when no context is
+ * provided so existing files are never overwritten. When context
+ * is present, overwrites with `'w'` because session identity
+ * changes between runs.
  *
  * @param {string} cwd - Absolute path to the agent workspace.
  * @param {object} [context] - Agent context for env injection.
  * @param {string} [context.session] - Session ID.
  * @param {string} [context.agent] - Agent identity name.
  * @param {string} [context.repo] - Target repository (owner/name).
+ * @param {object[]} [descriptors] - Scaffold descriptors from backends.
  * @returns {Promise<void>}
  */
-export async function prepare(cwd, context) {
+export async function prepare(cwd, context, descriptors) {
   await mkdir(cwd, { recursive: true });
 
-  const json = context ? mcpJson(context) : MCP_JSON;
+  const descs = descriptors ?? legacyDescriptors(context);
 
   // When context is provided, always overwrite config files because
   // the session/agent identity changes between runs. Without context,
   // use wx (exclusive create) to avoid clobbering user-modified configs.
   const flag = context ? 'w' : 'wx';
-  const toml = context ? codexToml(context) : CODEX_TOML;
 
   // Read-then-merge .gitignore: preserve existing rules, append loreli
   // rules only if missing. Prevents destroying the repo's gitignore.
@@ -433,45 +526,25 @@ export async function prepare(cwd, context) {
     await writeFile(join(cwd, '.gitignore'), existingIgnore + block);
   }
 
-  const writes = [
-    writeFile(join(cwd, '.mcp.json'), json, { flag }),
-    mkdir(join(cwd, '.cursor'), { recursive: true })
-      .then(() => writeFile(join(cwd, '.cursor', 'mcp.json'), json, { flag })),
-    mkdir(join(cwd, '.codex'), { recursive: true })
-      .then(() => writeFile(join(cwd, '.codex', 'config.toml'), toml, { flag }))
-  ];
+  // Generic config write loop — writes each descriptor's configs
+  const writes = [];
+  for (const desc of descs) {
+    for (const cfg of desc.configs ?? []) {
+      const target = join(cwd, cfg.path);
+      const dir = dirname(target);
+      if (dir !== cwd) {
+        writes.push(
+          mkdir(dir, { recursive: true })
+            .then(() => writeFile(target, cfg.content, { flag }))
+        );
+      } else {
+        writes.push(writeFile(target, cfg.content, { flag }));
+      }
+    }
+  }
 
-  // Security hooks are ALWAYS scaffolded regardless of deny list.
-  // deny.sh is overwritten every call (deny list may change).
-  // protect.sh is overwritten every call (script may be updated).
-  // Hooks files are merged to preserve existing repo hooks.
+  // Security scripts and secretlint — always scaffolded
   const denied = context?.denied ?? [];
-
-  /** @type {object} Claude PreToolUse hook entries for deny + protect. */
-  const claudeDeny = {
-    matcher: 'Bash',
-    hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/deny.sh"' }]
-  };
-  const claudeProtect = {
-    matcher: 'Write|Edit|MultiEdit',
-    hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.loreli/protect.sh"' }]
-  };
-
-  // Expanded cursor matcher: route dangerous commands through deny.sh.
-  const dangerousCommands = [
-    ...denied,
-    'git', 'rm', 'mv', 'chmod', 'sed', 'perl', 'tee', 'truncate',
-    'node', 'python', 'python3', 'ruby'
-  ];
-  const uniqueCommands = [...new Set(dangerousCommands)];
-
-  /** @type {object} Cursor beforeShellExecution hook entry. */
-  const cursorEntry = {
-    command: '.loreli/deny.sh',
-    matcher: cursorMatcher(uniqueCommands)
-  };
-
-  // Secretlint config: written on every prepare so updates propagate.
   const secretlintrc = JSON.stringify({
     rules: [{ id: '@secretlint/secretlint-rule-preset-recommend' }]
   }, null, 2) + '\n';
@@ -482,23 +555,30 @@ export async function prepare(cwd, context) {
       .then(() => Promise.all([
         writeFile(join(cwd, '.loreli', 'deny.sh'), denyScript(denied), { mode: 0o755 }),
         writeFile(join(cwd, '.loreli', 'protect.sh'), protectScript(), { mode: 0o755 })
-      ])),
-    mkdir(join(cwd, '.claude'), { recursive: true })
-      .then(() => mergeHook(
-        join(cwd, '.claude', 'settings.local.json'),
-        'PreToolUse', claudeDeny, 'deny.sh'
-      ))
-      .then(() => mergeHook(
-        join(cwd, '.claude', 'settings.local.json'),
-        'PreToolUse', claudeProtect, 'protect.sh'
-      )),
-    mkdir(join(cwd, '.cursor'), { recursive: true })
-      .then(() => mergeHook(
-        join(cwd, '.cursor', 'hooks.json'),
-        'beforeShellExecution', cursorEntry, 'deny.sh',
-        { version: 1 }
-      ))
+      ]))
   );
+
+  // Generic hook merge loop — groups hooks by target file to avoid
+  // race conditions when multiple descriptors write the same file.
+  // Hooks for the same file are chained sequentially; different
+  // files run in parallel.
+  const hooksByPath = new Map();
+  for (const desc of descs) {
+    for (const hook of desc.hooks ?? []) {
+      const target = join(cwd, hook.path);
+      if (!hooksByPath.has(target)) hooksByPath.set(target, []);
+      hooksByPath.get(target).push(hook);
+    }
+  }
+
+  for (const [target, hooks] of hooksByPath) {
+    const dir = dirname(target);
+    let chain = mkdir(dir, { recursive: true });
+    for (const hook of hooks) {
+      chain = chain.then(() => mergeHook(target, hook.key, hook.entry, hook.marker, hook.defaults));
+    }
+    writes.push(chain);
+  }
 
   const results = await Promise.allSettled(writes);
 
@@ -507,6 +587,41 @@ export async function prepare(cwd, context) {
   for (const result of results) {
     if (result.status === 'rejected' && result.reason?.code !== 'EEXIST') {
       throw result.reason;
+    }
+  }
+}
+
+/**
+ * Scaffolding paths that must stay invisible to `git add -A`.
+ *
+ * When a previous run committed these to main, they become tracked.
+ * `.gitignore` cannot prevent `git add -A` from staging modifications
+ * to tracked files. `skip-worktree` tells git to ignore local changes,
+ * so even a raw `git add -A && git commit` never captures config diffs.
+ *
+ * @type {string[]}
+ */
+const SKIP_PATHS = [
+  '.mcp.json', '.cursor/mcp.json', '.codex/config.toml',
+  '.gitignore', '.secretlintrc.json'
+];
+
+/**
+ * Mark scaffolding files as skip-worktree so `git add -A` ignores them.
+ *
+ * Only operates on files that are actually tracked in the index —
+ * untracked files are already covered by `.gitignore`. Silently skips
+ * non-git directories and untracked paths.
+ *
+ * @param {string} cwd - Workspace root (must contain `.git/`).
+ * @returns {Promise<void>}
+ */
+async function shield(cwd) {
+  for (const path of SKIP_PATHS) {
+    try {
+      await run('git', ['-C', cwd, 'update-index', '--skip-worktree', path]);
+    } catch {
+      // File not tracked or not in index — nothing to shield
     }
   }
 }
@@ -527,9 +642,10 @@ export async function prepare(cwd, context) {
  * @param {string} name - Agent identity name.
  * @param {string} [root] - Base directory for workspaces.
  * @param {object} [context] - Agent context for MCP config env injection.
+ * @param {object[]} [descriptors] - Scaffold descriptors from backends.
  * @returns {Promise<string>} Absolute path to the created worktree.
  */
-export async function create(repo, branch, name, root = DEFAULT_ROOT, context) {
+export async function create(repo, branch, name, root = DEFAULT_ROOT, context, descriptors) {
   const cwd = pathFor(name, root);
   const marker = join(cwd, '.loreli', 'session');
 
@@ -543,7 +659,8 @@ export async function create(repo, branch, name, root = DEFAULT_ROOT, context) {
       : null;
 
     if (!context?.session || stored === context.session) {
-      await prepare(cwd, context);
+      await prepare(cwd, context, descriptors);
+      await shield(cwd);
       return cwd;
     }
     // Session mismatch — stale workspace, fall through to fresh clone
@@ -596,6 +713,20 @@ export async function create(repo, branch, name, root = DEFAULT_ROOT, context) {
       `!${join(cwd, '.loreli', 'git-credential.sh')}`]);
   }
 
+  // Write descriptor files that require .git/ to exist (e.g.
+  // .git/loreli.env for cursor-agent envFile token propagation).
+  // When no descriptors provided, fall back to legacy behavior.
+  const descs = descriptors ?? legacyDescriptors(context);
+  for (const desc of descs) {
+    for (const file of desc.files ?? []) {
+      const target = join(cwd, file.path);
+      const dir = dirname(target);
+      await mkdir(dir, { recursive: true });
+      const opts = file.mode ? { mode: file.mode } : {};
+      await writeFile(target, file.content, opts);
+    }
+  }
+
   // Persist session marker so subsequent spawns in the same session
   // reuse this workspace, but a new session triggers a fresh clone.
   if (context?.session) {
@@ -603,7 +734,8 @@ export async function create(repo, branch, name, root = DEFAULT_ROOT, context) {
     await writeFile(marker, context.session, 'utf8');
   }
 
-  await prepare(cwd, context);
+  await prepare(cwd, context, descriptors);
+  await shield(cwd);
   return cwd;
 }
 
@@ -696,7 +828,7 @@ export async function prune(sessionId, root = DEFAULT_ROOT) {
  * After a one-shot agent completes work on an issue and its PR is
  * created, the workspace branch still has the previous issue's
  * changes. This function fetches the latest remote state and
- * force-recreates the agent's branch from origin/main, giving the
+ * force-recreates the agent's branch from the configured base, giving the
  * agent a clean workspace for the next issue.
  *
  * When an issue number is provided, the branch is named per-issue
@@ -734,8 +866,22 @@ async function cleanScaffolding(cwd) {
   }
 }
 
-export async function reset(cwd, name, issue) {
-  await run('git', ['-C', cwd, 'fetch', 'origin']);
+/**
+ * Reset a workspace to a clean state branched from the configured base.
+ *
+ * @param {string} cwd - Workspace directory path.
+ * @param {string} name - Agent identity name.
+ * @param {number} [issue] - Issue number for per-issue branches.
+ * @param {string} [base='main'] - Base branch to reset onto (from merge.base config).
+ * @returns {Promise<void>}
+ */
+export async function reset(cwd, name, issue, base = 'main') {
+  // Explicit base ref fetch required: agent workspaces are cloned with
+  // --single-branch, so a bare `fetch origin` only downloads the clone's
+  // tracked branch. When merge.base differs (e.g. 'loreli'), the ref
+  // won't exist locally without an explicit refspec.
+  await run('git', ['-C', cwd, 'fetch', 'origin',
+    `+refs/heads/${base}:refs/remotes/origin/${base}`]);
 
   // Discard any uncommitted changes from the previous run
   await run('git', ['-C', cwd, 'checkout', '--', '.']);
@@ -745,11 +891,11 @@ export async function reset(cwd, name, issue) {
   // Per-issue branches avoid collisions when an agent handles
   // multiple issues sequentially — each issue gets its own PR branch.
   const branch = issue ? `${name}/issue-${issue}` : `${name}/work`;
-  await run('git', ['-C', cwd, 'checkout', '-B', branch, 'origin/main']);
+  await run('git', ['-C', cwd, 'checkout', '-B', branch, `origin/${base}`]);
 
-  // Keep local main in sync so reviewer agents running
-  // `git diff main...` see correct diffs, not stale refs.
-  await run('git', ['-C', cwd, 'branch', '-f', 'main', 'origin/main']);
+  // Keep local base in sync so reviewer agents running
+  // `git diff <base>...` see correct diffs, not stale refs.
+  await run('git', ['-C', cwd, 'branch', '-f', base, `origin/${base}`]);
 }
 
 /**
@@ -762,23 +908,24 @@ export async function reset(cwd, name, issue) {
  *
  * The explicit branch fetch is required because agent workspaces are
  * cloned with `--single-branch`, which restricts the default fetch
- * refspec to only the initial branch (main). A bare `fetch origin`
+ * refspec to only the initial branch. A bare `fetch origin`
  * would never download PR branches — `git fetch origin <branch>`
  * bypasses that restriction.
  *
  * @param {string} cwd - Workspace directory path.
  * @param {string} branch - Remote branch name (e.g. 'megatron-0/issue-42').
+ * @param {string} [base='main'] - Base branch to keep in sync (from merge.base config).
  * @returns {Promise<void>}
  */
-export async function checkout(cwd, branch) {
+export async function checkout(cwd, branch, base = 'main') {
   await run('git', ['-C', cwd, 'fetch', 'origin',
     `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
-    '+refs/heads/main:refs/remotes/origin/main']);
+    `+refs/heads/${base}:refs/remotes/origin/${base}`]);
   await run('git', ['-C', cwd, 'checkout', '--', '.']);
   try { await run('git', ['-C', cwd, 'clean', '-fd']); } catch { /* ok */ }
   await cleanScaffolding(cwd);
   await run('git', ['-C', cwd, 'checkout', '-B', branch, `origin/${branch}`]);
-  await run('git', ['-C', cwd, 'branch', '-f', 'main', 'origin/main']);
+  await run('git', ['-C', cwd, 'branch', '-f', base, `origin/${base}`]);
 }
 
 /**

@@ -393,7 +393,22 @@ export class Loreli {
    * @returns {Promise<void>}
    */
   async _hydrateHub() {
-    const token = process.env.GITHUB_TOKEN;
+    let token = process.env.GITHUB_TOKEN;
+
+    // cursor-agent CLI does not support ${env:NAME} interpolation or
+    // reliable envFile loading. Fall back to .git/loreli.env which
+    // create() writes inside .git/ (inherently unstageable by git).
+    if (!token) {
+      try {
+        const { readFileSync } = await import('node:fs');
+        const env = readFileSync(join(process.cwd(), '.git', 'loreli.env'), 'utf8');
+        const match = env.match(/^GITHUB_TOKEN=(.+)$/m);
+        if (match) token = match[1].trim();
+      } catch {
+        // File doesn't exist — not a workspace created by create()
+      }
+    }
+
     if (!token) {
       log.debug('no GITHUB_TOKEN — agent hub not created');
       return;

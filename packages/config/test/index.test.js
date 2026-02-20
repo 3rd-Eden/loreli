@@ -604,6 +604,17 @@ describe('loreli/config', function loreliConfig() {
         assert.equal(config.get('theme'), 'transformers');
         assert.equal(config.get('model'), 'fast');
       });
+
+      it('preserves workspace.cleanup boolean through merge', function workspaceCleanup() {
+        const config = new Config();
+        config.merge({ workspace: { cleanup: true } });
+        assert.equal(config.get('workspace.cleanup'), true);
+      });
+
+      it('defaults workspace.cleanup to false', function workspaceCleanupDefault() {
+        const config = new Config();
+        assert.equal(config.get('workspace.cleanup'), false);
+      });
     });
 
     describe('#toJSON', function toJsonFn() {

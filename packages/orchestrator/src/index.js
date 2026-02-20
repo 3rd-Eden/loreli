@@ -1,7 +1,8 @@
-import { rm } from 'node:fs/promises';
+import { rm, writeFile, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { Factory, Session } from 'loreli/agent';
+import { Factory, Session, output } from 'loreli/agent';
 import { Tmux } from 'loreli/tmux';
 import { prepare } from 'loreli/workspace';
 import { pick, side } from 'loreli/identity';
@@ -370,6 +371,7 @@ export class Orchestrator extends EventEmitter {
 
     // Phase 3: Force stop and clean up
     const session = agent.session;
+    await this.snapshot(name, agent);
     await agent.stop();
 
     // Clean up the agent's workspace directory when configured
@@ -415,6 +417,7 @@ export class Orchestrator extends EventEmitter {
 
     log.warn(`force killing agent: ${name}`);
     const session = agent.session;
+    await this.snapshot(name, agent);
     await agent.stop();
 
     // Clean up the agent's workspace directory when configured
@@ -668,6 +671,34 @@ export class Orchestrator extends EventEmitter {
     } catch { return null; }
   }
 
+  // ── Death Snapshot ──────────────────────────────────
+
+  /**
+   * Capture a dying agent's pane output and write it to the session
+   * logs directory as `<name>.death.log`. Requires `remain-on-exit`
+   * on the pane so output survives after the process exits.
+   *
+   * Non-fatal: silently skips when session or storage is unavailable,
+   * and logs a warning when capture or write fails.
+   *
+   * @param {string} name - Agent identity name.
+   * @param {object} agent - Agent instance with a `capture()` method.
+   * @returns {Promise<void>}
+   */
+  async snapshot(name, agent) {
+    if (!this.sessionId || !this.storage?.home) return;
+    try {
+      const raw = await agent.capture();
+      const cleaned = output.clean(raw);
+      const dir = join(this.storage.home, 'sessions', this.sessionId, 'logs');
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, `${name}.death.log`), cleaned, 'utf8');
+      log.info(`death snapshot written: ${name}`);
+    } catch (err) {
+      log.warn(`death snapshot failed for ${name}: ${err.message}`);
+    }
+  }
+
   // ── Reconcile (Liveness Sweep) ───────────────────────
 
   /**
@@ -687,9 +718,9 @@ export class Orchestrator extends EventEmitter {
    */
   async reconcile() {
     const reconciled = [];
-    const snapshot = [...this.agents.entries()];
+    const entries = [...this.agents.entries()];
 
-    for (const [name, agent] of snapshot) {
+    for (const [name, agent] of entries) {
       if (agent.state === 'dormant') continue;
 
       let alive;
@@ -703,6 +734,7 @@ export class Orchestrator extends EventEmitter {
 
       log.warn(`reconcile: ${name} pane is dead (state was "${agent.state}") — removing`);
 
+      await this.snapshot(name, agent);
       try { await agent.stop(); } catch { /* pane already dead */ }
 
       this.agents.delete(name);

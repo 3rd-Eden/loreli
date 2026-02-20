@@ -563,8 +563,9 @@ export class ReviewWorkflow extends Workflow {
       const home = this.orchestrator.storage?.home;
       const wsRoot = home ? `${home}/workspaces` : undefined;
       const reviewerCwd = reviewer.cwd ?? pathFor(reviewer.identity.name, wsRoot);
+      const base = this.orchestrator.cfg?.get?.('merge.base') ?? 'main';
       try {
-        await checkout(reviewerCwd, pr.head);
+        await checkout(reviewerCwd, pr.head, base);
         log.info(`scan: checked out ${pr.head} in ${reviewer.identity.name}'s workspace`);
       } catch (err) {
         log.warn(`scan: branch checkout failed for ${reviewer.identity.name}: ${err.message}`);
@@ -1075,7 +1076,7 @@ export class ReviewWorkflow extends Workflow {
           number: prNum,
           title: prDetails?.title ?? `Re-review PR #${prNum}`,
           head: prDetails?.head ?? `${agent.identity.name}/work`,
-          base: prDetails?.base ?? 'main',
+          base: prDetails?.base ?? this.orchestrator.cfg?.get?.('merge.base') ?? 'main',
           issue: 'Re-review after feedback was addressed.',
           author: agent.identity.name,
           authorProvider: agent.identity.provider,
@@ -1165,7 +1166,7 @@ export class ReviewWorkflow extends Workflow {
           number: prNum,
           title: prDetails?.title ?? `Re-review PR #${prNum}`,
           head: prDetails?.head ?? `${agent.identity.name}/work`,
-          base: prDetails?.base ?? 'main',
+          base: prDetails?.base ?? this.orchestrator.cfg?.get?.('merge.base') ?? 'main',
           issue: 'Re-review after feedback was addressed.',
           author: agent.identity.name,
           authorProvider: agent.identity.provider,

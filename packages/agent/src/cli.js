@@ -17,9 +17,36 @@ const log = logger('agent');
  * specific CLI flags, and optionally override `spawn()` and
  * `_navigate()` for custom readiness detection.
  *
+ * Backends that need workspace scaffolding (config files, hooks,
+ * token propagation) override the static `scaffold()` method to
+ * return a declarative descriptor consumed by `workspace.prepare()`.
+ *
  * @extends Agent
  */
 export class CliAgent extends Agent {
+  /**
+   * Return a scaffold descriptor for this backend's workspace needs.
+   *
+   * Each CLI backend overrides this to declare the config files,
+   * hooks, and additional files it needs written into the agent's
+   * working directory. Workspace code writes them generically —
+   * no backend-specific knowledge required.
+   *
+   * @param {object} [context] - Agent context for env/token injection.
+   * @param {string} [context.session] - Session ID.
+   * @param {string} [context.agent] - Agent identity name.
+   * @param {string} [context.repo] - Target repository (owner/name).
+   * @param {string} [context.home] - Loreli home directory.
+   * @param {string} [context.token] - GitHub token.
+   * @param {string[]} [context.denied] - Commands to block.
+   * @returns {object|null} Scaffold descriptor or null if no scaffolding needed.
+   * @property {Array<{path: string, content: string, marker: string, format: string}>} configs - Config files.
+   * @property {Array<{path: string, key: string, entry: object, marker: string, defaults?: object}>} hooks - Hook entries to merge.
+   * @property {Array<{path: string, content: string, mode?: number}>} files - Additional files (e.g. .git/loreli.env).
+   */
+  static scaffold() {
+    return null;
+  }
   /**
    * @param {object} opts
    * @param {object} opts.identity - Agent identity.
@@ -79,6 +106,7 @@ export class CliAgent extends Agent {
       await this.tmux.send(this.paneId, cmd);
     } else {
       this.paneId = await this._launch(cmd);
+      await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
     }
 
     log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);

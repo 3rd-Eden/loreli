@@ -465,8 +465,12 @@ export class Workflow {
     const body = visible ? `${marker}\n${visible}` : marker;
     await scoped.discussionComment(discId, body);
 
+    // Use the LAST claim comment to determine the winner. Discussions
+    // that go through revise/re-review cycles accumulate old claim
+    // comments from previous cycles — checking the first would always
+    // match the stale claim and block re-dispatch.
     const full = await this.hub.discussion(repo, number);
-    const first = full.comments?.find(function isClaim(c) { return has(c.body, type); });
-    return parse(first?.body, type)?.agent === identity.name;
+    const last = full.comments?.findLast(function isClaim(c) { return has(c.body, type); });
+    return parse(last?.body, type)?.agent === identity.name;
   }
 }

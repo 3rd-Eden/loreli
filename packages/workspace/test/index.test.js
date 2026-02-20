@@ -143,13 +143,16 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.equal(env.LORELI_HOME, '/custom/loreli-home', 'should propagate LORELI_HOME');
     });
 
-    it('does not propagate GITHUB_TOKEN in .mcp.json env (token removed from config files)', async function noTokenInMcp() {
+    it('.mcp.json uses Claude Code interpolation ref for GITHUB_TOKEN, not literal value', async function claudeTokenRef() {
       const cwd = join(root, 'token-prop');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_test123' });
 
       const parsed = JSON.parse(await readFile(join(cwd, '.mcp.json'), 'utf8'));
       const env = parsed.mcpServers?.loreli?.env;
-      assert.equal(env?.GITHUB_TOKEN, undefined, 'GITHUB_TOKEN must not appear in .mcp.json');
+      assert.equal(env?.GITHUB_TOKEN, '${GITHUB_TOKEN}',
+        '.mcp.json should have Claude Code interpolation reference');
+      assert.ok(!JSON.stringify(parsed).includes('ghp_test123'),
+        '.mcp.json must not contain the literal token value');
     });
 
     it('propagates LORELI_HOME in .codex/config.toml env when context includes home', async function propagatesHomeTOML() {
@@ -160,12 +163,15 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.ok(toml.includes('LORELI_HOME = "/custom/home"'), 'TOML should include LORELI_HOME');
     });
 
-    it('does not propagate GITHUB_TOKEN in .codex/config.toml (token removed from config files)', async function noTokenInToml() {
+    it('.codex/config.toml uses env_vars forwarding for GITHUB_TOKEN, not literal value', async function codexTokenForward() {
       const cwd = join(root, 'token-prop-toml');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_tok' });
 
       const toml = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
-      assert.ok(!toml.includes('GITHUB_TOKEN'), 'GITHUB_TOKEN must not appear in TOML');
+      assert.ok(toml.includes('env_vars = ["GITHUB_TOKEN"]'),
+        'TOML should forward GITHUB_TOKEN via env_vars');
+      assert.ok(!toml.includes('ghp_tok'),
+        'TOML must not contain the literal token value');
     });
 
     it('writes static config when no context is provided (backward compat)', async function noContextBackwardCompat() {
@@ -739,6 +745,23 @@ describe('loreli/workspace', function loreliWorkspace() {
         `credential helper should reference a git-credential script (got: ${helper})`);
     });
 
+    it('writes .git/loreli.env with GITHUB_TOKEN when context has token', async function gitEnvFile() {
+      const ctx = { session: 's1', agent: 'env-agent', repo: 'o/r', token: 'ghp_env_file_token' };
+      const cwd = await create(bareRepo, 'main', 'env-agent', root, ctx);
+
+      const content = await readFile(join(cwd, '.git', 'loreli.env'), 'utf8');
+      assert.equal(content, 'GITHUB_TOKEN=ghp_env_file_token\n',
+        '.git/loreli.env should contain the token in dotenv format');
+    });
+
+    it('.git/loreli.env is mode 0o600 (owner read/write only)', async function gitEnvFileMode() {
+      const ctx = { session: 's1', agent: 'mode-agent', repo: 'o/r', token: 'ghp_mode_tok' };
+      const cwd = await create(bareRepo, 'main', 'mode-agent', root, ctx);
+
+      const s = await stat(join(cwd, '.git', 'loreli.env'));
+      assert.equal(s.mode & 0o777, 0o600, '.git/loreli.env should be 0600');
+    });
+
     it('.git is a directory so all state is workspace-local', async function gitDir() {
       const cwd = await create(bareRepo, 'main', 'sandbox-agent', root);
 
@@ -1194,6 +1217,63 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.equal(branch, 'agent-0/work',
         'reset without issue number should fall back to agent-0/work');
     });
+
+    it('resets onto a custom base branch when base parameter is provided', async function customBaseBranch() {
+      const bareRepo = join(root, 'custom-base-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'custom-base-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'main content');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial on main']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Create a loreli branch with different content
+      execFileSync('git', ['-C', setup, 'checkout', '-b', 'loreli']);
+      await writeFile(join(setup, 'base.txt'), 'loreli base');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'loreli base commit']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'loreli']);
+
+      const cwd = await create(bareRepo, 'main', 'agent-0', root);
+
+      await reset(cwd, 'agent-0', 7, 'loreli');
+
+      const branch = execFileSync('git', ['-C', cwd, 'branch', '--show-current']).toString().trim();
+      assert.equal(branch, 'agent-0/issue-7',
+        'should create per-issue branch');
+
+      // base.txt from the loreli branch should be present
+      const content = await readFile(join(cwd, 'base.txt'), 'utf8');
+      assert.equal(content, 'loreli base',
+        'workspace should be based on the loreli branch, not main');
+
+      // Local loreli branch should track origin/loreli
+      const localBase = execFileSync('git', ['-C', cwd, 'rev-parse', 'loreli']).toString().trim();
+      const originBase = execFileSync('git', ['-C', cwd, 'rev-parse', 'origin/loreli']).toString().trim();
+      assert.equal(localBase, originBase,
+        'local loreli must match origin/loreli after reset');
+    });
+
+    it('defaults to main when base parameter is omitted', async function defaultsToMain() {
+      const bareRepo = join(root, 'default-base-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'default-base-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'main content');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const cwd = await create(bareRepo, 'main', 'agent-0', root);
+
+      // Omit the base parameter — should default to 'main'
+      await reset(cwd, 'agent-0', 1);
+
+      const readme = await readFile(join(cwd, 'README.md'), 'utf8');
+      assert.equal(readme, 'main content',
+        'workspace should be based on main when base is omitted');
+    });
   });
 
   describe('#checkout', function checkoutSuite() {
@@ -1311,6 +1391,60 @@ describe('loreli/workspace', function loreliWorkspace() {
         { encoding: 'utf8' }
       ).trim();
       assert.equal(branch, 'pr-branch');
+    });
+
+    it('syncs a custom base branch instead of main', async function checkoutCustomBase() {
+      const bareRepo = join(root, 'checkout-custom-base-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'checkout-custom-base-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'v1');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      // Create loreli branch with diverging content
+      execFileSync('git', ['-C', setup, 'checkout', '-b', 'loreli']);
+      await writeFile(join(setup, 'base-marker.txt'), 'loreli');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'loreli base']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'loreli']);
+
+      // Push a PR branch off loreli
+      execFileSync('git', ['-C', setup, 'checkout', '-b', 'agent/issue-5']);
+      await writeFile(join(setup, 'work.js'), 'done');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'agent work']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'agent/issue-5']);
+
+      // Update loreli after workspace creation (simulates merged PR)
+      execFileSync('git', ['-C', setup, 'checkout', 'loreli']);
+      await writeFile(join(setup, 'README.md'), 'v2');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'merge']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'loreli']);
+
+      const cwd = await create(bareRepo, 'main', 'rev-0', root);
+      await checkout(cwd, 'agent/issue-5', 'loreli');
+
+      // Local loreli branch should match origin/loreli
+      const localBase = execFileSync(
+        'git', ['-C', cwd, 'rev-parse', 'loreli'],
+        { encoding: 'utf8' }
+      ).trim();
+      const originBase = execFileSync(
+        'git', ['-C', cwd, 'rev-parse', 'origin/loreli'],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.equal(localBase, originBase,
+        'local loreli should match origin/loreli after checkout with custom base');
+
+      // Should be on the PR branch
+      const branch = execFileSync(
+        'git', ['-C', cwd, 'branch', '--show-current'],
+        { encoding: 'utf8' }
+      ).trim();
+      assert.equal(branch, 'agent/issue-5');
     });
   });
 
@@ -1530,31 +1664,37 @@ describe('loreli/workspace', function loreliWorkspace() {
   });
 
   describe('token removal from config files', function tokenRemovalSuite() {
-    it('prepare() with token context does not put GITHUB_TOKEN in .mcp.json', async function noTokenInMcpJson() {
+    it('.mcp.json has Claude interpolation ref, no literal token', async function claudeInterpolation() {
       const cwd = join(root, 'no-token-mcp');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
 
       const content = await readFile(join(cwd, '.mcp.json'), 'utf8');
-      assert.ok(!content.includes('GITHUB_TOKEN'), '.mcp.json must not contain GITHUB_TOKEN key');
-      assert.ok(!content.includes('ghp_FAKE_TOKEN_1234567890ab'), '.mcp.json must not contain token value');
+      assert.ok(content.includes('${GITHUB_TOKEN}'),
+        '.mcp.json should have Claude Code interpolation ref');
+      assert.ok(!content.includes('ghp_FAKE_TOKEN_1234567890ab'),
+        '.mcp.json must not contain the literal token value');
     });
 
-    it('prepare() with token context does not put GITHUB_TOKEN in .codex/config.toml', async function noTokenInCodexToml() {
+    it('.codex/config.toml has env_vars forwarding, no literal token', async function codexForwarding() {
       const cwd = join(root, 'no-token-toml');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
 
       const content = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
-      assert.ok(!content.includes('GITHUB_TOKEN'), '.codex/config.toml must not contain GITHUB_TOKEN key');
-      assert.ok(!content.includes('ghp_FAKE_TOKEN_1234567890ab'), '.codex/config.toml must not contain token value');
+      assert.ok(content.includes('env_vars = ["GITHUB_TOKEN"]'),
+        '.codex/config.toml should forward GITHUB_TOKEN via env_vars');
+      assert.ok(!content.includes('ghp_FAKE_TOKEN_1234567890ab'),
+        '.codex/config.toml must not contain the literal token value');
     });
 
-    it('prepare() with token context does not put GITHUB_TOKEN in .cursor/mcp.json', async function noTokenInCursorJson() {
+    it('.cursor/mcp.json uses envFile pointing to .git/loreli.env, no literal token', async function cursorEnvFile() {
       const cwd = join(root, 'no-token-cursor');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
 
-      const content = await readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8');
-      assert.ok(!content.includes('GITHUB_TOKEN'), '.cursor/mcp.json must not contain GITHUB_TOKEN key');
-      assert.ok(!content.includes('ghp_FAKE_TOKEN_1234567890ab'), '.cursor/mcp.json must not contain token value');
+      const parsed = JSON.parse(await readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8'));
+      assert.equal(parsed.mcpServers?.loreli?.envFile, '.git/loreli.env',
+        '.cursor/mcp.json should reference .git/loreli.env via envFile');
+      assert.ok(!JSON.stringify(parsed).includes('ghp_FAKE_TOKEN_1234567890ab'),
+        '.cursor/mcp.json must not contain the literal token value');
     });
 
     it('credential helper references $GITHUB_TOKEN env var, not literal token', async function credentialEnvVar() {
@@ -1635,7 +1775,7 @@ describe('loreli/workspace', function loreliWorkspace() {
       return files;
     }
 
-    it('prepare() with token context leaks no token into any workspace file', async function noTokenInPrepare() {
+    it('prepare() with token context leaks no literal token value into any workspace file', async function noTokenValueInPrepare() {
       const token = 'ghp_FAKE_TOKEN_FOR_TESTING_1234567890ab';
       const cwd = join(root, 'leakage-prepare');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token });
@@ -1643,18 +1783,8 @@ describe('loreli/workspace', function loreliWorkspace() {
       const files = await allFiles(cwd, ['.git']);
       for (const file of files) {
         const content = await readFile(file, 'utf8');
-        assert.ok(!content.includes(token), `${file} must not contain the token`);
-      }
-    });
-
-    it('prepare() with token context does not write GITHUB_TOKEN key to config files', async function noTokenKeyInPrepare() {
-      const cwd = join(root, 'leakage-key');
-      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_test' });
-
-      const files = await allFiles(cwd, ['.git']);
-      for (const file of files) {
-        const content = await readFile(file, 'utf8');
-        assert.ok(!content.includes('GITHUB_TOKEN'), `${file} must not contain GITHUB_TOKEN key`);
+        assert.ok(!content.includes(token),
+          `${file} must not contain the literal token value`);
       }
     });
 

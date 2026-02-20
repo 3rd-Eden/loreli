@@ -107,6 +107,11 @@ export class Factory {
 
     let cwd = opts.cwd ?? pathFor(identity.name);
 
+    // Collect scaffold descriptors from all registered backends so
+    // workspace.prepare() and workspace.create() write configs, hooks,
+    // and files generically — no backend-specific knowledge needed.
+    const descriptors = this.backends.scaffoldAll(opts.context);
+
     // When we have full orchestration context (repo + home), create a
     // git worktree instead of an empty directory. This gives the agent
     // a fully checked-out repo with zero network overhead per agent —
@@ -116,10 +121,10 @@ export class Factory {
     if (opts.context?.repo && opts.context?.home && !opts.cwd && !opts.server) {
       const url = `https://github.com/${opts.context.repo}.git`;
       const bare = await mirror(url, { home: opts.context.home, token: opts.context.token });
-      cwd = await createWorktree(bare, 'HEAD', identity.name, undefined, opts.context);
+      cwd = await createWorktree(bare, 'HEAD', identity.name, undefined, opts.context, descriptors);
       log.info(`worktree ready at ${cwd} from mirror of ${opts.context.repo}`);
     } else {
-      await prepare(cwd, opts.context);
+      await prepare(cwd, opts.context, descriptors);
     }
 
     const agentOpts = { identity, role, cwd, model, config };

@@ -1108,6 +1108,46 @@ describe('tool handlers (direct exec)', function directToolExec() {
         'error message should mention claim ownership');
     });
 
+    it('verdict succeeds for re-review when current reviewer is the latest claimer', async function verdictReReview() {
+      const { mark } = await import('loreli/marker');
+
+      let labelApplied = null;
+      let commentPosted = null;
+      const hub = {
+        discussion: async () => ({
+          id: 'D_42', number: 42, title: 'Test Plan',
+          body: 'Plan content',
+          comments: [
+            { id: 'c1', body: `${mark('review-claim', { agent: 'ironhide-0' })}\nClaimed.`, author: 'test' },
+            { id: 'c2', body: `${mark('review-claim', { agent: 'ratchet-0' })}\nClaimed.`, author: 'test' }
+          ]
+        }),
+        as: () => ({
+          discussionComment: async (id, body) => { commentPosted = { id, body }; }
+        }),
+        applyDiscussionLabels: async (repo, id, labels) => { labelApplied = { repo, id, labels }; }
+      };
+
+      const sid = `plan-verdict-rereview-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'ratchet-0', {
+        identity: { name: 'ratchet-0', character: 'ratchet', instance: 0, provider: 'openai', faction: 'autobots', model: 'test', theme: 'transformers' },
+        role: 'reviewer', repo: TEST_REPO,
+        task: { type: 'review_discussion', discussion: 42, discussionId: 'D_42' }
+      });
+
+      const ctx = { hub, storage, sessionId: sid, agentName: 'ratchet-0' };
+      const result = await tools.plan.exec(
+        { action: 'verdict', decision: 'approved', comment: 'Looks good after revision' },
+        ctx
+      );
+
+      assert.ok(!result.isError, `verdict should succeed: ${result.content?.[0]?.text}`);
+      assert.ok(result.content[0].text.includes('Verdict: approved'));
+      assert.ok(commentPosted, 'comment should have been posted');
+      assert.deepEqual(labelApplied?.labels, ['loreli:approved']);
+    });
+
     it('create creates a discussion (real GitHub)', async function createDiscussion(t) {
       if (skipWithoutToken(t)) return;
       const hub = createHub();
@@ -1230,6 +1270,63 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const result = await tools.pr.exec({ action: 'review', event: 'APPROVE', body: 'LGTM' }, ctx);
       assert.ok(result.isError);
       assert.ok(result.content[0].text.includes('Task context missing'));
+    });
+
+    it('create falls back to update when PR already exists (real GitHub)', async function createFallback(t) {
+      if (skipWithoutToken(t)) return;
+
+      const hub = createHub();
+      const identity = testIdentity();
+      await ensureTestLabels(hub, TEST_REPO);
+
+      const cleanup = new Cleanup(hub, TEST_REPO);
+      const scoped = hub.as(identity, 'action');
+
+      const branchName = `pr-fallback-${Date.now()}`;
+      const repoInfo = await hub.repo(TEST_REPO);
+      await hub.fork(TEST_REPO, { name: branchName });
+      await scoped.write(TEST_REPO, `test-artifacts/pr-fallback-${Date.now()}.md`, {
+        content: 'fallback test',
+        message: 'test: pr fallback file',
+        branch: branchName
+      });
+
+      const pr = await scoped.propose(TEST_REPO, {
+        title: 'Original title',
+        body: 'Original body',
+        head: branchName,
+        base: repoInfo.default_branch
+      });
+      cleanup.prs.push(pr.number);
+      cleanup.branches.push(branchName);
+
+      try {
+        const sid = `pr-fallback-${Date.now()}`;
+        await storage.init(sid);
+        await storage.save(sid, identity.name, {
+          identity: { name: identity.name, provider: identity.provider },
+          role: 'action', repo: TEST_REPO,
+          task: { type: 'work', issue: 99 }
+        });
+
+        const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+        const result = await tools.pr.exec({
+          action: 'create',
+          title: 'Updated title',
+          body: 'Updated body',
+          head: branchName
+        }, ctx);
+
+        assert.ok(!result.isError, `create fallback failed: ${result.content?.[0]?.text}`);
+        assert.ok(result.content[0].text.includes(`PR #${pr.number}`), 'should reference existing PR number');
+        assert.ok(result.content[0].text.includes('Updated'), 'should indicate update');
+
+        const updated = await hub.pull(TEST_REPO, pr.number);
+        assert.equal(updated.title, 'Updated title', 'PR title should be updated');
+        assert.ok(updated.body.includes('Updated body'), 'PR body should be updated');
+      } finally {
+        await cleanup.flush();
+      }
     });
 
     it('review applies loreli:approved label on APPROVE (real GitHub)', async function reviewApplyLabel(t) {

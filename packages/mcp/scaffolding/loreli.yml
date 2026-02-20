@@ -13,7 +13,7 @@ reviewers: []                # GitHub usernames; empty = auto-merge
 merge:
   method: squash             # squash | merge | rebase
   gate: auto                 # auto | human (inferred from reviewers if omitted)
-  base: main                 # default PR base branch
+  base: loreli               # agents PR against this branch, not main
 
 # --- Agent defaults ---
 model: balanced              # fast | balanced | powerful | exact model string

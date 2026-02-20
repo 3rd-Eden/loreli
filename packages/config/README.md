@@ -123,7 +123,7 @@ reviewers: []                # GitHub usernames; empty = auto-merge
 merge:
   method: squash             # squash | merge | rebase
   hitl: false                # false = auto-merge, true = human reviewers (inferred from reviewers if omitted)
-  base: main                 # default PR base branch
+  base: loreli               # agents PR against this branch, not main
 
 # --- Agent defaults ---
 model: balanced              # fast | balanced | powerful | exact model string
@@ -232,7 +232,7 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `scaling.cooldown` | `30000` | Min time between spawns for same role (ms) |
 | `merge.method` | `squash` | PR merge method |
 | `merge.hitl` | `false` | HITL mode: `false` = auto-merge, `true` = human reviewers |
-| `merge.base` | `main` | Default PR base branch |
+| `merge.base` | `main` | Default PR base branch (scaffolding template sets `loreli` for safety — agents work on a dedicated branch, not main) |
 | `timeouts.stall` | `600000` | Agent stall detection (ms) |
 | `timeouts.shutdown` | `60000` | Graceful shutdown timeout (ms) |
 | `timeouts.poll` | `2000` | Poll interval (ms) |

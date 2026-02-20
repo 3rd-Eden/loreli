@@ -96,6 +96,9 @@ export default {
   proofOfLife: {
     timeout: ms('5m')
   },
+  workspace: {
+    cleanup: false
+  },
   cleanup: {
     retention: ms('12h'),
     autoprune: true

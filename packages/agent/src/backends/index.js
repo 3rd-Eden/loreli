@@ -317,6 +317,53 @@ export class BackendRegistry {
   }
 
   /**
+   * Collect scaffold descriptors from all registered backends.
+   *
+   * Calls the static `scaffold(context)` method on every backend
+   * class that defines one. Returns a flat array of descriptors
+   * that `workspace.prepare()` can write generically.
+   *
+   * @param {object} [context] - Agent context for env/token injection.
+   * @returns {object[]} Array of scaffold descriptors.
+   */
+  scaffoldAll(context) {
+    const descriptors = [];
+    for (const [, info] of this.backends) {
+      if (typeof info.cls?.scaffold === 'function') {
+        const descriptor = info.cls.scaffold(context);
+        if (descriptor) descriptors.push(descriptor);
+      }
+    }
+    return descriptors;
+  }
+
+  /**
+   * Collect config path metadata from all registered backends.
+   *
+   * Returns the union of `configs` entries from all backend scaffold
+   * descriptors — used by the start tool to know which files to
+   * ensure in the remote repository.
+   *
+   * @returns {Array<{path: string, marker: string, format: string}>}
+   */
+  configPaths() {
+    const seen = new Set();
+    const paths = [];
+    for (const [, info] of this.backends) {
+      if (typeof info.cls?.scaffold !== 'function') continue;
+      const descriptor = info.cls.scaffold();
+      if (!descriptor?.configs) continue;
+      for (const cfg of descriptor.configs) {
+        if (!seen.has(cfg.path)) {
+          seen.add(cfg.path);
+          paths.push({ path: cfg.path, marker: cfg.marker, format: cfg.format });
+        }
+      }
+    }
+    return paths;
+  }
+
+  /**
    * Create a backend instance.
    *
    * @param {string} name - Backend name.

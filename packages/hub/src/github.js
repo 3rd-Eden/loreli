@@ -603,21 +603,21 @@ export class GitHubHub extends BaseHub {
    * @param {string} opts.title - PR title.
    * @param {string} [opts.body] - PR description.
    * @param {string} opts.head - Source branch containing changes.
-   * @param {string} [opts.base='main'] - Target branch to merge into.
+   * @param {string} opts.base - Target branch to merge into (resolved by caller from merge.base config).
    * @param {string[]} [opts.labels] - Additional label names to apply.
    * @returns {Promise<{number: number, title: string, body: string, state: string, head: string, base: string, author: string, url: string, labels: string[], merged: boolean, created: string, updated: string}>}
    * @throws {Error} When hub is not scoped via as().
    */
   async propose(repo, opts) {
     this._guard('propose');
-    log.debug(`propose PR: ${repo} head=${opts.head} base=${opts.base ?? 'main'}`);
+    log.debug(`propose PR: ${repo} head=${opts.head} base=${opts.base}`);
     const [owner, name] = this.parse(repo);
     const { data } = await this.client.pulls.create({
       owner, repo: name,
       title: opts.title,
       body: this._stamp(opts.body ?? ''),
       head: opts.head,
-      base: opts.base ?? 'main'
+      base: opts.base
     });
 
     // Apply identity + explicit labels to the PR (PRs are issues in GitHub)

@@ -219,7 +219,7 @@ describe('loreli/agent', function loreliAgent() {
       it('spawn creates a tmux pane and transitions to spawned', async function spawnWorks() {
         const a = new CliAgent({
           identity: { name: 'cli-test-0' }, role: 'action', cwd: '/tmp',
-          command: 'echo AGENT_SPAWN_TEST', session: SESSION
+          command: 'sleep 60', session: SESSION
         });
 
         await a.spawn();
@@ -300,7 +300,7 @@ describe('loreli/agent', function loreliAgent() {
       it('stop kills the pane and transitions to dormant', async function stopWorks() {
         const a = new CliAgent({
           identity: { name: 'cli-test-4' }, role: 'action', cwd: '/tmp',
-          command: 'echo stop-test', session: SESSION
+          command: 'sleep 60', session: SESSION
         });
 
         await a.spawn();
@@ -337,10 +337,46 @@ describe('loreli/agent', function loreliAgent() {
         await a.stop();
       });
 
+      it('spawn sets remain-on-exit for interactive backends', async function interactiveRemainOnExit() {
+        const a = new CliAgent({
+          identity: { name: 'cli-test-remain' }, role: 'action', cwd: '/tmp',
+          command: 'sleep 300', session: SESSION
+        });
+
+        await a.spawn();
+        assert.ok(a.paneId);
+        assert.equal(a.oneshot, false, 'should be interactive (not oneshot)');
+        await a.stop();
+      });
+
+      it('interactive agent pane survives process exit for capture', async function interactivePaneSurvivesExit() {
+        const a = new CliAgent({
+          identity: { name: 'cli-test-survive' }, role: 'action', cwd: '/tmp',
+          command: '/bin/sh', session: SESSION
+        });
+
+        await a.spawn();
+        const paneId = a.paneId;
+
+        // Exit the shell to kill the process
+        await tmux.keys(paneId, 'e', 'x', 'i', 't', 'Enter');
+        await new Promise(function wait(r) { setTimeout(r, 800); });
+
+        // Pane process should be dead
+        const alive = await tmux.alive(paneId);
+        assert.equal(alive, false, 'process should be dead after exit');
+
+        // But capture should still work because remain-on-exit is set
+        const output = await tmux.capture(paneId);
+        assert.ok(output.length > 0, 'should be able to capture output from dead pane');
+
+        await a.stop();
+      });
+
       it('stop is idempotent when agent is already dormant', async function stopDormantIdempotent() {
         const a = new CliAgent({
           identity: { name: 'cli-test-stop-dormant' }, role: 'action', cwd: '/tmp',
-          command: 'echo dormant-stop', session: SESSION
+          command: 'sleep 60', session: SESSION
         });
 
         await a.spawn();

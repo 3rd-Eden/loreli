@@ -2,6 +2,7 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
 import { resolve, env } from '../models.js';
+import { mcpJson, cursorMatcher } from 'loreli/workspace';
 import { vendor } from 'loreli/identity';
 import { logger } from 'loreli/log';
 
@@ -50,6 +51,62 @@ const INPUT_READY_TIMEOUT = 15000;
  * @extends CliAgent
  */
 export class CursorBackend extends CliAgent {
+  /**
+   * Return the scaffold descriptor for Cursor Agent workspaces.
+   *
+   * cursor-agent CLI does not support `${env:NAME}` interpolation,
+   * so token propagation uses `envFile` pointing to `.git/loreli.env`
+   * (inherently unstageable). Hooks use beforeShellExecution.
+   *
+   * @param {object} [context] - Agent context for env/token injection.
+   * @returns {object} Scaffold descriptor.
+   */
+  static scaffold(context) {
+    const denied = context?.denied ?? [];
+
+    const dangerousCommands = [
+      ...denied,
+      'git', 'rm', 'mv', 'chmod', 'sed', 'perl', 'tee', 'truncate',
+      'node', 'python', 'python3', 'ruby'
+    ];
+    const unique = [...new Set(dangerousCommands)];
+
+    const descriptor = {
+      configs: [
+        {
+          path: '.cursor/mcp.json',
+          content: mcpJson(context, context ? { envFile: '.git/loreli.env' } : {}),
+          marker: 'loreli',
+          format: 'json'
+        }
+      ],
+      hooks: [
+        {
+          path: '.cursor/hooks.json',
+          key: 'beforeShellExecution',
+          entry: {
+            command: '.loreli/deny.sh',
+            matcher: cursorMatcher(unique)
+          },
+          marker: 'deny.sh',
+          defaults: { version: 1 }
+        }
+      ],
+      files: []
+    };
+
+    // Declare .git/loreli.env for token propagation. Written by
+    // workspace.create() after clone when .git/ exists.
+    if (context?.token) {
+      descriptor.files.push({
+        path: '.git/loreli.env',
+        content: `GITHUB_TOKEN=${context.token}\n`,
+        mode: 0o600
+      });
+    }
+
+    return descriptor;
+  }
   /**
    * @param {object} opts
    * @param {object} opts.identity - Agent identity.

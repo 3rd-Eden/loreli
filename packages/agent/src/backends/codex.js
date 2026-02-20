@@ -2,6 +2,7 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
 import { resolve, env } from '../models.js';
+import { codexToml } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 
 const log = logger('codex');
@@ -21,6 +22,31 @@ const log = logger('codex');
  * @extends CliAgent
  */
 export class CodexBackend extends CliAgent {
+  /**
+   * Return the scaffold descriptor for Codex workspaces.
+   *
+   * Codex uses TOML config with `env_vars` forwarding for
+   * GITHUB_TOKEN — whitelists the parent process env var for
+   * forwarding to MCP subprocesses. No hooks (uses `-c
+   * rules.prefix_rules` at CLI level instead).
+   *
+   * @param {object} [context] - Agent context for env/token injection.
+   * @returns {object} Scaffold descriptor.
+   */
+  static scaffold(context) {
+    return {
+      configs: [
+        {
+          path: '.codex/config.toml',
+          content: codexToml(context),
+          marker: 'mcp_servers.loreli',
+          format: 'toml'
+        }
+      ],
+      hooks: [],
+      files: []
+    };
+  }
   /**
    * @param {object} opts
    * @param {object} opts.identity - Agent identity.
