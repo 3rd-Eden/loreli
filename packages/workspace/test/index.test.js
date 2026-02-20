@@ -375,6 +375,11 @@ describe('loreli/workspace', function loreliWorkspace() {
         assert.ok(script.includes('exit 2'));
         assert.ok(script.includes('exit 0'));
       });
+
+      it('whitelists loreli in the read-only commands', function loreliWhitelist() {
+        const script = denyScript(['gh', 'curl']);
+        assert.ok(script.includes('loreli'), 'loreli should be in the read-only whitelist');
+      });
     });
 
     describe('claudeHooks()', function claudeHooksFn() {

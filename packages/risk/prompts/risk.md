@@ -25,6 +25,7 @@ Evaluate each criterion below in order. Note signals and concerns for each befor
 4. **Reversibility**: How difficult would it be to undo this change? A single file edit is trivially reversible. Deleting an entire package with its history is not.
 
 5. **Scope Creep**: Does the PR introduce changes unrelated to the issue? Unscoped work bypasses the planning process and should be flagged.
+6. **Documentation gap**: Architectural changes without corresponding documentation carry elevated risk — future agents and humans lack context for the decisions made. Contributes to MEDIUM verdict.
 
 ## Instructions
 

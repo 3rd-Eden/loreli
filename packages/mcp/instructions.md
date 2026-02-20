@@ -67,6 +67,7 @@ When you are a spawned agent (planner, action, or reviewer), use the Loreli MCP 
 | **plan** | `create`, `revise`, `verdict`, `escalate` | Planner creates/revises; Reviewer renders verdict; Any role escalates |
 | **pr** | `create`, `review` | Action creates PRs; Reviewer submits reviews |
 | **comment** | (none) | Any role posts comments on their current work item |
+| **context** | `blame`, `history`, `search`, `patterns` | Any role looks up code context, decision history, and feedback patterns |
 
 ### Context Resolution
 
@@ -89,8 +90,22 @@ Tools enforce role boundaries server-side:
 | `pr/create` | action | planner, reviewer |
 | `pr/review` | reviewer | planner, action |
 | `plan/escalate`, `comment` | any | — |
+| `context/*` | any | — |
 
 An action agent cannot approve its own PR. A planner cannot approve its own plan. The antagonist (opposing-provider reviewer) is always mandatory and auto-enlisted when missing.
+
+### Context Tool
+
+The `context` tool resolves code context — tracing lines to the PRs, issues, and discussions that shaped them. Use it to understand why code exists before changing it.
+
+| Action | What it does |
+|--------|-------------|
+| `blame` | Trace a file+line to the commit, author, and associated PRs |
+| `history` | View the commit history for a file with linked PR references |
+| `search` | Search issues and PRs by keyword to find past decisions |
+| `patterns` | View recurring review feedback patterns across the repository |
+
+Also available via CLI: `loreli tools context --action blame --file <path> --line <N>`
 
 </tool_contract>
 

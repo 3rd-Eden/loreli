@@ -17,6 +17,7 @@ Evaluate the PR against each criterion below in order. Only after assessing all 
 5. **Performance**: Are there obvious performance concerns (N+1 queries, unbounded loops, memory leaks)?
 6. **DX**: Is the code readable and maintainable? Could another developer understand it without context?
 7. **Risk Assessment**: Does this PR introduce destructive changes? Large-scale deletions, removal of critical infrastructure files, or scope beyond the issue should be escalated using the **plan** tool (action: `escalate`).
+8. **Documentation completeness**: If the PR introduces architectural changes, verify architecture docs are created or updated. If new error handling is added, verify error resolution documentation exists. If new APIs are added, verify JSDoc and README updates. Missing documentation for structural changes is grounds for REQUEST_CHANGES.
 
 ### Feedback Style
 

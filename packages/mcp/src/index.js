@@ -43,7 +43,7 @@ const EMPTY_SCHEMA = { type: 'object', properties: {} };
  *
  * @type {Set<string>}
  */
-const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment']);
+const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment', 'context']);
 
 /**
  * Loreli MCP server for agentic team orchestration.
@@ -517,9 +517,18 @@ export class Loreli {
       transport = new StdioServerTransport();
     }
 
-    // Signal handlers: persist state, gc orphans, preserve tracked panes
+    // Signal handlers: persist state, gc orphans, preserve tracked panes.
+    // Agent sessions (running inside tmux panes) create a local stub
+    // orchestrator with zero registered agents. Running gc() from that
+    // stub would treat every pane in the session as orphaned and kill
+    // all sibling agents. Only the host process owns the real registry.
     const self = this;
     async function gracefulExit() {
+      if (self.ctx?.agentName) {
+        process.exit(0);
+        return;
+      }
+
       self.ctx?.orchestrator?.unwatch?.();
       self.ctx?.orchestrator?.stopMonitor?.();
 

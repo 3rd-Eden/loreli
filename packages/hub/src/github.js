@@ -1468,7 +1468,7 @@ export class GitHubHub extends BaseHub {
     const [owner, name] = this.parse(repo);
     const q = `${query} repo:${owner}/${name}`;
     log.debug(`searchIssues: "${query}" in ${repo}`);
-    const { data } = await this.client.search.issuesAndPullRequests({
+    const { data } = await this.client.request('GET /search/issues', {
       q, per_page: 20, sort: 'updated', order: 'desc'
     });
     return data.items.map(function brief(item) {

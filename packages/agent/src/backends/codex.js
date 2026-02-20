@@ -106,9 +106,12 @@ export class CodexBackend extends CliAgent {
    * One-shot backends can't receive messages via tmux send-keys after
    * the initial command exits. Each send():
    *  1. Writes the prompt to a file in the cwd
-   *  2. Reuses the existing pane if alive (first call after spawn),
-   *     or creates a fresh pane if the previous codex process exited
-   *  3. Pipes the prompt file via stdin (avoids shell injection)
+   *  2. On first call, reuses the idle shell pane from spawn()
+   *  3. On re-dispatch (subsequent calls), kills the existing pane and
+   *     creates a fresh shell — the old codex process may still be alive
+   *     (stuck on MCP init or a long task), and sending keys to a running
+   *     TUI corrupts its input buffer instead of starting a new task
+   *  4. Pipes the prompt file via stdin (avoids shell injection)
    *
    * Using `- < file` instead of `"$(cat file)"` prevents expansion
    * of special characters like `$(whoami)` in the prompt text.
@@ -130,19 +133,16 @@ export class CodexBackend extends CliAgent {
     const script = join(dir, `launch-${this.identity?.name ?? 'codex'}.sh`);
     await writeFile(script, `#!/bin/sh\n${cmd}\n`, { mode: 0o755 });
 
-    // Reuse the idle shell pane from spawn() when it's still alive.
-    // On subsequent sends the previous codex process has exited and
-    // the pane is dead — kill the dead pane first, then create a fresh one.
-    // Without this cleanup, remain-on-exit keeps the dead pane alive
-    // as an orphan that accumulates on every send() cycle.
     const live = await this.alive();
-    if (!live) {
+    if (!live || this._dispatched) {
       if (this.paneId) {
         try { await this.tmux.killPane(this.paneId); } catch { /* already gone */ }
       }
       this.paneId = await this._launch('/bin/sh');
       await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
     }
+
+    this._dispatched = true;
 
     log.info(`${this.identity?.name ?? '?'} sending via ${file}`);
     await this.tmux.send(this.paneId, `exec sh '${script}'`);

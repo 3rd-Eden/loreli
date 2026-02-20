@@ -1450,6 +1450,41 @@ describe('loreli/agent', function loreliAgent() {
         await rm(tmpCwd, { recursive: true, force: true });
       }
     });
+
+    it('re-dispatch kills running process and creates a fresh pane', async function redispatchKillsRunning(t) {
+      if (!Tmux.available()) { t.skip('tmux not available'); return; }
+
+      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-redispatch-'));
+      try {
+        const a = new CodexBackend({
+          identity: identity('codex-redispatch', 0), role: 'action', cwd: tmpCwd,
+          session: SESSION
+        });
+        a.command = 'sh -c "sleep 9999"';
+
+        await a.spawn();
+
+        await a.send('first prompt');
+        const firstPaneId = a.paneId;
+
+        await new Promise(function wait(r) { setTimeout(r, 800); });
+
+        const alive = await a.alive();
+        assert.equal(alive, true, 'pane should be alive after first send (process still running)');
+
+        await a.send('second prompt');
+
+        assert.notEqual(a.paneId, firstPaneId,
+          'second send() to a live pane must kill it and create a new pane (re-dispatch)');
+
+        const newAlive = await a.alive();
+        assert.equal(newAlive, true, 'new pane should be alive after re-dispatch');
+
+        await a.stop();
+      } finally {
+        await rm(tmpCwd, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('SamplingBackend', function samplingBackend() {

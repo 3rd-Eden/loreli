@@ -32,7 +32,8 @@ async function main() {
     name: pkg.name,
     version: pkg.version,
     description: pkg.description,
-    server: 'loreli'
+    server: 'loreli',
+    showServers: false
   })
   .command({
     name: 'mcp',

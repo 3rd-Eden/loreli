@@ -88,7 +88,12 @@ export default {
   trace: {
     enabled: true,
     includeOutput: true,
-    maxOutputChars: 8000
+    maxOutputChars: 8000,
+    workflows: {
+      planner: { enabled: true, maxOutputChars: 4000 },
+      reviewer: { enabled: true, maxOutputChars: 4000 },
+      risk: { enabled: true, maxOutputChars: 2000 }
+    }
   },
   agents: {
     disallowedTools: ['gh', 'curl']
@@ -108,6 +113,11 @@ export default {
     reviewer: undefined,
     planner: undefined,
     risk: undefined
+  },
+  feedback: {
+    enabled: true,
+    threshold: 5,
+    categories: ['naming', 'architecture', 'testing', 'documentation', 'performance', 'security']
   },
   github: {
     token: undefined

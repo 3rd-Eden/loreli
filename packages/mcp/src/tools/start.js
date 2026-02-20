@@ -312,6 +312,67 @@ export default {
         ctx.orchestrator.register('proof-of-life', responder(ctx.orchestrator, ctx.hub));
       }
 
+      // Knowledge reactor — detect recurring feedback patterns and
+      // propose promotions via discussions when threshold is met.
+      if (ctx.orchestrator && ctx.hub) {
+        ctx.orchestrator.register('knowledge', async function knowledge(repo) {
+          const cfg = ctx.orchestrator.cfg;
+          const enabled = cfg?.get?.('feedback.enabled') ?? true;
+          if (!enabled) return;
+
+          const threshold = cfg?.get?.('feedback.threshold') ?? 5;
+          const categories = cfg?.get?.('feedback.categories');
+          const { patterns, propose } = await import('loreli/knowledge');
+          const found = await patterns(ctx.hub, repo, { threshold, category: categories?.[0] });
+
+          for (const pattern of found) {
+            const existing = await ctx.hub.searchIssues(repo, `Promotion: ${pattern.category}`);
+            const duplicate = existing.some(function match(i) { return i.title.includes(pattern.fingerprint); });
+            if (duplicate) continue;
+
+            await propose(ctx.hub, repo, pattern);
+          }
+        });
+      }
+
+      // Promotion approval — scan closed promotion discussions for
+      // human-approved patterns and create action issues.
+      if (ctx.orchestrator && ctx.hub) {
+        ctx.orchestrator.register('promotion-apply', async function promotionApply(repo) {
+          const cfg = ctx.orchestrator.cfg;
+          if (!(cfg?.get?.('feedback.enabled') ?? true)) return;
+
+          const { parse } = await import('loreli/marker');
+          const { apply } = await import('loreli/knowledge');
+          const discussions = await ctx.hub.searchIssues(repo, 'loreli:promotion status:closed');
+
+          for (const disc of discussions) {
+            if (disc.type !== 'issue') continue;
+            try {
+              const full = await ctx.hub.read(repo, disc.number);
+              const data = parse(full.body, 'promotion');
+              if (!data || data.status === 'applied') continue;
+
+              const approved = /- \[x\]\s*Approve/i.test(full.body);
+              const rejected = /- \[x\]\s*Reject/i.test(full.body);
+              if (!approved || rejected) continue;
+
+              const bodyLines = full.body.split('\n');
+              const quoteStart = bodyLines.findIndex(function isQuote(l) { return l.startsWith('> _'); });
+              const promotionBody = quoteStart >= 0
+                ? bodyLines[quoteStart].replace(/^> _/, '').replace(/_$/, '')
+                : data.category;
+
+              await apply(ctx.hub, repo, {
+                summary: `${data.category} standard`,
+                discussion: disc.number,
+                body: promotionBody
+              });
+            } catch { /* non-fatal */ }
+          }
+        });
+      }
+
       // Register workflows with orchestrator for demand-driven scaling.
       // Each workflow reports its demand signal so scale() can spawn
       // agents proportional to current workload.

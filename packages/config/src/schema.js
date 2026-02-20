@@ -172,6 +172,20 @@ export function validate(raw) {
     if (typeof raw.trace.enabled === 'boolean') out.trace.enabled = raw.trace.enabled;
     if (typeof raw.trace.includeOutput === 'boolean') out.trace.includeOutput = raw.trace.includeOutput;
     if (typeof raw.trace.maxOutputChars === 'number') out.trace.maxOutputChars = raw.trace.maxOutputChars;
+
+    if (raw.trace.workflows && typeof raw.trace.workflows === 'object') {
+      const workflows = {};
+      for (const role of ['planner', 'reviewer', 'risk']) {
+        const wf = raw.trace.workflows[role];
+        if (wf && typeof wf === 'object') {
+          const entry = {};
+          if (typeof wf.enabled === 'boolean') entry.enabled = wf.enabled;
+          if (typeof wf.maxOutputChars === 'number') entry.maxOutputChars = wf.maxOutputChars;
+          if (Object.keys(entry).length) workflows[role] = entry;
+        }
+      }
+      if (Object.keys(workflows).length) out.trace.workflows = workflows;
+    }
   }
 
   if (raw.agents && typeof raw.agents === 'object') {
@@ -189,6 +203,19 @@ export function validate(raw) {
     const t = raw.proofOfLife.timeout;
     if (t != null) {
       try { out.proofOfLife.timeout = typeof t === 'number' ? t : ms(t); } catch { /* invalid — falls to default */ }
+    }
+  }
+
+  if (raw.feedback && typeof raw.feedback === 'object') {
+    out.feedback = {};
+    if (typeof raw.feedback.enabled === 'boolean') out.feedback.enabled = raw.feedback.enabled;
+    if (typeof raw.feedback.threshold === 'number' && raw.feedback.threshold > 0) {
+      out.feedback.threshold = raw.feedback.threshold;
+    }
+    if (Array.isArray(raw.feedback.categories)) {
+      out.feedback.categories = raw.feedback.categories.filter(
+        function isString(c) { return typeof c === 'string'; }
+      );
     }
   }
 

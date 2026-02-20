@@ -352,6 +352,65 @@ describe('loreli/config', function loreliConfig() {
       const result = validate({ trace: { enabled: true } });
       assert.deepEqual(result.trace, { enabled: true });
     });
+
+    describe('trace.workflows', function traceWorkflows() {
+      it('validates per-workflow trace settings', function perWorkflow() {
+        const result = validate({
+          trace: {
+            workflows: {
+              planner: { enabled: true, maxOutputChars: 4000 },
+              reviewer: { enabled: false, maxOutputChars: 2000 },
+              risk: { enabled: true, maxOutputChars: 1000 }
+            }
+          }
+        });
+        assert.deepEqual(result.trace.workflows.planner, { enabled: true, maxOutputChars: 4000 });
+        assert.deepEqual(result.trace.workflows.reviewer, { enabled: false, maxOutputChars: 2000 });
+        assert.deepEqual(result.trace.workflows.risk, { enabled: true, maxOutputChars: 1000 });
+      });
+
+      it('ignores invalid workflow names', function invalidNames() {
+        const result = validate({
+          trace: {
+            workflows: {
+              planner: { enabled: true },
+              unknown: { enabled: true }
+            }
+          }
+        });
+        assert.ok(result.trace.workflows.planner);
+        assert.ok(!result.trace.workflows?.unknown);
+      });
+    });
+
+    describe('feedback', function feedbackConfig() {
+      it('validates feedback settings', function validFeedback() {
+        const result = validate({
+          feedback: {
+            enabled: true,
+            threshold: 10,
+            categories: ['naming', 'testing']
+          }
+        });
+        assert.equal(result.feedback.enabled, true);
+        assert.equal(result.feedback.threshold, 10);
+        assert.deepEqual(result.feedback.categories, ['naming', 'testing']);
+      });
+
+      it('rejects non-positive threshold', function negativeThreshold() {
+        const result = validate({
+          feedback: { threshold: -1 }
+        });
+        assert.ok(!result.feedback?.threshold);
+      });
+
+      it('filters non-string categories', function nonStringCategories() {
+        const result = validate({
+          feedback: { categories: ['valid', 123, null, 'also-valid'] }
+        });
+        assert.deepEqual(result.feedback.categories, ['valid', 'also-valid']);
+      });
+    });
   });
 
   describe('Config', function configClass() {

@@ -51,6 +51,14 @@ Before creating a PR, verify your work passes quality checks. Unverified PRs was
 
 Only create the PR after verification succeeds.
 
+### Documentation
+
+When your changes touch these areas, documentation is mandatory:
+
+- **Architectural changes** (new packages, new modules, changed data flow): create or update architecture diagrams in `docs/` and explain the decision rationale.
+- **Error handling** (new error classes, try/catch blocks, error responses): document each error with resolution steps that anyone can follow regardless of skill level.
+- **New APIs** (exported functions, REST endpoints, tool definitions): document parameters, return shapes, and error behavior in JSDoc and the package README.
+
 ### PR Reasoning
 
 When creating a PR, include a `reasoning` parameter summarizing your approach. This is included in the PR body as a collapsible trace for human review.

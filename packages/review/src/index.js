@@ -6,6 +6,7 @@ import { checkout, commitAndPush, hasChanges, pathFor } from 'loreli/workspace';
 import { side } from 'loreli/identity';
 import { logger } from 'loreli/log';
 import { mark, has, parse, excise } from 'loreli/marker';
+import { classify } from 'loreli/knowledge';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = logger('review');
@@ -784,6 +785,21 @@ export class ReviewWorkflow extends Workflow {
       await agent.send(prompt);
       this.orchestrator.activity(agent.identity.name);
       tracking.lastReviewId = latest.id;
+
+      const feedbackEnabled = this.orchestrator.cfg?.get?.('feedback.enabled') ?? true;
+      if (feedbackEnabled && latest.body) {
+        const categories = this.orchestrator.cfg?.get?.('feedback.categories');
+        const { category, confidence } = classify(latest.body, { categories });
+        if (confidence > 0) {
+          const provider = this.orchestrator.agents.get(tracking.reviewer)?.identity?.provider ?? 'unknown';
+          const marker = mark('feedback', { category, confidence: confidence.toFixed(2), provider });
+          try {
+            await this.hub.comment(repo, prNum, marker);
+            log.debug(`forward: classified feedback on PR #${prNum} as ${category} (${confidence.toFixed(2)})`);
+          } catch (err) { log.debug(`forward: feedback marker failed: ${err.message}`); }
+        }
+      }
+
       // Reset so _redispatch can fire again when the interactive
       // action agent pushes another round of changes.
       tracking.reviewerDispatched = false;

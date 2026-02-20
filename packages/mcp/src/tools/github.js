@@ -103,6 +103,37 @@ async function context(ctx) {
 }
 
 /**
+ * Capture tmux pane output and build a trace block for the given agent.
+ * Reused across plan, pr, and comment tool actions.
+ *
+ * @param {object} agent - Agent context with identity, paneId.
+ * @param {object} [opts] - Options.
+ * @param {string} [opts.reasoning] - Agent reasoning text.
+ * @param {string} [opts.prefix] - Log prefix for debug messages.
+ * @returns {Promise<string>} Formatted trace block, or empty string.
+ */
+async function captureTrace(agent, opts = {}) {
+  const { reasoning, prefix = 'trace' } = opts;
+  let captured = '';
+  if (agent.paneId) {
+    try {
+      const { Tmux } = await import('loreli/tmux');
+      const tmux = new Tmux();
+      captured = await tmux.capture(agent.paneId);
+      captured = output.clean(captured);
+    } catch (err) { log.debug(`${prefix}: pane capture failed: ${err.message}`); }
+  }
+
+  const usage = captured ? trace.tokens(captured) : null;
+  return trace.format(agent.identity.name, {
+    reasoning,
+    output: captured || undefined,
+    usage,
+    model: agent.identity.model
+  });
+}
+
+/**
  * Agent-facing GitHub interaction tools.
  *
  * These tools are called by agents running in tmux panes via their
@@ -181,9 +212,13 @@ export default {
         const scoped = ctx.hub.as(agent.identity, agent.role);
         const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
 
+        let body = args.body;
+        const traceBlock = await captureTrace(agent, { prefix: 'plan/create' });
+        if (traceBlock) body = `${body}\n\n${traceBlock}`;
+
         const disc = await scoped.discuss(agent.repo, {
           title: args.title,
-          body: args.body,
+          body,
           categoryId: cat.id,
           repositoryId: cat.repositoryId,
           labels
@@ -209,7 +244,10 @@ export default {
         }
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
-        await scoped.updateDiscussion(discussionId, { body: args.body });
+        let body = args.body;
+        const traceBlock = await captureTrace(agent, { prefix: 'plan/revise' });
+        if (traceBlock) body = `${body}\n\n${traceBlock}`;
+        await scoped.updateDiscussion(discussionId, { body });
         await ctx.hub.removeDiscussionLabels(agent.repo, discussionId, ['loreli:changes-requested']);
         await scoped.discussionComment(discussionId, args.comment);
 
@@ -260,7 +298,10 @@ export default {
         }
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
-        await scoped.discussionComment(discussionId, args.comment);
+        let comment = args.comment;
+        const traceBlock = await captureTrace(agent, { prefix: 'plan/verdict' });
+        if (traceBlock) comment = `${comment}\n\n${traceBlock}`;
+        await scoped.discussionComment(discussionId, comment);
         await ctx.hub.applyDiscussionLabels(agent.repo, discussionId, [`loreli:${args.decision}`]);
 
         // Rejected discussions are terminal — close immediately so
@@ -417,26 +458,7 @@ export default {
           body = `Closes #${agent.issue}\n\n${body}`;
         }
 
-        // Capture tmux pane output for the trace block. Interactive
-        // agents (Claude, Cursor) stay running in tmux panes — capture
-        // at PR creation time provides a snapshot of the agent's work.
-        let captured = '';
-        if (agent.paneId) {
-          try {
-            const { Tmux } = await import('loreli/tmux');
-            const tmux = new Tmux();
-            captured = await tmux.capture(agent.paneId);
-            captured = output.clean(captured);
-          } catch (err) { log.debug(`pr/create: pane capture failed: ${err.message}`); }
-        }
-
-        const usage = captured ? trace.tokens(captured) : null;
-        const traceBlock = trace.format(agent.identity.name, {
-          reasoning: args.reasoning,
-          output: captured || undefined,
-          usage,
-          model: agent.identity.model
-        });
+        const traceBlock = await captureTrace(agent, { reasoning: args.reasoning, prefix: 'pr/create' });
         if (traceBlock) body = `${body}\n\n${traceBlock}`;
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
@@ -508,12 +530,8 @@ export default {
         }
 
         let reviewBody = args.body;
-        if (args.reasoning) {
-          const traceBlock = trace.format(agent.identity.name, {
-            reasoning: args.reasoning
-          });
-          if (traceBlock) reviewBody = `${reviewBody}\n\n${traceBlock}`;
-        }
+        const traceBlock = await captureTrace(agent, { reasoning: args.reasoning, prefix: 'pr/review' });
+        if (traceBlock) reviewBody = `${reviewBody}\n\n${traceBlock}`;
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
         await scoped.review(agent.repo, prNum, { event: args.event, body: reviewBody });
@@ -671,6 +689,10 @@ export default {
       if (args.risk) {
         const level = args.level?.toUpperCase();
         body = `${mark('risk', { level })}\n${body}`;
+      }
+      if (args.risk) {
+        const traceBlock = await captureTrace(agent, { prefix: 'comment/risk' });
+        if (traceBlock) body = `${body}\n\n${traceBlock}`;
       }
 
       await scoped.comment(agent.repo, number, body);
