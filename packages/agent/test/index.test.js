@@ -886,6 +886,17 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(!a.command.includes('--disallowedTools'), 'should omit flag when no config');
     });
 
+    it('includes GITHUB_TOKEN in process env when context has token', function githubTokenInEnv() {
+      const a = new ClaudeBackend({
+        identity: identity('claude', 50), role: 'action', cwd: '/tmp',
+        context: { session: 's1', agent: 'claude-50', repo: 'o/r', token: 'ghp_test_claude_token_42' }
+      });
+
+      assert.ok(a._env, '_env should be defined');
+      assert.equal(a._env.GITHUB_TOKEN, 'ghp_test_claude_token_42',
+        'GITHUB_TOKEN should be in the claude process env for git push and MCP server auth');
+    });
+
     it('is interactive (not oneshot)', function notOneshot() {
       const a = new ClaudeBackend({
         identity: identity('claude', 3), role: 'action', cwd: '/tmp'
@@ -999,6 +1010,17 @@ describe('loreli/agent', function loreliAgent() {
       });
       assert.ok(a instanceof CliAgent);
       assert.ok(a instanceof Agent);
+    });
+
+    it('includes GITHUB_TOKEN in process env when context has token', function githubTokenInEnv() {
+      const a = new CursorBackend({
+        identity: cursorAnthropicIdentity(50), role: 'action', cwd: '/tmp',
+        context: { session: 's1', agent: 'cursor-50', repo: 'o/r', token: 'ghp_test_cursor_token_42' }
+      });
+
+      assert.ok(a._env, '_env should be defined');
+      assert.equal(a._env.GITHUB_TOKEN, 'ghp_test_cursor_token_42',
+        'GITHUB_TOKEN should be in the cursor process env for git push and MCP server auth');
     });
 
     it('resolves model alias for anthropic provider to cursor-agent name', function resolvesAnthropicModel() {
@@ -1316,6 +1338,50 @@ describe('loreli/agent', function loreliAgent() {
 
         const alive = await a.alive();
         assert.equal(alive, true, 'pane should be alive (bare shell waiting for task)');
+
+        await a.stop();
+      } finally {
+        await rm(tmpCwd, { recursive: true, force: true });
+      }
+    });
+
+    it('send kills old dead pane before creating a new one', async function sendKillsOldDeadPane(t) {
+      if (!Tmux.available()) { t.skip('tmux not available'); return; }
+
+      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-orphan-'));
+      try {
+        const tmux = new Tmux();
+        const a = new CodexBackend({
+          identity: identity('codex-orphan', 0), role: 'action', cwd: tmpCwd,
+          session: SESSION
+        });
+        await a.spawn();
+        const firstPaneId = a.paneId;
+        assert.ok(firstPaneId, 'should have initial pane');
+
+        // Exit the shell to make the pane dead (remain-on-exit keeps it)
+        await tmux.keys(firstPaneId, 'e', 'x', 'i', 't', 'Enter');
+        await new Promise(function wait(r) { setTimeout(r, 800); });
+
+        const isDead = !(await a.alive());
+        assert.ok(isDead, 'pane should be dead after shell exit');
+
+        // send() should detect dead pane and create a new one
+        await a.send('test prompt for orphan check');
+
+        assert.ok(a.paneId, 'should have a new pane');
+        assert.notEqual(a.paneId, firstPaneId, 'should be a different pane');
+
+        // The old dead pane should be completely destroyed — not just dead.
+        // A destroyed pane throws on capture; a dead-but-present pane does not.
+        let oldPaneExists = true;
+        try {
+          await tmux.capture(firstPaneId);
+        } catch {
+          oldPaneExists = false;
+        }
+        assert.ok(!oldPaneExists,
+          'old dead pane should be destroyed by send() to prevent orphans');
 
         await a.stop();
       } finally {

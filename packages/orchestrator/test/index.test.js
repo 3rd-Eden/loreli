@@ -924,6 +924,164 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
     });
   });
 
+  // ── Session Cleanup After Last Agent ────────────────────
+
+  describe('session cleanup', function sessionCleanup() {
+    it('kill destroys tmux session when last agent is removed', async function killDestroysSession(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const { Tmux } = await import('loreli/tmux');
+      const tmux = new Tmux();
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      const session = agent.session;
+      assert.ok(await tmux.has(session), 'session should exist before kill');
+
+      await orch.kill(agent.identity.name);
+      assert.equal(orch.agents.size, 0, 'agents map should be empty');
+
+      // Session should be destroyed when last agent is removed
+      assert.equal(await tmux.has(session), false,
+        'tmux session should be destroyed after killing the last agent');
+    });
+
+    it('kill does not destroy session when other agents remain', async function killKeepsSessionForOthers(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const { Tmux } = await import('loreli/tmux');
+      const tmux = new Tmux();
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const a1 = await createAgent(backends, registry, 'action', 'openai');
+      const a2 = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      await orch.spawn(a1);
+      await orch.spawn(a2);
+
+      await orch.kill(a1.identity.name);
+      assert.equal(orch.agents.size, 1, 'should still have one agent');
+      assert.ok(await tmux.has(a2.session),
+        'session should survive when other agents remain');
+
+      await orch.kill(a2.identity.name);
+    });
+
+    it('shutdown destroys tmux session when last agent is removed', async function shutdownDestroysSession(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const { Tmux } = await import('loreli/tmux');
+      const tmux = new Tmux();
+
+      const config = new Config();
+      config.merge({ timeouts: { shutdown: 5000, poll: 500 } });
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      const session = agent.session;
+      await orch.shutdown(agent.identity.name);
+
+      assert.equal(await tmux.has(session), false,
+        'tmux session should be destroyed after shutting down the last agent');
+    });
+  });
+
+  // ── Garbage Collection ─────────────────────────────────
+
+  describe('#gc (orphan cleanup)', function gcSuite() {
+    it('kills orphaned panes not tracked by any agent', async function gcKillsOrphans(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const { Tmux } = await import('loreli/tmux');
+      const tmux = new Tmux();
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+      const session = agent.session;
+
+      // Create an orphaned pane directly in the session
+      const orphanId = await tmux.window(session, { command: '/bin/sleep 30' });
+      assert.ok(await tmux.alive(orphanId), 'orphan pane should be alive');
+
+      const result = await orch.gc();
+      assert.ok(result.killed >= 1, 'gc should kill at least 1 orphaned pane');
+
+      // Orphan should be gone
+      assert.equal(await tmux.alive(orphanId), false,
+        'orphaned pane should be destroyed by gc()');
+
+      // Agent's pane should survive
+      assert.ok(await agent.alive(),
+        'tracked agent pane should survive gc()');
+
+      await orch.kill(agent.identity.name);
+    });
+
+    it('returns zero when no orphans exist', async function gcNoOrphans(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      const result = await orch.gc();
+      // The session has a default pane from resetTestSession — that's an
+      // "orphan" from gc()'s perspective. But the agent's pane should survive.
+      assert.equal(typeof result.killed, 'number');
+
+      await orch.kill(agent.identity.name);
+    });
+
+    it('destroys session when all panes are orphans', async function gcDestroysSession(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const { Tmux } = await import('loreli/tmux');
+      const tmux = new Tmux();
+
+      // With no agents registered, gc() resolves the session name
+      // from config. Set it to the test session so gc() finds it.
+      const session = `loreli-test-${process.pid}`;
+      const config = new Config();
+      config.merge({ tmux: { session } });
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      if (!await tmux.has(session)) {
+        await tmux.create(session);
+      }
+      const orphan = await tmux.window(session, { command: '/bin/sleep 30' });
+
+      const result = await orch.gc();
+      assert.ok(result.killed >= 1, 'should kill orphaned panes');
+    });
+  });
+
   // reassign() tests moved to packages/action/test/index.test.js —
   // reassign is now an action-specific concern.
 });

@@ -74,7 +74,9 @@ export class CursorBackend extends CliAgent {
     this.model = model;
 
     /** @type {object|undefined} Backend-specific environment variables. */
-    this._env = env('cursor', opts.config);
+    this._env = env('cursor', opts.config) ?? {};
+
+    if (opts.context?.token) this._env.GITHUB_TOKEN = opts.context.token;
 
     /** @type {number} Max ms to wait for CLI readiness. */
     this.readyTimeout = opts.readyTimeout ?? READY_TIMEOUT;

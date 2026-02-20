@@ -833,6 +833,70 @@ describe('loreli/workspace', function loreliWorkspace() {
         `.codex/ must NOT appear in diff at all (got: ${all})`);
       assert.ok(!all.some(f => f.startsWith('.cursor/')),
         `.cursor/ must NOT appear in diff at all (got: ${all})`);
+      assert.ok(!all.includes('.secretlintrc.json'),
+        `.secretlintrc.json must NOT appear in diff at all (got: ${all})`);
+    });
+
+    it('commitAndPush excludes .secretlintrc.json even when tracked in main', async function excludesSecretlintrc() {
+      const setup = join(root, 'seed-secretlintrc');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, '.secretlintrc.json'), '{"rules":[]}\n');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'previous run leaked secretlintrc']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const ctx = { session: 'test-session', agent: 'lint-agent', repo: 'owner/repo' };
+      const cwd = await create(bareRepo, 'main', 'lint-agent', root, ctx);
+
+      await mkdir(join(cwd, 'code-golf'), { recursive: true });
+      await writeFile(join(cwd, 'code-golf', 'solution.js'), 'module.exports=n=>n+1;\n');
+
+      const { commitAndPush } = await import('../src/index.js');
+      await commitAndPush(cwd, 'feat: add solution');
+
+      const all = execFileSync(
+        'git', ['-C', cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'],
+        { encoding: 'utf8' }
+      ).trim().split('\n');
+
+      assert.ok(all.includes('code-golf/solution.js'),
+        `agent work should be committed (got: ${all})`);
+      assert.ok(!all.includes('.secretlintrc.json'),
+        `.secretlintrc.json must NOT appear in commit (got: ${all})`);
+    });
+
+    it('reset succeeds when ignored scaffolding files conflict with tracked versions on main', async function resetWithConflict() {
+      // Reproduce the real E2E scenario:
+      // 1. Workspace created from clean main (no .secretlintrc.json)
+      // 2. prepare() writes .secretlintrc.json (untracked, in .gitignore)
+      // 3. Another agent's merged PR adds .secretlintrc.json to main
+      // 4. reset() fetches origin and switches branches — must not fail
+      const bareConflict = join(root, 'reset-conflict-bare.git');
+      execFileSync('git', ['init', '--bare', bareConflict]);
+      const seedConflict = join(root, 'reset-conflict-seed');
+      execFileSync('git', ['clone', bareConflict, seedConflict]);
+      await writeFile(join(seedConflict, 'README.md'), '# test\n');
+      execFileSync('git', ['-C', seedConflict, 'add', '-A']);
+      execFileSync('git', ['-C', seedConflict, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', seedConflict, 'push', 'origin', 'main']);
+
+      const ctx = { session: 'test-session', agent: 'reset-agent', repo: 'owner/repo' };
+      const cwd = await create(bareConflict, 'main', 'reset-agent', root, ctx);
+
+      // Simulate another agent merging .secretlintrc.json to main
+      const pusher = join(root, 'reset-conflict-pusher');
+      execFileSync('git', ['clone', bareConflict, pusher]);
+      await writeFile(join(pusher, '.secretlintrc.json'), '{"rules":[]}\n');
+      execFileSync('git', ['-C', pusher, 'add', '-A']);
+      execFileSync('git', ['-C', pusher, 'commit', '-m', 'other agent leaked secretlintrc']);
+      execFileSync('git', ['-C', pusher, 'push', 'origin', 'main']);
+
+      // Local .secretlintrc.json is untracked+ignored (from prepare),
+      // origin/main now has it tracked. reset() must not fail.
+      await assert.doesNotReject(
+        reset(cwd, 'reset-agent'),
+        'reset must succeed even when ignored scaffolding conflicts with tracked files on main'
+      );
     });
 
     it('scaffolding files are invisible to direct git add -A when tracked in main', async function skipWorktree() {

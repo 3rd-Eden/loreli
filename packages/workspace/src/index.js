@@ -709,12 +709,38 @@ export async function prune(sessionId, root = DEFAULT_ROOT) {
  * @param {number} [issue] - Optional issue number for per-issue branch naming.
  * @returns {Promise<void>}
  */
+/**
+ * Remove ignored scaffolding files that would block branch checkout.
+ *
+ * `git clean -fd` only removes untracked non-ignored files. Scaffolding
+ * files (written by prepare() and listed in .gitignore) survive the clean.
+ * If a previous agent merged these files into main, `git checkout -B`
+ * fails because the untracked-but-ignored local copies conflict with
+ * the tracked versions on the target branch.
+ *
+ * @param {string} cwd - Workspace directory path.
+ * @returns {Promise<void>}
+ */
+async function cleanScaffolding(cwd) {
+  const targets = [
+    '.secretlintrc.json', '.secretlintrc', '.mcp.json', '.gitignore'
+  ];
+  for (const file of targets) {
+    await rm(join(cwd, file), { force: true }).catch(() => {});
+  }
+  const dirs = ['.codex', '.cursor', '.claude', '.loreli'];
+  for (const dir of dirs) {
+    await rm(join(cwd, dir), { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 export async function reset(cwd, name, issue) {
   await run('git', ['-C', cwd, 'fetch', 'origin']);
 
   // Discard any uncommitted changes from the previous run
   await run('git', ['-C', cwd, 'checkout', '--', '.']);
   try { await run('git', ['-C', cwd, 'clean', '-fd']); } catch { /* ok */ }
+  await cleanScaffolding(cwd);
 
   // Per-issue branches avoid collisions when an agent handles
   // multiple issues sequentially — each issue gets its own PR branch.
@@ -750,6 +776,7 @@ export async function checkout(cwd, branch) {
     '+refs/heads/main:refs/remotes/origin/main']);
   await run('git', ['-C', cwd, 'checkout', '--', '.']);
   try { await run('git', ['-C', cwd, 'clean', '-fd']); } catch { /* ok */ }
+  await cleanScaffolding(cwd);
   await run('git', ['-C', cwd, 'checkout', '-B', branch, `origin/${branch}`]);
   await run('git', ['-C', cwd, 'branch', '-f', 'main', 'origin/main']);
 }
@@ -784,6 +811,7 @@ export async function commitAndPush(cwd, message) {
   // directory, not root-level files with a .loreli- prefix.
   const scaffolding = [
     '.mcp.json', '.codex', '.cursor', '.claude', '.loreli', '.gitignore',
+    '.secretlintrc.json', '.secretlintrc',
     '.loreli-prompt-*', '.loreli-task-*', '.loreli-mcp-ready'
   ];
   for (const pattern of scaffolding) {

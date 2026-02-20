@@ -747,6 +747,55 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
     });
   });
 
+  // ── allPanes (cross-window listing) ─────────────────────
+
+  describe('#allPanes', function allPanesSuite() {
+    beforeEach(async function setup() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+      await tmux.create(SESSION);
+    });
+
+    afterEach(async function teardown() {
+      try { await tmux.kill(SESSION); } catch { /* ignore */ }
+    });
+
+    it('lists panes across all windows in the session', async function listsAllWindows() {
+      const pane1 = await tmux.window(SESSION, { command: '/bin/sleep 30' });
+      const pane2 = await tmux.window(SESSION, { command: '/bin/sleep 30' });
+
+      const all = await tmux.allPanes(SESSION);
+      const ids = all.map(function id(p) { return p.id; });
+
+      assert.ok(ids.includes(pane1), `should include pane1 (${pane1})`);
+      assert.ok(ids.includes(pane2), `should include pane2 (${pane2})`);
+      // Session was created bare, so there's also a default pane
+      assert.ok(all.length >= 3, `expected >= 3 panes (default + 2 windows), got ${all.length}`);
+    });
+
+    it('includes dead panes with remain-on-exit', async function includesDeadPanes() {
+      const paneId = await tmux.window(SESSION, { command: '/bin/echo done' });
+      await tmux.set(paneId, 'remain-on-exit', 'on');
+      await new Promise(function wait(r) { setTimeout(r, 500); });
+
+      const all = await tmux.allPanes(SESSION);
+      const target = all.find(function match(p) { return p.id === paneId; });
+
+      assert.ok(target, 'should include the dead pane');
+      assert.equal(target.dead, true, 'dead flag should be set');
+    });
+
+    it('returns metadata for each pane', async function returnsMetadata() {
+      const paneId = await tmux.window(SESSION, { command: '/bin/sleep 30' });
+      const all = await tmux.allPanes(SESSION);
+      const target = all.find(function match(p) { return p.id === paneId; });
+
+      assert.ok(target, 'should find the pane');
+      assert.ok(target.id.startsWith('%'), 'id should be a pane ID');
+      assert.ok(target.pid, 'should have a pid');
+      assert.equal(target.dead, false, 'should not be dead');
+    });
+  });
+
   // ── Edge cases ──────────────────────────────────────────
 
   describe('edge cases', function edgeCases() {

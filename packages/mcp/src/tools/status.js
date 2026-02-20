@@ -34,6 +34,7 @@ export default {
 
       // --- Agent States ---
       const orch = ctx.orchestrator;
+      if (orch?.reconcile) await orch.reconcile();
       const agents = orch ? [...orch.agents.entries()] : [];
       lines.push('', `Agents: ${agents.length}`);
 

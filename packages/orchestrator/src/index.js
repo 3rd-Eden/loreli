@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { Factory, Session } from 'loreli/agent';
+import { Tmux } from 'loreli/tmux';
 import { prepare } from 'loreli/workspace';
 import { pick, side } from 'loreli/identity';
 import { logger } from 'loreli/log';
@@ -368,6 +369,7 @@ export class Orchestrator extends EventEmitter {
     }
 
     // Phase 3: Force stop and clean up
+    const session = agent.session;
     await agent.stop();
 
     // Clean up the agent's workspace directory when configured
@@ -384,6 +386,8 @@ export class Orchestrator extends EventEmitter {
     this._removed.add(name);
     this.identityRegistry.release(agent.identity);
     log.info(`agent shut down: ${name}`);
+
+    if (this.agents.size === 0 && session) await this._pruneSession(session);
 
     /**
      * @event Orchestrator#removed
@@ -410,6 +414,7 @@ export class Orchestrator extends EventEmitter {
     if (!agent) throw new Error(`Agent "${name}" not found`);
 
     log.warn(`force killing agent: ${name}`);
+    const session = agent.session;
     await agent.stop();
 
     // Clean up the agent's workspace directory when configured
@@ -426,7 +431,109 @@ export class Orchestrator extends EventEmitter {
     this._removed.add(name);
     this.identityRegistry.release(agent.identity);
 
+    if (this.agents.size === 0 && session) await this._pruneSession(session);
+
     this.emit('removed', { name, reason: 'killed', agent });
+  }
+
+  // ── Tmux Cleanup ─────────────────────────────────────
+
+  /**
+   * Resolve the tmux session name from registered agents or config.
+   *
+   * Agents carry their own session name (defaults to 'loreli' but
+   * overridable in tests). This avoids hardcoding the session name
+   * and keeps cleanup aligned with wherever agents actually live.
+   *
+   * @returns {string} The tmux session name.
+   */
+  _session() {
+    for (const agent of this.agents.values()) {
+      if (agent.session) return agent.session;
+    }
+    return this.cfg?.get?.('tmux.session') ?? 'loreli';
+  }
+
+  /**
+   * Destroy the tmux session when no agents remain.
+   *
+   * Safety net that runs after the last agent is removed via
+   * {@link kill} or {@link shutdown}. Individual agent `stop()` calls
+   * kill their own panes, but orphaned panes (from `remain-on-exit`,
+   * crashed backends, or timing gaps) can keep the session alive.
+   * This ensures a clean slate.
+   *
+   * @param {string} session - The tmux session name to prune.
+   * @returns {Promise<void>}
+   */
+  async _pruneSession(session) {
+    if (!Tmux.available()) return;
+    const tmux = new Tmux();
+
+    try {
+      if (await tmux.has(session)) {
+        let paneCount = 0;
+        try {
+          const panes = await tmux.allPanes(session);
+          paneCount = panes.length;
+        } catch { /* session may be in a bad state */ }
+        await tmux.kill(session);
+        log.info(`pruned tmux session "${session}" (${paneCount} orphaned panes) — no agents remain`);
+      }
+    } catch (err) {
+      log.debug(`session prune failed: ${err.message}`);
+    }
+  }
+
+  /**
+   * Garbage-collect orphaned tmux panes not tracked by any agent.
+   *
+   * Lists all panes in the loreli tmux session and kills any that
+   * do not belong to a registered agent. Safe to call at any time —
+   * tracked agent panes are preserved.
+   *
+   * When all panes are orphaned, the session is destroyed entirely.
+   *
+   * @returns {Promise<{killed: number}>} Count of orphaned panes killed.
+   */
+  async gc() {
+    if (!Tmux.available()) return { killed: 0 };
+    const session = this._session();
+    const tmux = new Tmux();
+
+    if (!await tmux.has(session)) return { killed: 0 };
+
+    const tracked = new Set();
+    for (const agent of this.agents.values()) {
+      if (agent.paneId) tracked.add(agent.paneId);
+    }
+
+    let all;
+    try {
+      all = await tmux.allPanes(session);
+    } catch {
+      return { killed: 0 };
+    }
+
+    let killed = 0;
+    for (const pane of all) {
+      if (!tracked.has(pane.id)) {
+        try {
+          await tmux.killPane(pane.id);
+          killed++;
+          log.info(`gc: killed orphaned pane ${pane.id}`);
+        } catch { /* pane may have died between list and kill */ }
+      }
+    }
+
+    // Destroy the session when every pane was orphaned
+    if (killed > 0 && killed === all.length) {
+      try {
+        if (await tmux.has(session)) await tmux.kill(session);
+      } catch { /* session may auto-destroy */ }
+    }
+
+    return { killed };
   }
 
   // ── Coordination ──────────────────────────────────────
@@ -559,6 +666,56 @@ export class Orchestrator extends EventEmitter {
       });
       return response?.content?.text ?? null;
     } catch { return null; }
+  }
+
+  // ── Reconcile (Liveness Sweep) ───────────────────────
+
+  /**
+   * Synchronize registry state with actual tmux pane liveness.
+   *
+   * Iterates all registered agents and checks whether their underlying
+   * process is still alive. Dead agents are stopped, removed from the
+   * registry, and their identities released — closing the gap where
+   * team_status reports agents as "working" after their processes have
+   * exited.
+   *
+   * Dormant agents are skipped because they are already in a terminal
+   * state and are handled by the stall monitor's dormant cleanup.
+   *
+   * @returns {Promise<string[]>} Names of agents that were reconciled.
+   * @fires Orchestrator#removed
+   */
+  async reconcile() {
+    const reconciled = [];
+    const snapshot = [...this.agents.entries()];
+
+    for (const [name, agent] of snapshot) {
+      if (agent.state === 'dormant') continue;
+
+      let alive;
+      try {
+        alive = await agent.alive();
+      } catch {
+        continue;
+      }
+
+      if (alive) continue;
+
+      log.warn(`reconcile: ${name} pane is dead (state was "${agent.state}") — removing`);
+
+      try { await agent.stop(); } catch { /* pane already dead */ }
+
+      this.agents.delete(name);
+      this._lastActivity.delete(name);
+      this._lastPaneHash.delete(name);
+      this._removed.add(name);
+      this.identityRegistry.release(agent.identity);
+
+      this.emit('removed', { name, reason: 'reconciled', agent });
+      reconciled.push(name);
+    }
+
+    return reconciled;
   }
 
   // ── Health ───────────────────────────────────────────
@@ -960,6 +1117,11 @@ export class Orchestrator extends EventEmitter {
     const self = this;
 
     this._monitorHandle = setInterval(async function checkStalls() {
+      // Reconcile first: detect dead panes and clean up before
+      // running stall-escalation checks. Without this, dead agents
+      // linger until stallTimeout elapses.
+      await self.reconcile();
+
       const now = Date.now();
 
       // Snapshot keys to avoid mutation during iteration — Tier 3

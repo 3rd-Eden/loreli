@@ -106,9 +106,14 @@ export class CodexBackend extends CliAgent {
 
     // Reuse the idle shell pane from spawn() when it's still alive.
     // On subsequent sends the previous codex process has exited and
-    // the pane is dead — create a fresh one.
+    // the pane is dead — kill the dead pane first, then create a fresh one.
+    // Without this cleanup, remain-on-exit keeps the dead pane alive
+    // as an orphan that accumulates on every send() cycle.
     const live = await this.alive();
     if (!live) {
+      if (this.paneId) {
+        try { await this.tmux.killPane(this.paneId); } catch { /* already gone */ }
+      }
       this.paneId = await this._launch('/bin/sh');
       await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
     }

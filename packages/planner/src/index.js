@@ -184,6 +184,16 @@ export class PlannerWorkflow extends Workflow {
   _revisionRounds = new Map();
 
   /**
+   * Discussion numbers whose reviewer died during revision. Persists
+   * across ticks so the claim check can be skipped when the discussion
+   * finally exits the `changes-requested` state. Cleared after a
+   * successful re-dispatch.
+   *
+   * @type {Set<number>}
+   */
+  _cleared = new Set();
+
+  /**
    * Blocked discussions awaiting dependency resolution.
    * Keys are discussion numbers, values contain the discussion node ID
    * and the open issue numbers that are blocking progress.
@@ -683,9 +693,8 @@ export class PlannerWorkflow extends Workflow {
       return a.state === 'spawned' || a.state === 'running';
     });
 
-    let clearedNumbers = new Set();
     if (!productive.length && this._inflight.size) {
-      clearedNumbers = new Set(this._inflight);
+      for (const n of this._inflight) this._cleared.add(n);
       log.info(`review: clearing ${this._inflight.size} stale in-flight entries — no productive reviewer (${reviewers.length} registered, 0 working)`);
       this._inflight.clear();
       this._reviewing = null;
@@ -727,6 +736,7 @@ export class PlannerWorkflow extends Workflow {
         }
         // Committed reviewer is gone or dormant — clear stale state
         log.info(`review: clearing stale commitment to #${this._reviewing} — reviewer ${this._reviewerName ?? 'unknown'} no longer active`);
+        this._cleared.add(this._reviewing);
         this._inflight.delete(this._reviewing);
         this._reviewing = null;
         this._reviewerName = null;
@@ -753,7 +763,7 @@ export class PlannerWorkflow extends Workflow {
       const claimed = full.comments?.some(function isClaimed(c) { return has(c.body, 'review-claim'); });
       // Re-review: when committed to this discussion, our prior claim is from us — allow re-dispatch
       // Stale clear: discussions we just cleared from _inflight (reviewer died) need re-dispatch
-      if (!claimed || self._reviewing === d.number || clearedNumbers.has(d.number)) needsReview.push(d);
+      if (!claimed || self._reviewing === d.number || self._cleared.has(d.number)) needsReview.push(d);
     }
 
     log.debug(`review: ${all.length} total, ${needsReview.length} need review, ${this._inflight.size} in-flight`);
@@ -805,7 +815,7 @@ export class PlannerWorkflow extends Workflow {
     // Skip claim when re-dispatching for a cleared discussion — the prior
     // claim was from a dead reviewer; we are forcibly re-assigning.
     const claimIdentity = reviewer?.identity ?? planner?.identity ?? this.orchestrator.clientIdentity;
-    if (claimIdentity && !clearedNumbers.has(disc.number)) {
+    if (claimIdentity && !this._cleared.has(disc.number)) {
       const visible = reviewer?.identity?.claim?.() ?? claimIdentity.claim?.() ?? `Claimed by **${claimIdentity.name}**`;
       const won = await this.claimFirstDiscussion(repo, disc.number, full.id, 'review-claim', claimIdentity, 'reviewer', visible);
       if (!won) {
@@ -815,6 +825,7 @@ export class PlannerWorkflow extends Workflow {
     }
 
     this._inflight.add(disc.number);
+    this._cleared.delete(disc.number);
     this._reviewing = disc.number;
     this._reviewerName = reviewer.identity.name;
 

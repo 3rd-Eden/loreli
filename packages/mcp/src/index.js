@@ -483,8 +483,9 @@ export class Loreli {
 
   /**
    * Start the server with a given transport.
-   * Registers SIGINT/SIGTERM handlers to persist session state on exit
-   * without killing tmux panes, so agents survive orchestrator shutdown.
+   * Registers SIGINT/SIGTERM handlers that persist session state,
+   * garbage-collect orphaned tmux panes, and exit cleanly.
+   * Tracked agent panes are preserved so agents survive orchestrator restart.
    *
    * @param {object} [transport] - MCP transport (defaults to stdio).
    * @returns {Promise<Server>} The connected server.
@@ -501,7 +502,7 @@ export class Loreli {
       transport = new StdioServerTransport();
     }
 
-    // Signal handlers: persist state, do NOT kill tmux panes
+    // Signal handlers: persist state, gc orphans, preserve tracked panes
     const self = this;
     async function gracefulExit() {
       self.ctx?.orchestrator?.unwatch?.();
@@ -521,6 +522,10 @@ export class Loreli {
         }
       }
 
+      // Clean orphaned tmux panes that aren't tracked by any agent.
+      // Tracked agent panes are preserved for rehydration on next start.
+      try { await self.ctx?.orchestrator?.gc?.(); } catch { /* best-effort */ }
+
       process.exit(0);
     }
 
@@ -529,6 +534,12 @@ export class Loreli {
 
     log.info('loreli MCP server starting');
     await this.server.connect(transport);
+
+    // Transport disconnect (client closed pipe, host exited) bypasses
+    // process signals entirely. Wire the SDK's onclose so cleanup runs
+    // regardless of how the connection ends.
+    this.server.onclose = gracefulExit;
+
     log.info('loreli MCP server connected');
 
     return this.server;

@@ -340,6 +340,67 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await orch.kill(planner.identity.name);
     });
 
+    it('re-dispatches review after revision when original reviewer died', async function redispatchAfterDeath(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      // Reproduce the E2E bug: reviewer dispatched → dies → planner
+      // revises (removes changes-requested label) → new reviewer must
+      // be dispatched, not stuck in an infinite claim race loop.
+      const labels = { 1: [] };
+      const hub = discussionClaimAware({
+        discussions: async () => [
+          { number: 1, closed: false, labels: labels[1] }
+        ],
+        discussion: async (repo, num) => ({
+          id: 'D_1', number: num, title: 'Discussion 1',
+          body: 'Test body', comments: []
+        })
+      });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const reviewer1 = await createAgent(backends, registry, 'reviewer', 'openai');
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      await orch.spawn(reviewer1);
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      // Tick 1: dispatch reviewer for discussion #1
+      const first = await workflow.review('owner/repo');
+      assert.equal(first.discussions, 1, 'first review dispatches');
+
+      // Reviewer posts changes-requested
+      labels[1] = ['loreli:changes-requested'];
+
+      // Tick 2: in-revision — returns early
+      const inRevision = await workflow.review('owner/repo');
+      assert.equal(inRevision.discussions, 0, 'waits during revision');
+
+      // Reviewer dies (remove from orchestrator)
+      await orch.kill(reviewer1.identity.name);
+
+      // Planner revises — removes changes-requested label
+      labels[1] = [];
+
+      // Spawn a new reviewer for re-dispatch
+      const reviewer2 = await createAgent(backends, registry, 'reviewer', 'openai');
+      await orch.spawn(reviewer2);
+
+      // Tick 3: must re-dispatch, NOT loop on stale claim
+      const redispatch = await workflow.review('owner/repo');
+      assert.equal(redispatch.discussions, 1,
+        'must re-dispatch review after revision when original reviewer died — not stuck on stale claim');
+      assert.ok(redispatch.reviewer,
+        'a new reviewer should be assigned');
+
+      await orch.kill(reviewer2.identity.name);
+      await orch.kill(planner.identity.name);
+    });
+
     it('selects tiebreaker-reviewer template when rounds >= maxRounds', async function selectsTiebreakerTemplate(t) {
       if (await skipWithoutBackends(t, backends)) return;
 

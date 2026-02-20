@@ -275,6 +275,8 @@ export default {
 
       if (args.name) check.name(args.name);
 
+      if (ctx.orchestrator?.reconcile) await ctx.orchestrator.reconcile();
+
       if (action === 'list') {
         const agents = [...ctx.orchestrator.agents.entries()];
 
@@ -395,6 +397,8 @@ export default {
       }
 
       check.name(name);
+
+      if (ctx.orchestrator?.reconcile) await ctx.orchestrator.reconcile();
 
       try {
         if (action === 'shutdown') {

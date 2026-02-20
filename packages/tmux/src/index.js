@@ -408,6 +408,27 @@ export class Tmux {
   }
 
   /**
+   * List all panes across all windows in a session.
+   *
+   * Unlike {@link Tmux#panes} which targets the current window,
+   * this uses `-s` to enumerate every pane in every window of the
+   * session. Essential for garbage collection and session-wide
+   * orphan detection.
+   *
+   * @param {string} session - The session name.
+   * @returns {Promise<Array<{id: string, pid: string, dead: boolean, title: string}>>}
+   */
+  async allPanes(session) {
+    const fmt = '#{pane_id}:#{pane_pid}:#{pane_dead}:#{pane_title}';
+    const output = await this.#exec(['list-panes', '-s', '-t', session, '-F', fmt]);
+
+    return output.split('\n').filter(Boolean).map(function parsePane(line) {
+      const [id, pid, dead, title] = line.split(':');
+      return { id, pid, dead: dead === '1', title: title ?? '' };
+    });
+  }
+
+  /**
    * Kill a specific pane.
    *
    * @param {string} target - Pane ID to kill.
