@@ -1,6 +1,6 @@
 # loreli/action
 
-Action workflow for Loreli's orchestration pipeline. Extends the `Workflow` base class to manage action agents — issue claiming, work dispatch, one-shot relay, rework from human feedback, and the claim protocol.
+Action workflow for Loreli's orchestration pipeline. Extends the `Workflow` base class to manage action agents — issue claiming, work dispatch, rework from human feedback, and the claim protocol.
 
 ## Research Findings
 
@@ -33,10 +33,6 @@ Dispatch the work cycle to action agents. Fetches unclaimed issues, assigns them
 const assignments = await action.work('owner/repo');
 // [{ issue: 42, agent: 'optimus-0', reviewer: 'megatron-0' }]
 ```
-
-#### `action.relay(agent, repo, issueNumber)` → Promise\<void\>
-
-One-shot relay for non-interactive agents (codex). Polls until the agent exits, captures output, strips ANSI, and posts as a GitHub comment.
 
 #### `action.rework(repo, pr, feedback)` → Promise\<{reworkAgent, hitlAt}\>
 
@@ -97,6 +93,6 @@ The orchestrator's 3-tier stall detection (`monitor()`) acts as a safety net: ag
 
 ## Scope Boundary
 
-**In scope**: Issue claiming, work dispatch, one-shot relay, rework, action prompt rendering, claim protocol.
+**In scope**: Issue claiming, work dispatch, rework, action prompt rendering, claim protocol.
 
 **Out of scope**: PR review (review package), planning (planner package), agent lifecycle (orchestrator).

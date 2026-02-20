@@ -149,9 +149,9 @@ export default {
         // When we have full orchestration context, create a git worktree
         // from a shared bare mirror. The agent starts with the repo
         // already checked out — no cloning needed. Falls back to plain
-        // config scaffolding for sampling backends or when repo is unknown.
+        // config scaffolding when repo is unknown.
         let cwd;
-        if (wsContext?.repo && wsContext?.home && backendName !== 'sampling') {
+        if (wsContext?.repo && wsContext?.home) {
           const url = `https://github.com/${repo}.git`;
           const bare = await mirror(url, { home: wsContext.home, token: wsContext.token });
           cwd = await createWorktree(bare, 'HEAD', identity.name, undefined, wsContext);
@@ -173,9 +173,7 @@ export default {
         });
 
         // Create the agent instance via backend registry.
-        // SamplingBackend needs the MCP SDK Server for createMessage().
         const opts = { identity, role, cwd, model: modelAlias, prompt, config: ctx.config };
-        if (backendName === 'sampling') opts.server = ctx.server?.server;
         if (wsContext) opts.context = wsContext;
         const agent = ctx.backendRegistry.create(backendName, opts);
 

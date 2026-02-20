@@ -1,8 +1,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
-import { output, trace } from 'loreli/agent';
-import { commitAndPush, hasChanges, pathFor, reset } from 'loreli/workspace';
+import { pathFor, reset } from 'loreli/workspace';
 import { pick } from 'loreli/identity';
 import { logger } from 'loreli/log';
 import { mark, has, parse } from 'loreli/marker';
@@ -11,17 +10,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = logger('action');
 
 /**
- * One-shot relay timeout in milliseconds (15 minutes).
- *
- * @type {number}
- */
-const ONE_SHOT_TIMEOUT = 15 * 60 * 1000;
-
-/**
  * Action workflow for Loreli's orchestration pipeline.
  *
- * Manages action agents — issue claiming, work dispatch, one-shot
- * relay for non-interactive backends, and rework from human feedback.
+ * Manages action agents — issue claiming, work dispatch, and rework
+ * from human feedback.
  * Also owns the claim protocol (claim/claimant) that was previously
  * in the hub package.
  *
@@ -43,17 +35,8 @@ export class ActionWorkflow extends Workflow {
   _dispatching = false;
 
   /**
-   * Agents currently in an active relay (fire-and-forget).
-   * Prevents work() from double-dispatching to an agent that
-   * is still processing a previous issue's relay.
-   *
-   * @type {Set<string>}
-   */
-  _relaying = new Set();
-
-  /**
    * Determine if a claim is stale — the claimant agent is dead,
-   * dormant, or unregistered and not in an active relay.
+   * dormant, or unregistered.
    *
    * Returns `true` for local dead/dormant agents (immediate release),
    * `'foreign'` for agents not in the local map (requires proof-of-life),
@@ -64,7 +47,6 @@ export class ActionWorkflow extends Workflow {
    */
   _stale(claimer) {
     if (!claimer) return false;
-    if (this._relaying.has(claimer)) return false;
     const entry = this.orchestrator.agents.get(claimer);
     if (!entry) {
       if (this.orchestrator._removed?.has(claimer)) return true;
@@ -307,10 +289,6 @@ export class ActionWorkflow extends Workflow {
 
         await agent.send(prompt);
         this.orchestrator.activity(agent.identity.name);
-
-        if (agent.oneshot) {
-          this.relay(agent, repo, issue.number);
-        }
       }
     } catch (err) {
       log.error(`dispatch failed: ${err.message}`);
@@ -444,7 +422,6 @@ export class ActionWorkflow extends Workflow {
    */
   async work(repo) {
     log.info(`work cycle: ${repo}`);
-    const self = this;
     const allActions = this.agents();
     // Normal on early ticks before scale() has spawned agents
     if (!allActions.length) {
@@ -452,12 +429,7 @@ export class ActionWorkflow extends Workflow {
       return [];
     }
 
-    // Filter out agents mid-relay — they cannot accept new work.
-    // When all agents are busy relaying, return empty instead of
-    // throwing so the tick cycle can try again later.
-    const actions = allActions
-      .filter(function available(a) { return !self._relaying.has(a.identity.name); });
-    if (!actions.length) return [];
+    const actions = allActions;
 
     const reviewers = [...this.orchestrator.agents.values()]
       .filter(function isReviewer(a) { return a.role === 'reviewer'; });
@@ -541,12 +513,6 @@ export class ActionWorkflow extends Workflow {
       await agent.send(prompt);
       this.orchestrator.activity(agent.identity.name);
 
-      // One-shot backends (e.g. Codex) run a command and exit. Their output
-      // must be relayed to GitHub as a comment so the review cycle can proceed.
-      if (agent.oneshot) {
-        this.relay(agent, repo, issue.number);
-      }
-
       assignments.push({
         issue: issue.number,
         agent: agent.identity.name,
@@ -555,152 +521,6 @@ export class ActionWorkflow extends Workflow {
     }
 
     return assignments;
-  }
-
-  // ── Relay ─────────────────────────────────────────────
-
-  /**
-   * One-shot relay for a non-interactive agent.
-   *
-   * Polls until the agent process exits, captures output, strips ANSI,
-   * and posts as a GitHub comment. Used for codex-style backends that
-   * run a command and exit.
-   *
-   * @param {object} agent - The one-shot agent instance.
-   * @param {string} repo - Repository in "owner/name" format.
-   * @param {number} issueNumber - Issue number for posting results.
-   * @returns {Promise<void>}
-   */
-  async relay(agent, repo, issueNumber) {
-    log.info(`relay started for ${agent.identity.name} on #${issueNumber}`);
-    this._relaying.add(agent.identity.name);
-    const startTime = Date.now();
-    const pollMs = 500;
-
-    // Phase 1: Poll until agent process dies or timeout
-    while (Date.now() - startTime < ONE_SHOT_TIMEOUT) {
-      const alive = await agent.alive();
-      if (!alive) break;
-      await new Promise(function wait(r) { setTimeout(r, pollMs); });
-    }
-
-    // Phase 2: Capture and clean output (strip ANSI, truncate)
-    let captured = '';
-    try {
-      captured = await agent.capture();
-    } catch (err) { log.debug(`relay: capture failed for ${agent.identity?.name}: ${err.message}`); }
-
-    const cleaned = output.clean(captured);
-
-    const timedOut = Date.now() - startTime >= ONE_SHOT_TIMEOUT;
-    const header = timedOut
-      ? `**One-shot agent timed out** (${agent.identity.name})`
-      : `**One-shot agent completed** (${agent.identity.name})`;
-
-    if (this.hub && repo && issueNumber) {
-      try {
-        const usage = trace.tokens(cleaned);
-        const elapsed = Date.now() - startTime;
-        const traceBlock = trace.format(agent.identity.name, {
-          output: cleaned,
-          usage,
-          model: agent.identity.model,
-          duration: elapsed
-        });
-        const body = traceBlock
-          ? `${header}\n\n${traceBlock}`
-          : `${header}`;
-
-        await this.hub.as(agent.identity, agent.role ?? 'action')
-          .comment(repo, issueNumber, body);
-      } catch (err) { log.warn(`relay: GitHub comment failed for ${agent.identity?.name} on #${issueNumber}: ${err.message}`); }
-    }
-
-    // Phase 3: Auto-commit and create PR if the agent left uncommitted work.
-    // Codex models on macOS see `@` xattr flags, hallucinate permission errors,
-    // and exit without running git or calling MCP tools. This safety net commits
-    // and pushes the agent's work, then creates the PR on its behalf.
-    const home = this.orchestrator.storage?.home;
-    const wsRoot = home ? `${home}/workspaces` : undefined;
-    const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
-
-    // Per-issue branches prevent collisions when an agent handles
-    // multiple issues sequentially — each gets its own remote branch.
-    // The branch was already set up by work() or _dispatch() before
-    // the agent started; the relay just commits on the current branch.
-    const branch = `${agent.identity.name}/issue-${issueNumber}`;
-
-    try {
-      if (await hasChanges(cwd)) {
-        const issue = await this.hub.issue(repo, issueNumber);
-        const msg = `feat: ${issue.title} (#${issueNumber})`;
-        const result = await commitAndPush(cwd, msg);
-        log.info(`relay: auto-committed ${result.sha?.slice(0, 7)} pushed=${result.pushed} for ${agent.identity.name}`);
-
-        // Create PR if push succeeded and no PR already exists for this branch
-        if (result.pushed && this.hub) {
-          const openPRs = await this.hub.pulls(repo, { state: 'open' });
-          const existing = openPRs.filter(function matchHead(p) { return p.head === branch; });
-          if (!existing.length) {
-            const scoped = this.hub.as(agent.identity, agent.role ?? 'action');
-            const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
-
-            const usage = trace.tokens(cleaned);
-            const elapsed = Date.now() - startTime;
-            const traceBlock = trace.format(agent.identity.name, {
-              output: cleaned,
-              usage,
-              model: agent.identity.model,
-              duration: elapsed
-            });
-            const body = traceBlock
-              ? `Closes #${issueNumber}\n\n${traceBlock}`
-              : `Closes #${issueNumber}`;
-
-            const pr = await scoped.propose(repo, {
-              title: issue.title,
-              body,
-              head: branch,
-              base: this.orchestrator.cfg?.get?.('merge.base') ?? 'main',
-              labels
-            });
-            log.info(`relay: auto-created PR #${pr.number} for ${agent.identity.name}`);
-          }
-        }
-      }
-    } catch (err) {
-      log.warn(`relay: auto-commit/PR failed for ${agent.identity.name}: ${err.message}`);
-    }
-
-    // Phase 4: Release claim if no PR was created for this issue.
-    // When the agent crashes or exits without producing work, the claim
-    // lingers and blocks re-dispatch. Check for open PRs matching this
-    // agent's branch; if none, release the claim so another agent can try.
-    try {
-      const openPRs = await this.hub.pulls(repo, { state: 'open' });
-      const hasPR = openPRs.some(function matchBranch(p) { return p.head === branch; });
-      if (!hasPR) {
-        log.info(`relay: no PR for ${agent.identity.name} on #${issueNumber} — releasing claim`);
-        const releaseMarker = mark('release', { agent: agent.identity.name });
-        const visible = `**Released** — agent \`${agent.identity.name}\` completed without producing a PR.`;
-        await this.hub.as(agent.identity, agent.role ?? 'action')
-          .comment(repo, issueNumber, `${releaseMarker}\n${visible}`);
-      }
-    } catch (err) {
-      log.warn(`relay: claim release check failed for ${agent.identity.name}: ${err.message}`);
-    }
-
-    // Release relay guard so the agent can be re-dispatched
-    this._relaying.delete(agent.identity.name);
-
-    // Transition to dormant — but keep the agent registered so the
-    // review workflow's scan() can still match PRs to this agent by
-    // branch name prefix. Stall detection will eventually clean it up.
-    try {
-      await agent.stop();
-    } catch (err) { log.debug(`relay: stop failed for ${agent.identity?.name}: ${err.message}`); }
-
-    this.orchestrator.activity(agent.identity.name);
   }
 
   // ── Rework ────────────────────────────────────────────

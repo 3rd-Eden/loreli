@@ -13,7 +13,7 @@ The Harness Engineering article reports: "We regularly see single Codex runs wor
 
 Loreli's stall detection system in `packages/orchestrator/src/index.js` is designed to catch stuck agents, but its implementation uses elapsed time since last activity as the sole signal. The default stall timeout is 10 minutes (`timeouts.stall: 600000` in `packages/config/src/defaults.js`). The 3-tier escalation fires at 1x (nudge), 2x (warning), and 3x (kill) — meaning a 6-hour task would be killed at the 30-minute mark. This fundamentally conflicts with the long-running autonomous work patterns the article describes.
 
-Additionally, the nudge mechanism sends a message to the agent asking for status. For one-shot agents (Codex), this is explicitly skipped because `send()` kills the tmux pane and replaces it with a new prompt — destroying all in-progress work. But for interactive agents, the nudge can interrupt deep work and force the agent into a status-reporting loop rather than productive work.
+Additionally, the nudge mechanism sends a message to the agent asking for status. For interactive agents, the nudge can interrupt deep work and force the agent into a status-reporting loop rather than productive work.
 
 ## Current State
 
@@ -30,7 +30,6 @@ this.stallTimeout = this.cfg?.get?.('timeouts.stall') ?? 600000; // 10 minutes
 - Monitor runs on `setInterval(checkStalls, min(stallTimeout / 2, 60000))`
 - Activity timestamp is set by `activity(name)` — called when agents make MCP tool calls
 - Dormant agents are exempted from nudge/warning but killed at 3x for cleanup
-- One-shot agents are exempted from nudge (send would destroy work)
 
 ### Activity tracking
 

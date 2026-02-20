@@ -49,7 +49,6 @@ function fakePlanner(name, state = 'spawned') {
     },
     role: 'planner',
     state,
-    oneshot: false,
     sent,
     async send(prompt) { sent.push(prompt); }
   };

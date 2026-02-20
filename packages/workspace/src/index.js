@@ -812,7 +812,7 @@ export async function prune(sessionId, root = DEFAULT_ROOT) {
 /**
  * Reset an agent's workspace branch to the latest remote main.
  *
- * After a one-shot agent completes work on an issue and its PR is
+ * After an agent completes work on an issue and its PR is
  * created, the workspace branch still has the previous issue's
  * changes. This function fetches the latest remote state and
  * force-recreates the agent's branch from the configured base, giving the
@@ -919,8 +919,8 @@ export async function checkout(cwd, branch, base = 'main') {
  * Check if a workspace has uncommitted or untracked changes.
  *
  * Uses `git status --porcelain` — any output means there are changes.
- * The relay uses this after a oneshot agent exits to decide whether
- * to auto-commit and create a PR on the agent's behalf.
+ * Used to detect uncommitted work in an agent's workspace, e.g.
+ * before branch reset or cleanup.
  *
  * @param {string} cwd - Workspace directory path.
  * @returns {Promise<boolean>} True if there are uncommitted changes.

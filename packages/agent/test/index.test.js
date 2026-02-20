@@ -6,17 +6,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   Agent, CliAgent, Session, STATES, TRANSITIONS, BackendRegistry, Factory, models, output,
-  ClaudeBackend, CodexBackend, SamplingBackend, CodexMcpBackend, CursorBackend
+  ClaudeBackend, CodexBackend, CursorBackend
 } from '../src/index.js';
 import { Storage } from 'loreli/session';
 import { Identity, Registry } from 'loreli/identity';
 import { Config } from 'loreli/config';
 import { Tmux } from 'loreli/tmux';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CreateMessageRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-
 const SESSION = `loreli-agent-test-${process.pid}`;
 
 /**
@@ -35,45 +30,6 @@ function identity(name = 'test', instance = 0) {
     model: 'gpt-5.3-codex',
     theme: 'transformers'
   });
-}
-
-/**
- * Create a real MCP Server + Client pair connected via InMemoryTransport.
- * The client handles `sampling/createMessage` requests with a configurable response.
- *
- * @param {string} [responseText='Response from sampling'] - Text the client returns.
- * @returns {Promise<{server: Server, client: Client, cleanup: Function}>}
- */
-async function createSamplingPair(responseText = 'Response from sampling') {
-  const server = new Server(
-    { name: 'loreli-test', version: '1.0.0' },
-    { capabilities: { sampling: {} } }
-  );
-  const client = new Client(
-    { name: 'loreli-test-client', version: '1.0.0' },
-    { capabilities: { sampling: {} } }
-  );
-
-  client.setRequestHandler(CreateMessageRequestSchema, async function handler() {
-    return {
-      role: 'assistant',
-      model: 'test-model',
-      content: { type: 'text', text: responseText }
-    };
-  });
-
-  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-  await server.connect(serverTransport);
-  await client.connect(clientTransport);
-
-  return {
-    server,
-    client,
-    async cleanup() {
-      await server.close();
-      await client.close();
-    }
-  };
 }
 
 describe('loreli/agent', function loreliAgent() {
@@ -173,20 +129,18 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(a.command, 'echo hello');
     });
 
-    it('defaults session to loreli and oneshot to false', function defaultOptions() {
+    it('defaults session to loreli and paneId to null', function defaultOptions() {
       const a = new CliAgent({ identity: identity(), role: 'action', cwd: '/tmp', command: 'echo' });
       assert.equal(a.session, 'loreli');
-      assert.equal(a.oneshot, false);
       assert.equal(a.paneId, null);
     });
 
-    it('accepts custom session and oneshot options', function customOptions() {
+    it('accepts custom session option', function customSession() {
       const a = new CliAgent({
         identity: identity(), role: 'action', cwd: '/tmp',
-        command: 'codex', session: 'custom', oneshot: true
+        command: 'codex', session: 'custom'
       });
       assert.equal(a.session, 'custom');
-      assert.equal(a.oneshot, true);
     });
 
     it('send throws when not spawned', async function sendNotSpawned() {
@@ -325,18 +279,6 @@ describe('loreli/agent', function loreliAgent() {
         assert.equal(a.state, 'dormant');
       });
 
-      it('spawn sets remain-on-exit for oneshot backends', async function oneshotRemainOnExit() {
-        const a = new CliAgent({
-          identity: { name: 'cli-test-6' }, role: 'action', cwd: '/tmp',
-          command: 'echo oneshot', session: SESSION, oneshot: true
-        });
-
-        await a.spawn();
-        assert.ok(a.paneId);
-        // The pane was created with remain-on-exit; no assertion needed if no throw
-        await a.stop();
-      });
-
       it('spawn sets remain-on-exit for interactive backends', async function interactiveRemainOnExit() {
         const a = new CliAgent({
           identity: { name: 'cli-test-remain' }, role: 'action', cwd: '/tmp',
@@ -345,7 +287,6 @@ describe('loreli/agent', function loreliAgent() {
 
         await a.spawn();
         assert.ok(a.paneId);
-        assert.equal(a.oneshot, false, 'should be interactive (not oneshot)');
         await a.stop();
       });
 
@@ -678,72 +619,6 @@ describe('loreli/agent', function loreliAgent() {
   // prompt rendering now lives in each workflow package.
   // See packages/{planner,action,review}/test/index.test.js.
 
-  // ── Sampling Round-Trip ──────────────────────────────
-
-  describe('SamplingBackend (round-trip)', function samplingRoundTrip() {
-    it('send delivers prompt to createMessage and returns response', async function sendDelivers() {
-      let captured = null;
-      const server = new Server(
-        { name: 'loreli-test', version: '1.0.0' },
-        { capabilities: { sampling: {} } }
-      );
-      const client = new Client(
-        { name: 'loreli-test-client', version: '1.0.0' },
-        { capabilities: { sampling: {} } }
-      );
-
-      client.setRequestHandler(CreateMessageRequestSchema, async function handler(request) {
-        // Capture the incoming prompt for assertion
-        captured = request.params.messages[0].content.text;
-        return {
-          role: 'assistant',
-          model: 'test-model',
-          content: { type: 'text', text: 'Reviewed and approved' }
-        };
-      });
-
-      const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-      await server.connect(serverTransport);
-      await client.connect(clientTransport);
-
-      const agent = new SamplingBackend({
-        identity: identity('samp-rt', 0), role: 'reviewer', cwd: '/tmp', server
-      });
-
-      // Build a real reviewer prompt using the review workflow's render()
-      const { ReviewWorkflow } = await import('loreli/review');
-      const mockOrch = { agents: new Map(), identityRegistry: { pair() { return null; } } };
-      const reviewWorkflow = new ReviewWorkflow(mockOrch, null);
-      const prompt = await reviewWorkflow.render({
-        name: 'samp-rt-0', repo: 'owner/repo',
-        faction: 'autobots', provider: 'openai',
-        pullRequest: {
-          number: 99, title: 'Fix bug', head: 'fix/99', base: 'main',
-          issue: 'Closes #99', author: 'megatron-0', authorProvider: 'anthropic',
-          files: [{ filename: 'fix.js', status: 'modified', additions: 5, deletions: 2 }]
-        }
-      });
-
-      const response = await agent.send(prompt);
-
-      // Verify the prompt reached createMessage intact
-      assert.ok(captured, 'createMessage should have been called');
-      assert.ok(captured.includes('samp-rt-0'), 'prompt should include agent name');
-      assert.ok(captured.includes('PR #99'), 'prompt should include PR number');
-      assert.ok(captured.includes('fix.js'), 'prompt should include file name');
-
-      // Verify response flows back
-      assert.equal(response, 'Reviewed and approved');
-
-      // Verify capture() returns last response
-      const output = await agent.capture();
-      assert.equal(output, 'Reviewed and approved');
-
-      await server.close();
-      await client.close();
-    });
-  });
-
   describe('BackendRegistry', function backendRegistry() {
     it('has a discover method', function hasDiscover() {
       const registry = new BackendRegistry();
@@ -769,11 +644,9 @@ describe('loreli/agent', function loreliAgent() {
       await registry.discover();
       const avail = registry.available();
       assert.ok(Array.isArray(avail));
-      // Each entry should have name, provider, type
       for (const b of avail) {
         assert.ok(b.name);
         assert.ok(b.provider);
-        assert.ok(b.type);
       }
     });
 
@@ -931,13 +804,6 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(a._env, '_env should be defined');
       assert.equal(a._env.GITHUB_TOKEN, 'ghp_test_claude_token_42',
         'GITHUB_TOKEN should be in the claude process env for git push and MCP server auth');
-    });
-
-    it('is interactive (not oneshot)', function notOneshot() {
-      const a = new ClaudeBackend({
-        identity: identity('claude', 3), role: 'action', cwd: '/tmp'
-      });
-      assert.equal(a.oneshot, false);
     });
 
     it('spawns in tmux when available', async function spawnsTmux(t) {
@@ -1118,13 +984,6 @@ describe('loreli/agent', function loreliAgent() {
         'should include --approve-mcps to auto-approve scaffolded Loreli MCP');
     });
 
-    it('is interactive (not oneshot)', function notOneshot() {
-      const a = new CursorBackend({
-        identity: cursorAnthropicIdentity(3), role: 'action', cwd: '/tmp'
-      });
-      assert.equal(a.oneshot, false);
-    });
-
     it('resolves anthropic powerful to cursor-agent native name', function resolvesAnthropicPowerful() {
       const a = new CursorBackend({
         identity: cursorAnthropicIdentity(4), role: 'action', cwd: '/tmp',
@@ -1257,23 +1116,19 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(a.model, 'custom-gpt-fast');
     });
 
-    it('is oneshot', function isOneshot() {
-      const a = new CodexBackend({
-        identity: identity('codex', 2), role: 'action', cwd: '/tmp'
-      });
-      assert.equal(a.oneshot, true);
-    });
-
-    it('builds a codex exec command with required flags', function buildsCommand() {
+    it('builds a codex command with required flags', function buildsCommand() {
       const a = new CodexBackend({
         identity: identity('codex', 3), role: 'action', cwd: '/tmp',
         model: 'balanced'
       });
-      assert.ok(a.command.includes('codex exec'), 'should use codex exec');
+      assert.ok(a.command.includes('codex'), 'should use codex');
+      assert.ok(!a.command.includes('codex exec'), 'should use codex not codex exec');
       assert.ok(a.command.includes('--model'), 'should include --model');
-      assert.ok(a.command.includes('--full-auto'), 'should include --full-auto');
-      assert.ok(a.command.includes('--skip-git-repo-check'),
-        'should include --skip-git-repo-check for non-git temp dirs');
+      assert.ok(a.command.includes('-a never'), 'should disable approval prompts for unattended operation');
+      assert.ok(a.command.includes('-s workspace-write'), 'should sandbox to workspace-write');
+      assert.ok(!a.command.includes('--full-auto'), 'should not use --full-auto (maps to -a on-request which still prompts)');
+      assert.ok(a.command.includes('--no-alt-screen'),
+        'should include --no-alt-screen for tmux capture compatibility');
     });
 
     it('does not include prompt in command (delivered via stdin piping)', function noPromptInCommand() {
@@ -1359,7 +1214,7 @@ describe('loreli/agent', function loreliAgent() {
         'should not include LORELI_SESSION without context');
     });
 
-    it('spawn creates a bare pane without running codex (awaits task)', async function spawnBarePane(t) {
+    it('spawn creates an interactive pane and transitions to spawned', async function spawnInteractive(t) {
       if (!Tmux.available()) { t.skip('tmux not available'); return; }
 
       const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-launch-'));
@@ -1368,12 +1223,14 @@ describe('loreli/agent', function loreliAgent() {
           identity: identity('codex-launch', 0), role: 'action', cwd: tmpCwd,
           session: SESSION
         });
+        a.command = 'sh -c "echo ready && sleep 30"';
+        a.readyTimeout = 0;
         await a.spawn();
         assert.equal(a.state, 'spawned');
         assert.ok(a.paneId, 'should have a tmux pane ID');
 
         const alive = await a.alive();
-        assert.equal(alive, true, 'pane should be alive (bare shell waiting for task)');
+        assert.equal(alive, true, 'pane should be alive with interactive process');
 
         await a.stop();
       } finally {
@@ -1381,51 +1238,7 @@ describe('loreli/agent', function loreliAgent() {
       }
     });
 
-    it('send kills old dead pane before creating a new one', async function sendKillsOldDeadPane(t) {
-      if (!Tmux.available()) { t.skip('tmux not available'); return; }
-
-      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-orphan-'));
-      try {
-        const tmux = new Tmux();
-        const a = new CodexBackend({
-          identity: identity('codex-orphan', 0), role: 'action', cwd: tmpCwd,
-          session: SESSION
-        });
-        await a.spawn();
-        const firstPaneId = a.paneId;
-        assert.ok(firstPaneId, 'should have initial pane');
-
-        // Exit the shell to make the pane dead (remain-on-exit keeps it)
-        await tmux.keys(firstPaneId, 'e', 'x', 'i', 't', 'Enter');
-        await new Promise(function wait(r) { setTimeout(r, 800); });
-
-        const isDead = !(await a.alive());
-        assert.ok(isDead, 'pane should be dead after shell exit');
-
-        // send() should detect dead pane and create a new one
-        await a.send('test prompt for orphan check');
-
-        assert.ok(a.paneId, 'should have a new pane');
-        assert.notEqual(a.paneId, firstPaneId, 'should be a different pane');
-
-        // The old dead pane should be completely destroyed — not just dead.
-        // A destroyed pane throws on capture; a dead-but-present pane does not.
-        let oldPaneExists = true;
-        try {
-          await tmux.capture(firstPaneId);
-        } catch {
-          oldPaneExists = false;
-        }
-        assert.ok(!oldPaneExists,
-          'old dead pane should be destroyed by send() to prevent orphans');
-
-        await a.stop();
-      } finally {
-        await rm(tmpCwd, { recursive: true, force: true });
-      }
-    });
-
-    it('send writes a launcher script and runs codex with prompt', async function sendLauncherScript(t) {
+    it('send delivers single-line prompt via tmux send-keys', async function sendSingleLine(t) {
       if (!Tmux.available()) { t.skip('tmux not available'); return; }
 
       const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-send-'));
@@ -1434,16 +1247,14 @@ describe('loreli/agent', function loreliAgent() {
           identity: identity('codex-send', 0), role: 'action', cwd: tmpCwd,
           session: SESSION
         });
+        a.command = 'sh -c "read line && echo got: $line && sleep 30"';
         await a.spawn();
-        await a.send('test prompt');
+        await a.send('hello codex');
 
-        const files = await readdir(join(tmpCwd, '.loreli'));
-        const scripts = files.filter(function isSh(f) { return f.endsWith('.sh'); });
-        assert.ok(scripts.some(function isLaunch(f) { return f.includes('launch-codex-send'); }),
-          'send() should create a launcher script under .loreli/ with agent identity');
-
-        const prompts = files.filter(function isMd(f) { return f.endsWith('.md'); });
-        assert.ok(prompts.length > 0, 'send() should write prompt to a file');
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+        const output = await a.capture();
+        assert.ok(output.includes('hello codex') || output.includes('got:'),
+          'single-line prompt should reach the pane');
 
         await a.stop();
       } finally {
@@ -1451,184 +1262,31 @@ describe('loreli/agent', function loreliAgent() {
       }
     });
 
-    it('re-dispatch kills running process and creates a fresh pane', async function redispatchKillsRunning(t) {
+    it('send writes multi-line prompt to file', async function sendMultiLine(t) {
       if (!Tmux.available()) { t.skip('tmux not available'); return; }
 
-      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-redispatch-'));
+      const tmpCwd = await mkdtemp(join(tmpdir(), 'loreli-codex-multiline-'));
       try {
         const a = new CodexBackend({
-          identity: identity('codex-redispatch', 0), role: 'action', cwd: tmpCwd,
+          identity: identity('codex-ml', 0), role: 'action', cwd: tmpCwd,
           session: SESSION
         });
-        a.command = 'sh -c "sleep 9999"';
-
+        a.command = 'sh -c "read line && echo got: $line && sleep 30"';
         await a.spawn();
+        await a.send('line one\nline two');
 
-        await a.send('first prompt');
-        const firstPaneId = a.paneId;
-
-        await new Promise(function wait(r) { setTimeout(r, 800); });
-
-        const alive = await a.alive();
-        assert.equal(alive, true, 'pane should be alive after first send (process still running)');
-
-        await a.send('second prompt');
-
-        assert.notEqual(a.paneId, firstPaneId,
-          'second send() to a live pane must kill it and create a new pane (re-dispatch)');
-
-        const newAlive = await a.alive();
-        assert.equal(newAlive, true, 'new pane should be alive after re-dispatch');
+        const files = await readdir(join(tmpCwd, '.loreli'));
+        const prompts = files.filter(function isMd(f) { return f.endsWith('.md'); });
+        assert.ok(prompts.length > 0, 'send() should write multi-line prompt to a .md file');
 
         await a.stop();
       } finally {
         await rm(tmpCwd, { recursive: true, force: true });
       }
-    });
-  });
-
-  describe('SamplingBackend', function samplingBackend() {
-    let mcpServer;
-    let mcpClient;
-    let mcpCleanup;
-
-    before(async function setup() {
-      const pair = await createSamplingPair('Response from sampling');
-      mcpServer = pair.server;
-      mcpClient = pair.client;
-      mcpCleanup = pair.cleanup;
-    });
-
-    after(async function teardown() {
-      if (mcpCleanup) await mcpCleanup();
-    });
-
-    it('extends Agent', function extendsAgent() {
-      const a = new SamplingBackend({
-        identity: identity('samp', 0), role: 'action', cwd: '/tmp', server: mcpServer
-      });
-      assert.ok(a instanceof Agent);
-    });
-
-    it('spawn transitions to spawned without external process', async function spawnWorks() {
-      const a = new SamplingBackend({
-        identity: identity('samp', 1), role: 'action', cwd: '/tmp', server: mcpServer
-      });
-      await a.spawn();
-      assert.equal(a.state, 'spawned');
-    });
-
-    it('alive returns true when transport is connected', async function aliveConnected() {
-      const a = new SamplingBackend({
-        identity: identity('samp', 2), role: 'action', cwd: '/tmp', server: mcpServer
-      });
-      assert.equal(await a.alive(), true);
-    });
-
-    it('alive returns false after server connection is closed', async function aliveDisconnected() {
-      const pair = await createSamplingPair('alive-test');
-      const a = new SamplingBackend({
-        identity: identity('samp-alive', 0), role: 'action', cwd: '/tmp', server: pair.server
-      });
-      assert.equal(await a.alive(), true);
-      await pair.cleanup();
-      assert.equal(await a.alive(), false);
-    });
-
-    it('stop transitions to dormant', async function stopWorks() {
-      const a = new SamplingBackend({
-        identity: identity('samp', 3), role: 'action', cwd: '/tmp', server: mcpServer
-      });
-      await a.spawn();
-      await a.stop();
-      assert.equal(a.state, 'dormant');
-    });
-
-    it('send delegates to server.createMessage via real MCP protocol', async function sendDelegates() {
-      const a = new SamplingBackend({
-        identity: identity('samp', 4), role: 'action', cwd: '/tmp', server: mcpServer
-      });
-      const response = await a.send('Do the work');
-      assert.equal(response, 'Response from sampling');
-    });
-
-    it('capture returns last response', async function captureReturns() {
-      const pair = await createSamplingPair('Captured');
-      try {
-        const a = new SamplingBackend({
-          identity: identity('samp', 5), role: 'action', cwd: '/tmp', server: pair.server
-        });
-        await a.send('test');
-        const output = await a.capture();
-        assert.equal(output, 'Captured');
-      } finally {
-        await pair.cleanup();
-      }
-    });
-
-    it('capture returns empty string when no messages sent', async function captureEmpty() {
-      const a = new SamplingBackend({
-        identity: identity('samp', 6), role: 'action', cwd: '/tmp', server: mcpServer
-      });
-      const output = await a.capture();
-      assert.equal(output, '');
-    });
-  });
-
-  describe('CodexMcpBackend', function codexMcpBackend() {
-    it('extends Agent', function extendsAgent() {
-      const a = new CodexMcpBackend({
-        identity: identity('cmcp', 0), role: 'action', cwd: '/tmp'
-      });
-      assert.ok(a instanceof Agent);
-    });
-
-    it('has null client/transport before spawn', function nullBefore() {
-      const a = new CodexMcpBackend({
-        identity: identity('cmcp', 1), role: 'action', cwd: '/tmp'
-      });
-      assert.equal(a.client, null);
-      assert.equal(a.transport, null);
-    });
-
-    it('send throws before spawn', async function sendBeforeSpawn() {
-      const a = new CodexMcpBackend({
-        identity: identity('cmcp', 2), role: 'action', cwd: '/tmp'
-      });
-      await assert.rejects(() => a.send('hello'), { message: /spawn/ });
-    });
-
-    it('alive returns false before spawn', async function aliveBeforeSpawn() {
-      const a = new CodexMcpBackend({
-        identity: identity('cmcp', 3), role: 'action', cwd: '/tmp'
-      });
-      assert.equal(await a.alive(), false);
-    });
-
-    it('capture returns empty string before spawn', async function captureBeforeSpawn() {
-      const a = new CodexMcpBackend({
-        identity: identity('cmcp', 4), role: 'action', cwd: '/tmp'
-      });
-      const output = await a.capture();
-      assert.equal(output, '');
-    });
-
-    it('stop is safe to call before spawn', async function stopSafe() {
-      const a = new CodexMcpBackend({
-        identity: identity('cmcp', 5), role: 'action', cwd: '/tmp'
-      });
-      await a.stop();
-      assert.equal(a.state, 'dormant');
     });
   });
 
   describe('BackendRegistry advanced', function backendRegistryAdvanced() {
-    it('discover registers sampling backend', async function discoverSampling() {
-      const r = new BackendRegistry();
-      await r.discover();
-      assert.ok(r.has('sampling'), 'Sampling should always be registered');
-    });
-
     it('defaultBackend returns a string', async function defaultBackendReturns() {
       const r = new BackendRegistry();
       await r.discover();
@@ -1637,20 +1295,13 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(name.length > 0);
     });
 
-    it('isInteractive returns correct type', async function isInteractive() {
-      const r = new BackendRegistry();
-      await r.discover();
-      // sampling is registered as interactive
-      if (r.has('sampling')) {
-        assert.equal(typeof r.isInteractive('sampling'), 'boolean');
-      }
-    });
-
     it('get returns backend metadata', async function getReturns() {
       const r = new BackendRegistry();
       await r.discover();
-      if (r.has('sampling')) {
-        const meta = r.get('sampling');
+      const avail = r.available();
+      if (avail.length > 0) {
+        const name = avail[0].name;
+        const meta = r.get(name);
         assert.ok(meta);
         assert.ok(meta.cls);
       }
@@ -1684,8 +1335,6 @@ describe('loreli/agent', function loreliAgent() {
       // Remove all provider-specific backends to force cursor fallback
       r.discovered.delete('claude');
       r.discovered.delete('codex');
-      r.discovered.delete('codex-mcp');
-      r.discovered.delete('copilot');
 
       if (r.discovered.has('cursor')) {
         assert.equal(r.forProvider('anthropic'), 'cursor');
@@ -1703,16 +1352,12 @@ describe('loreli/agent', function loreliAgent() {
       }
     });
 
-    it('falls back to defaultBackend when no match at all', async function defaultFallback() {
+    it('throws when no backends are available', async function noBackendsThrows() {
       const r = new BackendRegistry();
       await r.discover();
 
-      // Clear all discovered backends
       r.discovered.clear();
-
-      // Should fall through to sampling (always registered)
-      const name = r.forProvider('anthropic');
-      assert.equal(name, 'sampling');
+      assert.throws(() => r.forProvider('anthropic'), { message: /No backends available/ });
     });
 
     it('handles unknown providers gracefully', async function unknownProvider() {
@@ -1731,8 +1376,11 @@ describe('loreli/agent', function loreliAgent() {
       const r = new BackendRegistry();
       await r.discover();
 
-      // Sampling is always available
-      assert.equal(r.resolve('anthropic', 'sampling'), 'sampling');
+      const avail = r.available();
+      if (avail.length > 0) {
+        const name = avail[0].name;
+        assert.equal(r.resolve('anthropic', name), name);
+      }
     });
 
     it('delegates to forProvider when no explicit override', async function delegatesToForProvider() {
@@ -2069,25 +1717,6 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(action.identity.provider, 'anthropic');
       assert.equal(reviewer.identity.provider, 'openai');
       assert.notEqual(action.identity.faction, reviewer.identity.faction);
-    });
-
-    it('uses sampling backend when server is provided', async function samplingOverride() {
-      const backends = new BackendRegistry();
-      await backends.discover();
-      const identities = new Registry();
-
-      const server = new Server(
-        { name: 'test', version: '1.0.0' },
-        { capabilities: { sampling: {} } }
-      );
-
-      const factory = new Factory({ backends, identities });
-      const agent = await factory.create('anthropic', 'action', { server });
-
-      assert.ok(agent instanceof SamplingBackend, 'should create SamplingBackend when server given');
-      assert.equal(agent.server, server);
-
-      await server.close();
     });
 
     it('sets context.agent to identity name before backend construction', async function setsContextAgent() {

@@ -340,7 +340,7 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
       });
     });
 
-    describe('window with remain-on-exit (one-shot pattern)', function oneshotPattern() {
+    describe('window with remain-on-exit (crash recovery pattern)', function remainOnExitPattern() {
       it('keeps pane alive after command exits so output can be captured', async function remainOnExit() {
         // This is exactly what CodexBackend does:
         // 1. tmux.window(session, { command: script })
@@ -392,7 +392,7 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
       });
 
       it('executes a launcher script like claude/codex backends do', async function launcherScript() {
-        // Mirrors the CliAgent.spawn() oneshot pattern: launch /bin/sh
+        // Mirrors the CliAgent.spawn() pattern: launch /bin/sh
         // directly as the window command (instant startup, no rc files),
         // set remain-on-exit, then send the actual script command.
 
@@ -412,7 +412,7 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
 
       it('exports environment variables from launcher script', async function launcherEnv() {
         // Backends export env vars (ANTHROPIC_BASE_URL, OPENAI_BASE_URL) before exec.
-        // Mirrors CliAgent.spawn() oneshot pattern for remain-on-exit safety.
+        // Mirrors CliAgent.spawn() pattern for remain-on-exit safety.
 
         const script = join(tmpDir, 'env-launcher.sh');
         await writeFile(script,

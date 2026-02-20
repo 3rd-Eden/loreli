@@ -157,9 +157,9 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
   describe('BackendRegistry#scaffoldAll()', function scaffoldAllSuite() {
     it('collects descriptors from all registered backends', function collectsAll() {
       const reg = new BackendRegistry();
-      reg.register('claude', ClaudeBackend, { provider: 'anthropic', type: 'interactive' });
-      reg.register('cursor', CursorBackend, { provider: 'multi', type: 'interactive' });
-      reg.register('codex', CodexBackend, { provider: 'openai', type: 'one-shot' });
+      reg.register('claude', ClaudeBackend, { provider: 'anthropic' });
+      reg.register('cursor', CursorBackend, { provider: 'multi' });
+      reg.register('codex', CodexBackend, { provider: 'openai' });
 
       const descs = reg.scaffoldAll();
       assert.equal(descs.length, 3);
@@ -174,8 +174,8 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
 
     it('skips backends without scaffold method', function skipsNull() {
       const reg = new BackendRegistry();
-      reg.register('claude', ClaudeBackend, { provider: 'anthropic', type: 'interactive' });
-      reg.register('noscaffold', CliAgent, { provider: 'test', type: 'interactive' });
+      reg.register('claude', ClaudeBackend, { provider: 'anthropic' });
+      reg.register('noscaffold', CliAgent, { provider: 'test' });
 
       const descs = reg.scaffoldAll();
       assert.equal(descs.length, 1, 'should only include backends that return non-null');
@@ -183,8 +183,8 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
 
     it('passes context through to each backend scaffold()', function passesContext() {
       const reg = new BackendRegistry();
-      reg.register('claude', ClaudeBackend, { provider: 'anthropic', type: 'interactive' });
-      reg.register('codex', CodexBackend, { provider: 'openai', type: 'one-shot' });
+      reg.register('claude', ClaudeBackend, { provider: 'anthropic' });
+      reg.register('codex', CodexBackend, { provider: 'openai' });
 
       const ctx = { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_tok' };
       const descs = reg.scaffoldAll(ctx);
@@ -199,9 +199,9 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
   describe('BackendRegistry#configPaths()', function configPathsSuite() {
     it('returns unique config paths from all backends', function uniquePaths() {
       const reg = new BackendRegistry();
-      reg.register('claude', ClaudeBackend, { provider: 'anthropic', type: 'interactive' });
-      reg.register('cursor', CursorBackend, { provider: 'multi', type: 'interactive' });
-      reg.register('codex', CodexBackend, { provider: 'openai', type: 'one-shot' });
+      reg.register('claude', ClaudeBackend, { provider: 'anthropic' });
+      reg.register('cursor', CursorBackend, { provider: 'multi' });
+      reg.register('codex', CodexBackend, { provider: 'openai' });
 
       const paths = reg.configPaths();
       assert.equal(paths.length, 3);
@@ -212,8 +212,8 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
 
     it('deduplicates paths when multiple backends share a path', function deduplicates() {
       const reg = new BackendRegistry();
-      reg.register('claude', ClaudeBackend, { provider: 'anthropic', type: 'interactive' });
-      reg.register('claude2', ClaudeBackend, { provider: 'anthropic', type: 'interactive' });
+      reg.register('claude', ClaudeBackend, { provider: 'anthropic' });
+      reg.register('claude2', ClaudeBackend, { provider: 'anthropic' });
 
       const paths = reg.configPaths();
       assert.equal(paths.length, 1, 'same path should not be duplicated');
@@ -230,9 +230,9 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
         const ctx = { session: 's1', agent: 'a1', repo: 'o/r' };
 
         const reg = new BackendRegistry();
-        reg.register('claude', ClaudeBackend, { provider: 'anthropic', type: 'interactive' });
-        reg.register('cursor', CursorBackend, { provider: 'multi', type: 'interactive' });
-        reg.register('codex', CodexBackend, { provider: 'openai', type: 'one-shot' });
+        reg.register('claude', ClaudeBackend, { provider: 'anthropic' });
+        reg.register('cursor', CursorBackend, { provider: 'multi' });
+        reg.register('codex', CodexBackend, { provider: 'openai' });
 
         const descriptors = reg.scaffoldAll(ctx);
         await prepare(cwd, ctx, descriptors);
@@ -258,8 +258,8 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
         const ctx = { session: 's1', agent: 'a1', repo: 'o/r', denied: ['gh'] };
 
         const reg = new BackendRegistry();
-        reg.register('claude', ClaudeBackend, { provider: 'anthropic', type: 'interactive' });
-        reg.register('cursor', CursorBackend, { provider: 'multi', type: 'interactive' });
+        reg.register('claude', ClaudeBackend, { provider: 'anthropic' });
+        reg.register('cursor', CursorBackend, { provider: 'multi' });
 
         const descriptors = reg.scaffoldAll(ctx);
         await prepare(cwd, ctx, descriptors);

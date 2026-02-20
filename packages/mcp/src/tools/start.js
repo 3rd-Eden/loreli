@@ -98,7 +98,6 @@ export default {
       let strategy = 'error';
       if (providers.length >= 2) strategy = 'yin-yang';
       else if (providers.length === 1) strategy = 'fresh-instance';
-      else if (ctx.samplingAvailable) strategy = 'mcp-sampling';
 
       log.info(`backends: ${backends.map(function name(b) { return b.name; }).join(', ') || 'none'}, strategy: ${strategy}`);
 
@@ -268,11 +267,6 @@ export default {
       if (ctx.risk) ctx.risk.hub = ctx.hub;
       if (ctx.review) ctx.review.hub = ctx.hub;
 
-      // Wire MCP server for internal LLM sampling (blocker classification)
-      if (ctx.orchestrator && ctx.server?.server) {
-        ctx.orchestrator._server = ctx.server.server;
-      }
-
       // Register risk workflow reactor handlers BEFORE review so
       // labels are applied before scan() checks for them.
       if (ctx.risk && ctx.orchestrator) {
@@ -427,7 +421,7 @@ export default {
         ctx.server.updateTool('add_agent', {
           description: [
             'Add an agent to the team. Acquires a themed identity, selects a backend, and prepares the agent for spawning.',
-            `Available backends: ${backendList || 'none (MCP sampling only)'}.`,
+            `Available backends: ${backendList || 'none detected'}.`,
             `Model aliases: ${modelList}.`,
             `Providers: ${providerList || 'none detected'}.`
           ].join(' ')
@@ -446,7 +440,7 @@ export default {
             `Started: ${repo}`,
             `Session: ${sessionId}`,
             `Theme: ${theme}`,
-            `Backends: ${backends.map(function name(b) { return `${b.name} (${b.provider})`; }).join(', ') || 'none (MCP sampling available)'}`,
+            `Backends: ${backends.map(function name(b) { return `${b.name} (${b.provider})`; }).join(', ') || 'none detected'}`,
             `Review strategy: ${strategy}`,
             `Merge HITL: ${config.get('merge.hitl')}`,
             found.length ? `Found: ${found.join(', ')}` : '',

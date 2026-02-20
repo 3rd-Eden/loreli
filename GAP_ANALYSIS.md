@@ -147,44 +147,11 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 **Why it matters:** Fails fast before spawning; avoids silent failures.
 
----
-
-## 14. One-Shot Output Truncation
-
-**Source:** Prior art  
-**File:** `src/claude_teams/server.py` lines 36, 596–597  
-
-**What it does:** `_ONE_SHOT_RESULT_MAX_CHARS = 12000`; truncates output with `"\n\n[truncated]"` suffix.
-
-**Why it matters:** Prevents oversized messages from one-shot backends.
+> **Note:** Gaps 14–16 (one-shot output truncation, one-shot timeout, one-shot relay cleanup) were previously listed here. They were resolved by removing the one-shot architecture — all Loreli backends are now interactive CLI agents.
 
 ---
 
-## 15. One-Shot Timeout and Timeout Message
-
-**Source:** Prior art  
-**File:** `src/claude_teams/server.py` lines 37, 577–585  
-
-**What it does:** `_ONE_SHOT_TIMEOUT_S = 900`; if timeout, sends `"{agent_name} timed out before producing output."` to lead inbox.
-
-**Why it matters:** Loreli covers one-shot relay; configurable timeout and explicit timeout message are important for production.
-
----
-
-## 16. One-Shot Relay Cleanup
-
-**Source:** Prior art  
-**File:** `src/claude_teams/server.py` lines 598–608  
-
-**What it does:**  
-- Unlink result file after relay.  
-- Kill retained pane after capturing output.
-
-**Why it matters:** Avoids orphaned temp files and panes.
-
----
-
-## 17. Spawn Rollback on Failure
+## 14. Spawn Rollback on Failure
 
 **Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 263–265  
@@ -206,18 +173,18 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 19. Relay Task Exception Logging
+## 16. Relay Task Exception Logging
 
 **Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 144–150, 297  
 
-**What it does:** `add_done_callback(_log_relay_task_exception)` on one-shot relay task; logs unhandled exceptions.
+**What it does:** `add_done_callback(_log_relay_task_exception)` on relay task; logs unhandled exceptions.
 
 **Why it matters:** Avoids silent failures in background relay tasks.
 
 ---
 
-## 20. Non-Fatal `remain-on-exit` Failure
+## 17. Non-Fatal `remain-on-exit` Failure
 
 **Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 283–286  
@@ -228,7 +195,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 21. `process_shutdown_approved` Must Kill Pane
+## 18. `process_shutdown_approved` Must Kill Pane
 
 **Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 599–614  
@@ -239,7 +206,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 22. `kill` Handles Window vs Pane
+## 19. `kill` Handles Window vs Pane
 
 **Source:** Prior art  
 **File:** `src/claude_teams/spawner.py` lines 269–275  
@@ -250,7 +217,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 23. Lead Model Configuration
+## 20. Lead Model Configuration
 
 **Source:** Prior art  
 **File:** `src/claude_teams/teams.py` lines 49–50  
@@ -261,7 +228,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 24. Stress Test / Lifecycle Script
+## 21. Stress Test / Lifecycle Script
 
 **Source:** Prior art  
 **File:** `stress_test_lifecycle.py`  
@@ -272,7 +239,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 25. CLI Beyond Serve
+## 22. CLI Beyond Serve
 
 **Source:** Prior art  
 **File:** `src/claude_teams/cli.py`  
@@ -283,7 +250,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 26. SIGINT Handling
+## 23. SIGINT Handling
 
 **Source:** Prior art  
 **Files:** `server.py` main, `cli.py` serve  
@@ -294,7 +261,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 27. Logging Configuration
+## 24. Logging Configuration
 
 **Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 857–859  
@@ -305,7 +272,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 28. Backend Interactivity Methods (Not Exposed as Tools)
+## 25. Backend Interactivity Methods (Not Exposed as Tools)
 
 **Source:** Prior art  
 **File:** `src/claude_teams/backends/base.py`  
@@ -316,7 +283,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 29. `poll_inbox` Long-Poll
+## 26. `poll_inbox` Long-Poll
 
 **Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 451–472  
@@ -327,7 +294,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 
 ---
 
-## 30. `IdleNotification` Message Type
+## 27. `IdleNotification` Message Type
 
 **Source:** Prior art  
 **File:** `src/claude_teams/models.py` (lines 136–142)  
@@ -355,10 +322,7 @@ Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only
 | 11 | Message routing validation | server.py | Medium |
 | 12 | API backend cleanup on kill | opencode_client, server | High |
 | 13 | Pre-spawn MCP verification | opencode_client.py | Medium |
-| 14 | One-shot result truncation | server.py | Medium |
-| 15 | One-shot timeout + message | server.py | Medium |
-| 16 | One-shot relay cleanup | server.py | High |
-| 17 | Spawn rollback on failure | server.py | High |
+| 14 | Spawn rollback on failure | server.py | High |
 | 18 | API spawn rollback | spawner.py | High |
 | 19 | Relay task exception logging | server.py | Medium |
 | 20 | Non-fatal remain-on-exit | server.py | Low |

@@ -28,9 +28,9 @@
     "loreli": "./bin/loreli.js"
   },
   "scripts": {
-    "pretest": "node scripts/clean-test-repo.js",
-    "test": "node --test --test-concurrency=1 --experimental-test-coverage packages/*/test/*.test.js",
-    "e2e": "node scripts/clean-test-repo.js && node --test --test-concurrency=1 e2e/*.test.js",
+    "pretest": "node --env-file-if-exists=.env scripts/clean-test-repo.js",
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1 --experimental-test-coverage packages/*/test/*.test.js",
+    "e2e": "node --env-file-if-exists=.env scripts/clean-test-repo.js && node --env-file-if-exists=.env --test --test-concurrency=1 e2e/*.test.js",
     "lint:secrets": "secretlint '**/*'"
   },
   "dependencies": {

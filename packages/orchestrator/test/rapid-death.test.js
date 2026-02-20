@@ -109,8 +109,8 @@ describe('Orchestrator', function rapidDeathSuite() {
       config.merge({ timeouts: { rapidDeath: 50 } });
 
       const backends = new BackendRegistry();
-      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
-      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+      backends.backends.set('codex', { cls: null, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
 
       const orch = new Orchestrator({
         hub: { pulls() { return []; } },
@@ -136,8 +136,8 @@ describe('Orchestrator', function rapidDeathSuite() {
       config.merge({ timeouts: { rapidDeath: 50 } });
 
       const backends = new BackendRegistry();
-      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
-      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+      backends.backends.set('codex', { cls: null, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
 
       const orch = new Orchestrator({
         hub: { pulls() { return []; } },
@@ -169,8 +169,8 @@ describe('Orchestrator', function rapidDeathSuite() {
       config.merge({ timeouts: { rapidDeath: 50 } });
 
       const backends = new BackendRegistry();
-      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
-      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+      backends.backends.set('codex', { cls: null, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
 
       const orch = new Orchestrator({
         hub: { pulls() { return []; } },
@@ -194,8 +194,8 @@ describe('Orchestrator', function rapidDeathSuite() {
       config.merge({ timeouts: { rapidDeath: 50 } });
 
       const backends = new BackendRegistry();
-      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
-      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+      backends.backends.set('codex', { cls: null, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
 
       const orch = new Orchestrator({
         hub: { pulls() { return []; } },
@@ -223,8 +223,8 @@ describe('Orchestrator', function rapidDeathSuite() {
       config.merge({ timeouts: { rapidDeath: 50 } });
 
       const backends = new BackendRegistry();
-      backends.backends.set('claude', { cls: null, provider: 'anthropic', type: 'interactive' });
-      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude', type: 'interactive' });
+      backends.backends.set('claude', { cls: null, provider: 'anthropic' });
+      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
 
       const orch = new Orchestrator({
         hub: { pulls() { return []; } },
@@ -256,8 +256,8 @@ describe('Orchestrator', function rapidDeathSuite() {
       config.merge({ timeouts: { rapidDeath: 50 } });
 
       const backends = new BackendRegistry();
-      backends.backends.set('claude', { cls: null, provider: 'anthropic', type: 'interactive' });
-      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude', type: 'interactive' });
+      backends.backends.set('claude', { cls: null, provider: 'anthropic' });
+      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
 
       const orch = new Orchestrator({
         hub: { pulls() { return []; } },
@@ -281,8 +281,8 @@ describe('Orchestrator', function rapidDeathSuite() {
       config.merge({ timeouts: { rapidDeath: 50 } });
 
       const backends = new BackendRegistry();
-      backends.backends.set('claude', { cls: null, provider: 'anthropic', type: 'interactive' });
-      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude', type: 'interactive' });
+      backends.backends.set('claude', { cls: null, provider: 'anthropic' });
+      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
 
       const orch = new Orchestrator({
         hub: { pulls() { return []; } },
@@ -306,8 +306,8 @@ describe('Orchestrator', function rapidDeathSuite() {
       config.merge({ timeouts: { rapidDeath: 50 } });
 
       const backends = new BackendRegistry();
-      backends.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
-      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex', type: 'one-shot' });
+      backends.backends.set('codex', { cls: null, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
 
       const orch = new Orchestrator({
         hub: { pulls() { return []; } },

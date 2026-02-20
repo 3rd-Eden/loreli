@@ -367,8 +367,6 @@ The deny list is enforced through each backend's native mechanism:
 | Claude Code | `--disallowedTools` CLI flag + `PreToolUse` hooks | [Hooks guide](https://code.claude.com/docs/en/hooks-guide) |
 | Cursor Agent | `beforeShellExecution` hooks (`.cursor/hooks.json`) | [Cursor hooks](https://cursor.com/docs/agent/hooks) |
 | Codex CLI | `rules.prefix_rules` via `-c` flags | [Codex config](https://developers.openai.com/codex/config-reference) |
-| SamplingBackend | N/A — MCP-level guards already enforce restrictions | |
-| CodexMcpBackend | N/A — communicates via MCP protocol only | |
 
 When `prepare()` scaffolds an agent workspace with a non-empty deny list, it creates/updates three enforcement files:
 

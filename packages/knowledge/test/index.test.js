@@ -6,7 +6,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, patterns, propose, apply } from '../src/index.js';
+import { classify, extractRefs, classifyRefs, patterns, propose, apply } from '../src/index.js';
 
 describe('loreli/knowledge', function loreliKnowledge() {
   describe('#classify', function classifyMethod() {
@@ -73,6 +73,67 @@ describe('loreli/knowledge', function loreliKnowledge() {
       const result = classify('The test coverage needs improvement and the naming convention should follow camelCase');
       assert.ok(['testing', 'naming'].includes(result.category), 'should pick the dominant category');
       assert.ok(result.confidence > 0);
+    });
+  });
+
+  describe('#extractRefs', function extractRefsMethod() {
+    it('extracts unique #N references from comment bodies', function extractsRefs() {
+      const comments = [
+        { body: 'See #10 for context', author: 'alice' },
+        { body: 'We need #10 merged. Also #11.', author: 'bob' },
+        { body: 'Related to #11', author: 'carol' }
+      ];
+      const result = extractRefs(comments);
+      assert.deepEqual(result.sort((a, b) => a - b), [10, 11]);
+    });
+
+    it('returns empty array for comments with no refs', function noRefs() {
+      const comments = [{ body: 'No refs here', author: 'alice' }];
+      assert.deepEqual(extractRefs(comments), []);
+    });
+
+    it('handles empty comments array', function emptyComments() {
+      assert.deepEqual(extractRefs([]), []);
+    });
+  });
+
+  describe('#classifyRefs', function classifyRefsMethod() {
+    it('classifies blocker signals as blockers', function blockerSignals() {
+      const comments = [
+        { body: 'We need #10 merged before we can start', author: 'alice' },
+        { body: 'See #11 for prior art', author: 'bob' }
+      ];
+      const refs = [10, 11];
+      const result = classifyRefs(comments, refs);
+      assert.deepEqual(result.blockers, [10]);
+      assert.deepEqual(result.references, [11]);
+    });
+
+    it('classifies "blocked by" as blocker', function blockedBy() {
+      const comments = [{ body: 'Blocked by #42', author: 'alice' }];
+      const result = classifyRefs(comments, [42]);
+      assert.deepEqual(result.blockers, [42]);
+      assert.deepEqual(result.references, []);
+    });
+
+    it('classifies "depends on" as blocker', function dependsOn() {
+      const comments = [{ body: 'This depends on #99 being merged', author: 'bob' }];
+      const result = classifyRefs(comments, [99]);
+      assert.deepEqual(result.blockers, [99]);
+      assert.deepEqual(result.references, []);
+    });
+
+    it('returns empty when no refs', function noRefs() {
+      const result = classifyRefs([{ body: 'text', author: 'a' }], []);
+      assert.deepEqual(result.blockers, []);
+      assert.deepEqual(result.references, []);
+    });
+
+    it('classifies refs without blocker signals as references', function informationalOnly() {
+      const comments = [{ body: 'See #5 and #6 for background', author: 'alice' }];
+      const result = classifyRefs(comments, [5, 6]);
+      assert.deepEqual(result.blockers, []);
+      assert.deepEqual(result.references, [5, 6]);
     });
   });
 

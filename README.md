@@ -18,7 +18,7 @@ Before installing Loreli, make sure you have the following:
 | **tmux** | `tmux -V` | `brew install tmux` (macOS) or `apt install tmux` (Linux) |
 | **At least one agent backend** | See table below | Depends on provider |
 
-tmux is required for CLI-based agent backends (Claude, Codex, Cursor). If you only plan to use MCP sampling, tmux is optional.
+tmux is required for all agent backends (Claude, Codex, Cursor).
 
 **Agent backend CLIs** — install one or more depending on which AI providers you want to use:
 
@@ -28,7 +28,7 @@ tmux is required for CLI-based agent backends (Claude, Codex, Cursor). If you on
 | Codex | `codex` | [OpenAI Codex CLI](https://github.com/openai/codex) | OpenAI |
 | Cursor | `cursor-agent` | [Cursor Agent](https://docs.cursor.com/agent) | Multi-provider |
 
-Loreli auto-discovers which backends are available on your `PATH` at startup. If none are found, the MCP sampling fallback is always available.
+Loreli auto-discovers which backends are available on your `PATH` at startup.
 
 ### 2. Create a GitHub Token
 
@@ -234,7 +234,6 @@ graph TD
   Server -->|"spawns via tmux"| Claude["Claude Backend"]
   Server -->|"spawns via tmux"| Cursor["Cursor Backend"]
   Server -->|"spawns via tmux"| Codex["Codex Backend"]
-  Server -->|"MCP sampling"| Sampling["Sampling Backend"]
   Server --> Orch["loreli/orchestrator"]
   Orch --> Planner["loreli/planner"]
   Orch --> Action["loreli/action"]
@@ -247,7 +246,7 @@ graph TD
   Server -->|"loreli/hub"| GH
   Claude -->|"interactive"| GH
   Cursor -->|"interactive, multi-provider"| GH
-  Codex -->|"one-shot"| GH
+  Codex -->|"interactive"| GH
 ```
 
 GitHub is the single source of truth. Any machine with a `GITHUB_TOKEN` can participate in orchestration. No local state files, no file locking — just GitHub.
@@ -269,7 +268,7 @@ The monorepo is structured as internal packages exposed via Node.js `exports` (e
 
 | Package | Purpose |
 |---------|---------|
-| [`loreli/agent`](packages/agent/README.md) | Agent lifecycle, pluggable backends (Claude, Cursor, Codex, Sampling), session state machine |
+| [`loreli/agent`](packages/agent/README.md) | Agent lifecycle, pluggable backends (Claude, Cursor, Codex), session state machine |
 | [`loreli/identity`](packages/identity/README.md) | Themed agent naming with provider-based yin/yang pairing (9 themes) |
 | [`loreli/tmux`](packages/tmux/README.md) | Zero-dependency Node.js tmux wrapper with pane-level control |
 | [`loreli/workspace`](packages/workspace/README.md) | Agent environment lifecycle — worktrees, MCP config scaffolding, deny hooks, git operations |
@@ -282,7 +281,7 @@ The monorepo is structured as internal packages exposed via Node.js `exports` (e
 |---------|---------|
 | [`loreli/workflow`](packages/workflow/README.md) | Abstract base class for role-specific workflows — reactor, dispatch, prompt rendering |
 | [`loreli/planner`](packages/planner/README.md) | Planning workflow — GitHub Discussions, adversarial plan review, revision, promotion to issues |
-| [`loreli/action`](packages/action/README.md) | Action workflow — issue claiming, work dispatch, one-shot relay, rework from human feedback |
+| [`loreli/action`](packages/action/README.md) | Action workflow — issue claiming, work dispatch, rework from human feedback |
 | [`loreli/review`](packages/review/README.md) | Review workflow — PR scanning, cross-provider review, merge/HITL landing, signoff protocol |
 
 ### Utilities
@@ -329,7 +328,7 @@ sequenceDiagram
 
 1. **Start** — Point Loreli at a GitHub repo. It discovers existing files, scaffolds any missing ones, and starts the reactor loop. This is idempotent — safe to re-run. Starting the MCP means joining the distributed system.
 2. **Reactive dispatch** — The reactor tick (every 60s) checks for unclaimed `loreli`-labeled issues. When work is found and no agents are available, an action agent is auto-spawned. Humans or agents can call `add_agent` for additional capacity.
-3. **Action** — Action agents claim issues (first-comment-wins), create git worktree branches, implement work, and open PRs. One-shot backends (Codex) have output relayed via the orchestrator.
+3. **Action** — Action agents claim issues (first-comment-wins), create git worktree branches, implement work, and open PRs.
 4. **Review** — Cross-provider reviewers (OpenAI vs Anthropic) are auto-enlisted when PRs appear. Feedback loops iterate until dual sign-off is reached.
 5. **Human In The Loop (HITL)** (optional) — If `reviewers` are configured in `loreli.yml`, PRs are handed off to human reviewers after agent approval. Agents are shut down while awaiting human decision.
 6. **Merge** — Dual sign-off triggers auto-merge, or human merges manually.
@@ -355,13 +354,11 @@ Death snapshots are cleaned up by `Storage.prune()` alongside other session data
 
 Loreli supports multiple agent backends. The `BackendRegistry` auto-discovers which are available at startup.
 
-| Backend | CLI Binary | Provider | Type | Description |
-|---------|-----------|----------|------|-------------|
-| Claude | `claude` | Anthropic | Interactive | Stays running in tmux, receives messages |
-| Cursor | `cursor-agent` | Multi-provider | Interactive | Multi-provider via Cursor's model routing |
-| Codex | `codex` | OpenAI | One-shot | Executes task, exits, output relayed |
-| Codex MCP | `codex` | OpenAI | MCP | Uses `codex --mcpserver` mode |
-| Sampling | — | MCP client | API | Fallback: uses MCP sampling API |
+| Backend | CLI Binary | Provider | Description |
+|---------|-----------|----------|-------------|
+| Claude | `claude` | Anthropic | Stays running in tmux, receives messages |
+| Cursor | `cursor-agent` | Multi-provider | Multi-provider via Cursor's model routing |
+| Codex | `codex` | OpenAI | Interactive CLI agent (--full-auto, --no-alt-screen, file-based prompts) |
 
 When cross-provider review isn't possible (e.g., only `cursor-agent` is available), the system falls back to cross-model or fresh-instance review.
 

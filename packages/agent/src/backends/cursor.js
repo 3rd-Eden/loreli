@@ -123,8 +123,7 @@ export class CursorBackend extends CliAgent {
 
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd),
-      oneshot: false
+      command: buildCommand(model, opts.cwd)
     });
 
     /** @type {string} Resolved model identifier. */

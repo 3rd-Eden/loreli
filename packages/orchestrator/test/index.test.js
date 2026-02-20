@@ -628,57 +628,6 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       await orch.kill(agent.identity.name);
     });
 
-    it('tier 1: skips nudge for one-shot agents to avoid destroying in-progress prompt', async function tier1SkipsOneshot(t) {
-      if (await skipWithoutBackends(t, backends)) return;
-
-      // One-shot agents (Codex) process prompts server-side. send()
-      // kills the tmux pane and creates a fresh one with the new message.
-      // If stall detection nudges a one-shot agent, it destroys the
-      // original prompt, replacing it with "You appear to be stalled."
-      // The agent then responds "I'm ready" and exits — the real task
-      // is lost, causing E2E timeouts.
-      const config = new Config();
-      config.merge({ timeouts: { stall: 2000 } });
-      const orch = new Orchestrator({
-        hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage, config
-      });
-
-      const agent = await createAgent(backends, registry, 'action', 'openai', { backend: 'codex' });
-      await orch.spawn(agent);
-
-      // Verify this is truly a one-shot agent
-      assert.ok(agent.oneshot, 'test requires a one-shot agent backend (codex)');
-
-      // Track send() calls — nudge should NOT call send() on one-shot agents
-      let sendCalled = false;
-      const origSend = agent.send.bind(agent);
-      agent.send = async function trackSend(msg) {
-        sendCalled = true;
-        return origSend(msg);
-      };
-
-      // Set last activity to 2.5s ago — firmly in tier 1
-      orch._lastActivity.set(agent.identity.name, new Date(Date.now() - 2500).toISOString());
-
-      const events = [];
-      orch.on('stall', function handler(evt) { events.push(evt); });
-
-      orch.monitor();
-      await new Promise(function wait(r) { setTimeout(r, 1500); });
-      orch.stopMonitor();
-
-      // Stall event should still be emitted (for observability)
-      assert.ok(events.length >= 1, 'should still emit stall event');
-      assert.equal(events[0].severity, 'nudge');
-
-      // But send() must NOT be called — it would destroy the prompt
-      assert.ok(!sendCalled,
-        'send() must NOT be called for one-shot agents — nudge destroys in-progress prompt');
-
-      await orch.kill(agent.identity.name);
-    });
-
     it('tier 3: emits stall event with critical severity and kills agent', async function tier3Critical(t) {
       if (await skipWithoutBackends(t, backends)) return;
 

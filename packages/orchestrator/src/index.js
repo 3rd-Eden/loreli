@@ -86,7 +86,7 @@ export class Orchestrator extends EventEmitter {
     /** @type {string|null} Current session ID. */
     this.sessionId = null;
 
-    /** @type {object|null} MCP client identity discovered via sampling. */
+    /** @type {object|null} MCP client identity. */
     this.clientIdentity = null;
 
     /** @type {string|null} Target repository in "owner/name" format. */
@@ -131,14 +131,6 @@ export class Orchestrator extends EventEmitter {
      * @type {Set<string>}
      */
     this._removed = new Set();
-
-    /**
-     * MCP server reference for internal LLM sampling.
-     * Wired during start via `ctx.orchestrator._server = ctx.server?.server`.
-     *
-     * @type {object|null}
-     */
-    this._server = null;
 
     /**
      * Registered workflows by role. Populated during start so
@@ -239,9 +231,9 @@ export class Orchestrator extends EventEmitter {
       // Mark it as degraded so scale() falls back to cursor-agent.
       //
       // Two checks:
-      //  1. Dead pane → one-shot backends (codex) exit on error
-      //  2. Stuck-alive → interactive backends (claude) stay alive
-      //     but show budget/rate-limit errors in their pane output
+      //  1. Dead pane → agent exited on error
+      //  2. Stuck-alive → agent stays alive but shows budget/rate-limit
+      //     errors in its pane output
       if (agent.backend && agent.alive) {
         const backend = agent.backend;
         const name = agent.identity.name;
@@ -561,12 +553,6 @@ export class Orchestrator extends EventEmitter {
     // ongoing overhead because reactor ticks keep the set current.
     await this.seed();
 
-    // If an existing agent uses sampling, reuse that server reference
-    // so the new agent communicates through the same MCP transport.
-    const peer = [...this.agents.values()].find(function hasSampling(a) {
-      return a.server != null;
-    });
-
     // Build context for the factory so prepare() writes session env vars.
     // Include home and token so agent subprocesses use the same storage
     // location and can create a hub for stamped GitHub operations.
@@ -588,7 +574,6 @@ export class Orchestrator extends EventEmitter {
       theme,
       model: this.cfg?.get?.('model'),
       config: this.cfg,
-      server: peer?.server,
       context,
       taken: this.takenNames,
       ...opts
@@ -646,29 +631,6 @@ export class Orchestrator extends EventEmitter {
       }
       return false;
     } catch { return false; }
-  }
-
-  /**
-   * Lightweight internal LLM call for workflow decisions.
-   *
-   * Uses the MCP host's createMessage API when available. Returns null
-   * on failure or when no server is wired, enabling graceful fallback
-   * in callers. This is NOT for agent prompts — use agent.send() for
-   * that. This is for short classification/analysis tasks inside
-   * reactor handlers.
-   *
-   * @param {string} prompt - The prompt to send to the LLM.
-   * @returns {Promise<string|null>} LLM response text, or null on failure.
-   */
-  async sample(prompt) {
-    if (!this._server) return null;
-    try {
-      const response = await this._server.createMessage({
-        messages: [{ role: 'user', content: { type: 'text', text: prompt } }],
-        maxTokens: 500
-      });
-      return response?.content?.text ?? null;
-    } catch { return null; }
   }
 
   // ── Death Snapshot ──────────────────────────────────
@@ -832,8 +794,8 @@ export class Orchestrator extends EventEmitter {
       }
     }
 
-    // Global cap — only count live agents. Dormant one-shot agents
-    // (codex) stay in the map after exit but consume no resources.
+    // Global cap — only count live agents. Dormant agents stay in
+    // the map after exit but consume no resources.
     const live = [...this.agents.values()]
       .filter(function alive(a) { return a.state !== 'dormant'; }).length;
     if (live >= maxAgents) {
@@ -944,14 +906,6 @@ export class Orchestrator extends EventEmitter {
                 log.info(`scale: ${nativeBackend} degraded, falling back to ${variant}`);
                 provider = variant;
               }
-            }
-          }
-
-          // Prefer interactive backends for reviewers to avoid one-shot churn
-          if (role === 'reviewer' && this.backendRegistry.preferInteractive) {
-            const preferred = this.backendRegistry.preferInteractive(provider);
-            if (preferred) {
-              log.debug(`scale: using interactive backend "${preferred}" for ${role}`);
             }
           }
 
@@ -1212,20 +1166,12 @@ export class Orchestrator extends EventEmitter {
         } else if (elapsed > stallTimeout) {
           // Tier 1: Nudge — send a message to the agent
           log.warn(`agent ${name} stalled tier 1 (${Math.round(elapsed / 1000)}s) — nudging`);
-
-          // One-shot agents (Codex) process prompts server-side. Their
-          // send() kills the tmux pane and spawns a fresh one with the
-          // new message as the sole prompt. Nudging would replace the
-          // original task with "You appear to be stalled", the agent
-          // responds "I'm ready" and exits — losing all work.
-          if (!agent.oneshot) {
-            try {
-              await agent.send('You appear to be stalled. Please report your current status or continue working.');
-              // Activity resets only when the agent responds (via MCP tool
-              // calls or hub activity), NOT when we nudge it. Resetting
-              // here would trap agents at tier 1 forever.
-            } catch (err) { log.debug(`monitor: nudge failed for ${name}: ${err.message}`); }
-          }
+          try {
+            await agent.send('You appear to be stalled. Please report your current status or continue working.');
+            // Activity resets only when the agent responds (via MCP tool
+            // calls or hub activity), NOT when we nudge it. Resetting
+            // here would trap agents at tier 1 forever.
+          } catch (err) { log.debug(`monitor: nudge failed for ${name}: ${err.message}`); }
           self.emit('stall', { name, elapsed, severity: 'nudge' });
         }
       }

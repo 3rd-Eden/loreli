@@ -189,14 +189,14 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
     });
 
-    it('matches PRs to dormant action agents (oneshot relay cleanup)', async function scanMatchesDormant(t) {
+    it('matches PRs to dormant action agents', async function scanMatchesDormant(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
       const hub = claimAware({
-        pulls: async () => [{ number: 55, head: `${action.identity.name}/work`, base: 'main', title: 'Relay PR', body: 'Auto-created' }],
+        pulls: async () => [{ number: 55, head: `${action.identity.name}/work`, base: 'main', title: 'Test PR', body: 'Auto-created' }],
         files: async () => [{ filename: 'solution.js', status: 'added', additions: 5, deletions: 0 }]
       });
 
@@ -208,8 +208,8 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.spawn(action);
       await orch.spawn(reviewer);
 
-      // Simulate oneshot relay cleanup: agent stops (dormant) but stays
-      // registered in the orchestrator so scan() can still match PRs.
+      // Simulate agent stops (dormant) but stays registered in the orchestrator
+      // so scan() can still match PRs.
       await action.stop();
 
       const workflow = new ReviewWorkflow(orch, hub);
@@ -609,7 +609,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(first.length, 1, 'first tick should relay feedback');
 
       // Second forward with the SAME review must be skipped — the agent
-      // is already working on it. Re-sending kills one-shot panes.
+      // is already working on it.
       const second = await workflow.forward('owner/repo');
       assert.equal(second.length, 0,
         'second tick must skip — same review already relayed');
@@ -618,47 +618,6 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
     });
 
-    it('starts relay watcher for one-shot agents after forwarding feedback', async function forwardRelay(t) {
-      if (await skipWithoutBackends(t, backends)) return;
-
-      const action = await createAgent(backends, registry, 'action', 'openai', { backend: 'codex' });
-      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
-
-      let relayStarted = false;
-      const review = { id: 1, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Fix this', submitted: new Date().toISOString() };
-      const hub = { reviews: async () => [review] };
-
-      const orch = new Orchestrator({
-        hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
-      });
-
-      await orch.spawn(action);
-      await orch.spawn(reviewer);
-
-      const workflow = new ReviewWorkflow(orch, hub);
-      workflow._watched = new Map([[99, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 0 }]]);
-
-      // Spy on _relayForward to verify it is called for one-shot agents
-      const orig = workflow._relayForward?.bind(workflow);
-      workflow._relayForward = function spyRelay(...args) {
-        relayStarted = true;
-        // Don't actually run the relay — just verify it was called
-      };
-
-      const forwarded = await workflow.forward('owner/repo');
-      assert.equal(forwarded.length, 1, 'should forward feedback');
-
-      // One-shot agents must trigger the relay watcher so their changes
-      // get committed and the reviewer is re-dispatched.
-      assert.ok(action.oneshot,
-        'test requires a one-shot agent backend (codex)');
-      assert.ok(relayStarted,
-        '_relayForward must be called for one-shot agents after forwarding feedback');
-
-      await orch.kill(action.identity.name);
-      await orch.kill(reviewer.identity.name);
-    });
   });
 
   // ── Land ────────────────────────────────────────────────

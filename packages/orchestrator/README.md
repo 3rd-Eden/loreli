@@ -108,7 +108,7 @@ Runs after all workflow handlers in the reactor chain so demand signals reflect 
 
 **Provider alternation**: When spawning multiple agents for a role, providers are alternated (yin/yang) to maintain adversarial diversity.
 
-**Interactive preference**: For reviewer roles, `preferInteractive()` is used to select long-lived backends (Claude, Cursor) over one-shot backends (Codex), avoiding the spawn/exit/re-dispatch cycle.
+**Provider alternation** ensures adversarial diversity. All backends (Claude, Cursor, Codex) are interactive and equally suitable for any role.
 
 ```js
 const spawned = await orchestrator.scale('owner/repo');

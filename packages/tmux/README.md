@@ -226,7 +226,7 @@ Kill a specific pane by ID.
 
 #### `tmux.set(target, option, value)` → `Promise<void>`
 
-Set a pane-level option. Commonly used with `remain-on-exit` for one-shot agent backends:
+Set a pane-level option. Commonly used with `remain-on-exit` for agent backends:
 
 ```js
 await tmux.set(paneId, 'remain-on-exit', 'on');

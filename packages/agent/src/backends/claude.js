@@ -100,8 +100,7 @@ export class ClaudeBackend extends CliAgent {
 
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd, denied),
-      oneshot: false
+      command: buildCommand(model, opts.cwd, denied)
     });
 
     /** @type {string} Resolved model identifier. */

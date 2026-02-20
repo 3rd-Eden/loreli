@@ -296,7 +296,6 @@ export class Loreli {
       action: new ActionWorkflow(orchestrator, null),
       risk: new RiskWorkflow(orchestrator, null),
       review: new ReviewWorkflow(orchestrator, null),
-      samplingAvailable: false,
       clientIdentity: null,
       clientName: null,
       clientVersion: null,
@@ -461,13 +460,11 @@ export class Loreli {
 
     server.oninitialized = function onInitialized() {
       const client = server.getClientVersion?.() ?? { name: 'unknown', version: 'unknown' };
-      const caps = server.getClientCapabilities?.() ?? {};
       const name = client.name ?? 'unknown';
       const ver = client.version ?? 'unknown';
 
       log.info(`MCP client connected: ${name} v${ver}`);
 
-      ctx.samplingAvailable = Boolean(caps.sampling);
       ctx.clientName = name;
       ctx.clientVersion = ver;
 

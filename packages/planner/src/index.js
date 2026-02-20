@@ -1,10 +1,9 @@
 import { join, dirname } from 'node:path';
-import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import Mustache from 'mustache';
 import { Workflow } from 'loreli/workflow';
 import { Identity } from 'loreli/identity';
 import { mark, has, parse } from 'loreli/marker';
+import { classifyRefs, extractRefs } from 'loreli/knowledge';
 import { logger } from 'loreli/log';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -25,68 +24,6 @@ const PLAN_REVIEWER_TEMPLATE = join(__dirname, '..', 'prompts', 'plan-reviewer.m
  * @type {string}
  */
 const TIEBREAKER_TEMPLATE = join(__dirname, '..', 'prompts', 'tiebreaker-reviewer.md');
-
-/**
- * Path to the classify-refs prompt template. Used by classifyRefs() to
- * determine which issue/PR references are blockers vs informational.
- *
- * @type {string}
- */
-const CLASSIFY_REFS_TEMPLATE = join(__dirname, '..', 'prompts', 'classify-refs.md');
-
-/**
- * Extract unique issue/PR number references from discussion comments.
- * Matches GitHub `#N` syntax in comment bodies.
- *
- * @param {Array<{body: string}>} comments - Discussion comments.
- * @returns {number[]} Unique referenced numbers.
- */
-function extractRefs(comments) {
-  const refs = new Set();
-  for (const c of comments) {
-    for (const m of c.body.matchAll(/#(\d+)/g)) refs.add(Number(m[1]));
-  }
-  return [...refs];
-}
-
-/**
- * Classify issue/PR references as dependency blockers or informational
- * using an LLM. Returns structured classification so the caller can
- * verify blockers against the hub before parking a discussion.
- *
- * @param {Array<{body: string, author: string}>} comments - Discussion comments containing the refs.
- * @param {number[]} refs - Extracted reference numbers.
- * @param {function|null} sampleFn - LLM sampling function. Null when unavailable.
- * @returns {Promise<{blockers: number[], references: number[]}>}
- */
-async function classifyRefs(comments, refs, sampleFn) {
-  if (!sampleFn || !refs.length) return { blockers: [], references: refs };
-
-  const context = comments.map(function format(c) {
-    return `${c.author}: ${c.body}`;
-  }).join('\n');
-
-  const refList = refs.map(function hash(n) { return '#' + n; }).join(', ');
-  const template = await readFile(CLASSIFY_REFS_TEMPLATE, 'utf8');
-  const prompt = Mustache.render(template, { comments: context, refs: refList });
-
-  try {
-    const raw = await sampleFn(prompt);
-    if (!raw) return { blockers: [], references: refs };
-
-    // Extract JSON from the response — the LLM may wrap it in markdown code blocks
-    const match = raw.match(/\{[\s\S]*\}/);
-    if (!match) return { blockers: [], references: refs };
-
-    const parsed = JSON.parse(match[0]);
-    return {
-      blockers: Array.isArray(parsed.blockers) ? parsed.blockers.filter(function isNum(n) { return typeof n === 'number'; }) : [],
-      references: Array.isArray(parsed.references) ? parsed.references.filter(function isNum(n) { return typeof n === 'number'; }) : refs
-    };
-  } catch {
-    return { blockers: [], references: refs };
-  }
-}
 
 /**
  * Planning workflow for Loreli's orchestration pipeline.
@@ -130,12 +67,9 @@ export class PlannerWorkflow extends Workflow {
 
   /**
    * Discussion number the reviewer is locked to for the current
-   * review/revision cycle. One-shot backends (Codex) get killed
-   * and re-spawned on each send(), so dispatching for a different
-   * discussion mid-cycle destroys the in-progress task. This lock
-   * keeps the reviewer focused on one discussion through its full
-   * cycle (review → revision → re-review → approved) before moving
-   * to the next.
+   * review/revision cycle. Keeps the reviewer focused on one
+   * discussion through its full review cycle (review → revision →
+   * re-review → approved) before moving to the next.
    *
    * @type {number|null}
    */
@@ -153,9 +87,9 @@ export class PlannerWorkflow extends Workflow {
   /**
    * Set of discussion numbers currently in-flight for revision.
    * Prevents the reactor from re-dispatching revise prompts every
-   * tick while the planner is still processing a revision. One-shot
-   * backends (Codex) are killed and re-spawned on each send(), so
-   * re-dispatching before completion destroys the in-progress work.
+   * tick while the planner is still processing a revision. Keeps
+   * the planner focused on one discussion through its full revision
+   * cycle before moving to the next.
    *
    * Entries self-clear when the discussion label changes (the planner
    * calls `plan revise` which removes `loreli:changes-requested`).
@@ -556,16 +490,15 @@ export class PlannerWorkflow extends Workflow {
     }
 
     const maxRounds = this.orchestrator.cfg?.get?.('watch.maxRounds') ?? 7;
-    const sampleFn = this.orchestrator.sample?.bind(this.orchestrator) ?? null;
     const revised = [];
 
     for (const disc of needsRevision) {
       const full = await this.hub.discussion(repo, disc.number);
 
-      // ── Blocker detection via LLM classification ──
+      // ── Blocker detection via heuristic classification ──
       const refs = extractRefs(full.comments);
       if (refs.length) {
-        const classified = await classifyRefs(full.comments, refs, sampleFn);
+        const classified = classifyRefs(full.comments, refs);
 
         if (classified.blockers.length) {
           // Verify classified blockers are actually open issues
@@ -706,9 +639,8 @@ export class PlannerWorkflow extends Workflow {
 
     // ── Commitment check ────────────────────────────────────
     // Lock the reviewer to a discussion's full review/revision cycle.
-    // One-shot backends (Codex) get killed and re-spawned on each
-    // send(), so dispatching for a different discussion mid-cycle
-    // destroys the in-progress task — a destructive ping-pong.
+    // Keeps the reviewer focused on one discussion through its full
+    // review cycle before moving to the next.
     if (this._reviewing !== null) {
       const committed = all.find(function locked(d) { return d.number === self._reviewing; });
 
@@ -800,11 +732,9 @@ export class PlannerWorkflow extends Workflow {
       return { reviewer: null, discussions: 0 };
     }
 
-    // Dispatch ONE discussion per tick. One-shot agents (Codex) can only
-    // handle one prompt at a time — send() kills the previous pane, so
-    // dispatching multiple discussions in one tick means only the last
-    // prompt is processed. Remaining discussions are picked up on the
-    // next tick when this method runs again.
+    // Dispatch ONE discussion per tick. Sequential dispatch ensures each
+    // discussion gets full attention. Remaining discussions are picked
+    // up on the next tick when this method runs again.
     const disc = needsReview[0];
 
     const full = await this.hub.discussion(repo, disc.number);

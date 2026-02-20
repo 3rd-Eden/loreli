@@ -51,17 +51,12 @@ export class Factory {
    * The returned agent is in `idle` state — call `agent.spawn()` (or
    * the orchestrator's `spawn()` for registration+rollback) to start it.
    *
-   * When a `server` reference is provided (MCP sampling transport),
-   * it overrides backend selection and uses `sampling` directly. This
-   * preserves test wiring where agents communicate through SamplingBackend.
-   *
    * @param {string} provider - AI provider ('anthropic', 'openai').
    * @param {string} role - Agent role ('action', 'reviewer', 'planner').
    * @param {object} [opts] - Additional options.
    * @param {string} [opts.theme='transformers'] - Theme for identity.
    * @param {string} [opts.model='balanced'] - Model alias or exact string.
    * @param {object} [opts.config] - Config instance override (falls back to factory-level config).
-   * @param {object} [opts.server] - MCP server reference for sampling backend.
    * @param {string} [opts.cwd] - Override working directory (default: ~/.loreli/workspaces/loreli-{name}).
    * @returns {Promise<object>} The unspawned agent instance (state: idle).
    */
@@ -71,14 +66,7 @@ export class Factory {
 
     await this.backends.discover();
 
-    // Resolve backend before identity acquisition — model resolution
-    // is backend-specific (each backend has its own model table).
-    let backendName;
-    if (opts.server) {
-      backendName = 'sampling';
-    } else {
-      backendName = this.backends.forProvider(provider);
-    }
+    const backendName = this.backends.forProvider(provider);
 
     // Resolve the model alias to a concrete identifier so the identity
     // carries the real model name for signatures and labels. Without
@@ -97,9 +85,6 @@ export class Factory {
     if (opts.context) {
       opts.context.agent = identity.name;
 
-      // Thread deny list into context so prepare() scaffolds the
-      // deny script and hooks files. Config may not be available
-      // in all call paths (e.g. tests), so guard with ?.
       if (!opts.context.denied) {
         opts.context.denied = config?.get?.('agents.disallowedTools') ?? [];
       }
@@ -115,10 +100,8 @@ export class Factory {
     // When we have full orchestration context (repo + home), create a
     // git worktree instead of an empty directory. This gives the agent
     // a fully checked-out repo with zero network overhead per agent —
-    // all from a shared bare mirror. Sampling agents skip this since
-    // they communicate through the MCP transport, not local files.
-    // Tests that pass partial context (no home) fall through to prepare().
-    if (opts.context?.repo && opts.context?.home && !opts.cwd && !opts.server) {
+    // all from a shared bare mirror.
+    if (opts.context?.repo && opts.context?.home && !opts.cwd) {
       const url = `https://github.com/${opts.context.repo}.git`;
       const bare = await mirror(url, { home: opts.context.home, token: opts.context.token });
       cwd = await createWorktree(bare, 'HEAD', identity.name, undefined, opts.context, descriptors);
@@ -128,7 +111,6 @@ export class Factory {
     }
 
     const agentOpts = { identity, role, cwd, model, config };
-    if (opts.server) agentOpts.server = opts.server;
     if (opts.context) agentOpts.context = opts.context;
 
     log.info(`created ${identity.name} (${role}) via ${backendName}`);

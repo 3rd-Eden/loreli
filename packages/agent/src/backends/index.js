@@ -2,31 +2,28 @@ import { execFileSync } from 'node:child_process';
 
 /**
  * Map of built-in backends with their module paths and metadata.
- * Mirrors the reference registry.py _BUILTIN_BACKENDS pattern.
  *
- * @type {Record<string, {path: string, cls: string, binary: string, provider: string, type: string}>}
+ * @type {Record<string, {path: string, cls: string, binary: string, provider: string}>}
  */
 const BUILTIN_BACKENDS = {
-  claude: { path: './claude.js', cls: 'ClaudeBackend', binary: 'claude', provider: 'anthropic', type: 'interactive' },
-  codex: { path: './codex.js', cls: 'CodexBackend', binary: 'codex', provider: 'openai', type: 'one-shot' },
-  'codex-mcp': { path: './codex-mcp.js', cls: 'CodexMcpBackend', binary: 'codex', provider: 'openai', type: 'interactive' },
-  cursor: { path: './cursor.js', cls: 'CursorBackend', binary: 'cursor-agent', provider: 'multi', type: 'interactive' },
-  copilot: { path: './copilot.js', cls: 'CopilotBackend', binary: 'copilot-cli', provider: 'unknown', type: 'interactive' }
+  claude: { path: './claude.js', cls: 'ClaudeBackend', binary: 'claude', provider: 'anthropic' },
+  codex: { path: './codex.js', cls: 'CodexBackend', binary: 'codex', provider: 'openai' },
+  cursor: { path: './cursor.js', cls: 'CursorBackend', binary: 'cursor-agent', provider: 'multi' }
 };
 
 /**
  * Discovers and manages available agent backends.
  *
  * Checks for CLI binaries on PATH and lazy-loads backend classes at
- * discovery time. Supports dynamic registration for future SDK backends.
- * Always registers SamplingBackend as a zero-dependency fallback.
+ * discovery time. All backends are interactive CLI agents running in
+ * tmux panes.
  */
 export class BackendRegistry {
   constructor() {
-    /** @type {Map<string, {cls: Function|null, provider: string, type: string, binary?: string}>} */
+    /** @type {Map<string, {cls: Function|null, provider: string, binary?: string}>} */
     this.backends = new Map();
 
-    /** @type {Map<string, {name: string, provider: string, binary: string, type: string}>} */
+    /** @type {Map<string, {name: string, provider: string, binary: string}>} */
     this.discovered = new Map();
 
     /**
@@ -45,7 +42,6 @@ export class BackendRegistry {
    * @param {Function} cls - Backend class constructor.
    * @param {object} meta - Backend metadata.
    * @param {string} meta.provider - AI provider ('anthropic', 'openai').
-   * @param {string} meta.type - 'interactive' or 'one-shot'.
    * @param {string} [meta.binary] - CLI binary name to check on PATH.
    */
   register(name, cls, meta) {
@@ -57,8 +53,6 @@ export class BackendRegistry {
    * Lazy-loads the actual backend class for each discovered binary so
    * that create() can instantiate real agent instances.
    *
-   * Always registers SamplingBackend as a fallback (no binary needed).
-   *
    * @returns {Promise<void>}
    */
   async discover() {
@@ -69,22 +63,16 @@ export class BackendRegistry {
         const mod = await import(meta.path);
         const cls = mod[meta.cls];
 
-        this.discovered.set(name, { name, provider: meta.provider, binary: meta.binary, type: meta.type });
-        this.backends.set(name, { cls, provider: meta.provider, type: meta.type, binary: meta.binary });
+        this.discovered.set(name, { name, provider: meta.provider, binary: meta.binary });
+        this.backends.set(name, { cls, provider: meta.provider, binary: meta.binary });
       }
-    }
-
-    // SamplingBackend is always available — no binary required
-    if (!this.backends.has('sampling')) {
-      const { SamplingBackend } = await import('./sampling.js');
-      this.backends.set('sampling', { cls: SamplingBackend, provider: 'mcp', type: 'interactive' });
     }
   }
 
   /**
    * List all discovered (available) backends.
    *
-   * @returns {Array<{name: string, provider: string, binary: string, type: string}>}
+   * @returns {Array<{name: string, provider: string, binary: string}>}
    */
   available() {
     return [...this.discovered.values()];
@@ -127,7 +115,7 @@ export class BackendRegistry {
    * Get a backend entry by name.
    *
    * @param {string} name - Backend name.
-   * @returns {{cls: Function|null, provider: string, type: string, binary?: string}|undefined}
+   * @returns {{cls: Function|null, provider: string, binary?: string}|undefined}
    */
   get(name) {
     return this.backends.get(name);
@@ -184,23 +172,17 @@ export class BackendRegistry {
    *  3. Multi-provider backend (cursor-agent — runs any provider)
    *  4. Generic default fallback via {@link defaultBackend}
    *
-   * This is the primary entry point for provider-aware backend selection.
-   * The orchestrator and any other consumer should call this instead of
-   * implementing their own discovery logic.
-   *
    * @param {string} provider - AI provider ('anthropic', 'openai', 'cursor-openai', 'cursor-anthropic').
    * @returns {string} Backend name.
    * @throws {Error} When no suitable backend is available.
    */
   forProvider(provider) {
-    // 1. Virtual cursor providers route to cursor backend directly
     if (provider?.startsWith('cursor-')) {
       for (const info of this.discovered.values()) {
         if (info.provider === 'multi') return info.name;
       }
     }
 
-    // 2. Exact provider match among discovered CLI backends
     for (const info of this.discovered.values()) {
       if (info.provider === provider) {
         if (this.degraded(info.name)) {
@@ -211,12 +193,10 @@ export class BackendRegistry {
       }
     }
 
-    // 3. Multi-provider backend (cursor-agent runs both sides)
     for (const info of this.discovered.values()) {
       if (info.provider === 'multi') return info.name;
     }
 
-    // 4. Fall through to default
     return this.defaultBackend();
   }
 
@@ -234,10 +214,9 @@ export class BackendRegistry {
 
   /**
    * Return the default backend name using priority:
-   *  1. claude (provider-specific, interactive)
-   *  2. cursor (multi-provider, interactive)
+   *  1. claude (Anthropic)
+   *  2. cursor (multi-provider)
    *  3. first discovered backend
-   *  4. sampling (always available, no binary needed)
    *
    * @returns {string} Backend name.
    * @throws {Error} When no backends are available.
@@ -249,8 +228,6 @@ export class BackendRegistry {
     const first = this.discovered.keys().next();
     if (!first.done) return first.value;
 
-    if (this.backends.has('sampling')) return 'sampling';
-
     throw new Error('No backends available — install claude, cursor-agent, or codex CLI');
   }
 
@@ -261,10 +238,6 @@ export class BackendRegistry {
    *  1. Explicit override: if provided and registered, use it directly
    *  2. Provider-native match via {@link forProvider}
    *
-   * This is the canonical entry point for all backend selection. It
-   * consolidates the duplicate resolution logic that previously existed
-   * in both BackendRegistry and the MCP tools layer.
-   *
    * @param {string} provider - AI provider ('anthropic', 'openai', 'cursor-openai', 'cursor-anthropic').
    * @param {string} [explicit] - Explicitly requested backend name.
    * @returns {string} Backend name.
@@ -272,47 +245,6 @@ export class BackendRegistry {
    */
   resolve(provider, explicit) {
     if (explicit && this.has(explicit)) return explicit;
-    return this.forProvider(provider);
-  }
-
-  /**
-   * Check whether a backend is interactive (long-lived) or one-shot.
-   *
-   * @param {string} name - Backend name.
-   * @returns {boolean} True if the backend is interactive.
-   */
-  isInteractive(name) {
-    const info = this.backends.get(name);
-    return info?.type === 'interactive';
-  }
-
-  /**
-   * Select an interactive backend for a given provider when available.
-   *
-   * Used by the scaling handler to avoid one-shot backends for roles
-   * that benefit from long-lived sessions (e.g. reviewers processing
-   * multiple PRs without the spawn/exit/re-dispatch cycle).
-   *
-   * Resolution order:
-   *  1. Discovered interactive backend matching the exact provider
-   *  2. Discovered multi-provider interactive backend (cursor)
-   *  3. Fallback to standard provider resolution (may be one-shot)
-   *
-   * @param {string} provider - AI provider ('anthropic', 'openai', etc.).
-   * @returns {string} Backend name — interactive if available.
-   */
-  preferInteractive(provider) {
-    // Exact provider match among interactive discovered backends
-    for (const [name, info] of this.discovered) {
-      if (info.type === 'interactive' && info.provider === provider) return name;
-    }
-
-    // Multi-provider interactive backend (cursor serves any provider)
-    for (const [name, info] of this.discovered) {
-      if (info.type === 'interactive' && info.provider === 'multi') return name;
-    }
-
-    // No interactive option — fall back to default resolution
     return this.forProvider(provider);
   }
 

@@ -2,7 +2,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
 import { output } from 'loreli/agent';
-import { checkout, commitAndPush, hasChanges, pathFor } from 'loreli/workspace';
+import { checkout, pathFor } from 'loreli/workspace';
 import { side } from 'loreli/identity';
 import { logger } from 'loreli/log';
 import { mark, has, parse, excise } from 'loreli/marker';
@@ -353,10 +353,10 @@ export class ReviewWorkflow extends Workflow {
         continue;
       }
 
-      // Fast eviction for dormant reviewers — one-shot agents (codex)
-      // go dormant when their pane dies but the orchestrator's stall
-      // detection may not catch it for minutes. Checking state here
-      // on every tick gives sub-second recovery.
+      // Fast eviction for dormant reviewers — crash recovery when
+      // the orchestrator's stall detection may not catch it for
+      // minutes. Checking state here on every tick gives sub-second
+      // recovery.
       if (reviewer.state === 'dormant') {
         log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} is dormant`);
         this._evictedRounds.set(prNum, tracking.rounds);
@@ -728,15 +728,11 @@ export class ReviewWorkflow extends Workflow {
       if (latest.state !== 'CHANGES_REQUESTED') continue;
 
       // Deduplicate: skip if this exact review was already relayed.
-      // One-shot agents lose their pane on each send(), so re-sending
-      // the same review kills in-progress work.
       if (tracking.lastReviewId === latest.id) {
-        // For interactive agents, check if the action agent has pushed
-        // new commits since the review. If so, re-dispatch the reviewer.
-        // One-shot agents handle this in _relayForward(); interactive
-        // agents need explicit detection here.
+        // Check if the action agent has pushed new commits since the
+        // review. If so, re-dispatch the reviewer.
         const agent = this.orchestrator.agents.get(tracking.agent);
-        if (agent && !agent.oneshot && latest.commitId) {
+        if (agent && latest.commitId) {
           const pr = await this.hub.pull(repo, prNum);
           const headSha = pr?.headSha ?? pr?.head;
           if (headSha && headSha !== latest.commitId && !tracking.reviewerDispatched) {
@@ -759,14 +755,6 @@ export class ReviewWorkflow extends Workflow {
         continue;
       }
 
-      // One-shot agents go dormant after relay(). Respawn so they can
-      // receive review feedback. The fresh tmux pane picks up the
-      // workspace with the latest committed code.
-      if (agent.state === 'dormant') {
-        log.info(`forward: respawning dormant agent ${agent.identity.name} for review feedback`);
-        await agent.spawn();
-      }
-
       const prompt = await this.renderFrom(ACTION_TEMPLATE, {
         name: agent.identity.name,
         repo,
@@ -781,6 +769,9 @@ export class ReviewWorkflow extends Workflow {
           comments: [{ body: latest.body }]
         }
       });
+
+      // Respawn the agent if it crashed or was evicted since the last tick.
+      if (agent.state === 'dormant') await agent.spawn();
 
       await agent.send(prompt);
       this.orchestrator.activity(agent.identity.name);
@@ -800,16 +791,9 @@ export class ReviewWorkflow extends Workflow {
         }
       }
 
-      // Reset so _redispatch can fire again when the interactive
-      // action agent pushes another round of changes.
+      // Reset so _redispatch can fire again when the action agent
+      // pushes another round of changes.
       tracking.reviewerDispatched = false;
-
-      // One-shot agents exit after processing the feedback prompt.
-      // Start a fire-and-forget relay that auto-commits their workspace
-      // changes and re-dispatches the reviewer for re-review.
-      if (agent.oneshot) {
-        this._relayForward(agent, repo, prNum, tracking);
-      }
 
       forwarded.push({ pr: prNum, action: tracking.agent });
 
@@ -1045,13 +1029,11 @@ export class ReviewWorkflow extends Workflow {
     return { hitlAt, reviewers };
   }
 
-  // ── Interactive Re-dispatch ─────────────────────────────
+  // ── Re-dispatch ─────────────────────────────────────────
 
   /**
-   * Re-dispatch the reviewer for re-review after an interactive action
-   * agent has pushed new commits. Mirrors the Phase 5 behavior of
-   * `_relayForward` but skips wait/commit phases since interactive
-   * agents handle those themselves.
+   * Re-dispatch the reviewer for re-review after an action agent has
+   * pushed new commits.
    *
    * Also removes the stale `loreli:changes-requested` label — the
    * action agent addressed the feedback, so the label no longer
@@ -1060,7 +1042,7 @@ export class ReviewWorkflow extends Workflow {
    * @param {string} repo - Repository in "owner/name" format.
    * @param {number} prNum - Pull request number.
    * @param {object} tracking - Tracked PR state from _watched.
-   * @param {object} agent - The interactive action agent.
+   * @param {object} agent - The action agent.
    * @returns {Promise<void>}
    */
   async _redispatch(repo, prNum, tracking, agent) {
@@ -1106,95 +1088,6 @@ export class ReviewWorkflow extends Workflow {
       log.info(`_redispatch: re-dispatched ${reviewer.identity.name} for re-review of PR #${prNum}`);
     } catch (err) {
       log.warn(`_redispatch: re-dispatch failed for PR #${prNum}: ${err.message}`);
-    }
-  }
-
-  // ── One-Shot Relay ──────────────────────────────────────
-
-  /**
-   * Fire-and-forget relay for one-shot agents after forwarding review
-   * feedback. Polls until the agent exits, auto-commits workspace
-   * changes, transitions to dormant, and re-dispatches the reviewer
-   * for re-review.
-   *
-   * @param {object} agent - The one-shot action agent.
-   * @param {string} repo - Repository in "owner/name" format.
-   * @param {number} prNum - Pull request number.
-   * @param {object} tracking - Tracked PR state from _watched.
-   * @returns {Promise<void>}
-   */
-  async _relayForward(agent, repo, prNum, tracking) {
-    const timeout = 15 * 60 * 1000;
-    const startTime = Date.now();
-    const pollMs = 2000;
-
-    // Phase 1: Wait for the one-shot agent to exit
-    while (Date.now() - startTime < timeout) {
-      const alive = await agent.alive();
-      if (!alive) break;
-      await new Promise(function wait(r) { setTimeout(r, pollMs); });
-    }
-
-    // Phase 2: Auto-commit/push workspace changes
-    const wsRoot = this.orchestrator.storage?.home
-      ? `${this.orchestrator.storage.home}/workspaces`
-      : undefined;
-    const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
-
-    try {
-      if (await hasChanges(cwd)) {
-        const result = await commitAndPush(cwd, `fix: address review feedback on PR #${prNum}`);
-        log.info(`_relayForward: auto-committed ${result.sha?.slice(0, 7)} pushed=${result.pushed} for ${agent.identity.name}`);
-      }
-    } catch (err) {
-      log.warn(`_relayForward: commit failed for ${agent.identity.name}: ${err.message}`);
-    }
-
-    // Phase 3: Transition to dormant
-    try { await agent.stop(); } catch { /* already stopped */ }
-
-    // Do NOT clear lastReviewId here. The dedup logic in forward()
-    // compares review IDs — when the reviewer submits a NEW review
-    // after re-reviewing, its ID will differ from the old one,
-    // allowing forward() to relay naturally. Clearing early causes
-    // the OLD review to be re-forwarded before the reviewer acts.
-
-    // Phase 5: Re-dispatch reviewer for re-review
-    const reviewer = this.orchestrator.agents.get(tracking.reviewer);
-    if (!reviewer) {
-      log.warn(`_relayForward: reviewer ${tracking.reviewer} not found — cannot re-dispatch`);
-      return;
-    }
-
-    try {
-      const [files, prDetails] = await Promise.all([
-        this.hub.files(repo, prNum),
-        this.hub.pull(repo, prNum)
-      ]);
-      const prompt = await this.render({
-        name: reviewer.identity.name,
-        repo,
-        faction: reviewer.identity.faction,
-        provider: reviewer.identity.provider,
-        model: reviewer.identity.model,
-        labels: reviewer.identity.labels?.('reviewer'),
-        pullRequest: {
-          number: prNum,
-          title: prDetails?.title ?? `Re-review PR #${prNum}`,
-          head: prDetails?.head ?? `${agent.identity.name}/work`,
-          base: prDetails?.base ?? this.orchestrator.cfg?.get?.('merge.base') ?? 'main',
-          issue: 'Re-review after feedback was addressed.',
-          author: agent.identity.name,
-          authorProvider: agent.identity.provider,
-          files
-        }
-      });
-
-      await reviewer.send(prompt);
-      this.orchestrator.activity(reviewer.identity.name);
-      log.info(`_relayForward: re-dispatched ${reviewer.identity.name} for re-review of PR #${prNum}`);
-    } catch (err) {
-      log.warn(`_relayForward: re-dispatch failed for PR #${prNum}: ${err.message}`);
     }
   }
 

@@ -77,8 +77,7 @@ import { CliAgent } from 'loreli/agent';
 
 const agent = new CliAgent({
   identity, role: 'action', cwd: '/path/to/repo',
-  command: 'claude --dangerously-skip-permissions --model claude-sonnet-4-20250514',
-  oneshot: false  // true for codex-style one-shot backends
+  command: 'claude --dangerously-skip-permissions --model claude-sonnet-4-20250514'
 });
 
 await agent.spawn();    // Writes launcher script, creates tmux window
@@ -96,18 +95,12 @@ graph TD
   CliAgent["CliAgent (tmux-managed)"]
   Claude["ClaudeBackend (interactive)"]
   Cursor["CursorBackend (interactive, multi-provider)"]
-  Codex["CodexBackend (one-shot)"]
-  Copilot["CopilotBackend (placeholder)"]
-  Sampling["SamplingBackend (MCP sampling API)"]
-  CodexMcp["CodexMcpBackend (codex --mcpserver)"]
+  Codex["CodexBackend (interactive)"]
 
   Agent --> CliAgent
-  Agent --> Sampling
-  Agent --> CodexMcp
   CliAgent --> Claude
   CliAgent --> Cursor
   CliAgent --> Codex
-  CliAgent --> Copilot
 ```
 
 ### Backends
@@ -157,9 +150,9 @@ const reviewer = new CursorBackend({
 
 #### CodexBackend
 
-One-shot backend using the `codex` CLI. Executes a single task and exits. Pane uses `remain-on-exit` so output is preserved. Provider: `openai`.
+Interactive backend using the `codex` CLI. Stays running in a tmux pane. Provider: `openai`.
 
-Uses `--full-auto` (auto-approve in sandbox) and `--skip-git-repo-check` (agent temp dirs may not be git repos). Prompts are delivered via stdin piping (`- < file`) to avoid shell injection — prompt content is never interpolated into the command string. Each `send()` spawns a fresh pane because codex exits after one task.
+Uses `--full-auto` (sandboxed automatic execution) and `--no-alt-screen` (inline TUI mode for tmux capture compatibility). MCP servers are injected via `-c` flags because Codex only reads `~/.codex/config.toml` (global), not local config. Multi-line prompts are written to a Markdown file and delivered via a single-line reference, matching the ClaudeBackend pattern.
 
 ```js
 import { CodexBackend } from 'loreli/agent';
@@ -169,31 +162,7 @@ const agent = new CodexBackend({
   model: 'fast',  // resolves via config, defaults to gpt-5-mini
   config           // optional Config instance for model resolution
 });
-// command: codex exec --model gpt-5-mini --full-auto --skip-git-repo-check -C /path/to/repo
-```
-
-#### SamplingBackend
-
-MCP sampling API backend. Used as fallback when no CLI binaries are available but an MCP client supports `sampling/createMessage`. Does not use tmux.
-
-```js
-import { SamplingBackend } from 'loreli/agent';
-
-const agent = new SamplingBackend({
-  identity, role: 'action', cwd: '/path/to/repo'
-});
-```
-
-#### CodexMcpBackend
-
-Uses `codex --mcpserver` to start Codex as an MCP server. Communicates via the MCP protocol over stdio rather than tmux. Does not use tmux.
-
-```js
-import { CodexMcpBackend } from 'loreli/agent';
-
-const agent = new CodexMcpBackend({
-  identity, role: 'action', cwd: '/path/to/repo'
-});
+// command: codex --model gpt-5-mini --full-auto --no-alt-screen -C /path/to/repo
 ```
 
 ### Session
@@ -274,17 +243,16 @@ registry.has('cursor'); // true if cursor-agent is installed
 registry.has('claude'); // true if claude is installed
 
 // Dynamic registration
-registry.register('custom', CustomBackend, { provider: 'custom', type: 'interactive' });
+registry.register('custom', CustomBackend, { provider: 'custom' });
 ```
 
 The registry auto-detects these built-in backends:
 
-| Name | Binary | Provider | Type |
-|------|--------|----------|------|
-| `claude` | `claude` | `anthropic` | interactive |
-| `codex` | `codex` | `openai` | one-shot |
-| `cursor` | `cursor-agent` | `multi` | interactive |
-| `copilot` | `copilot-cli` | `unknown` | interactive |
+| Name | Binary | Provider |
+|------|--------|----------|
+| `claude` | `claude` | `anthropic` |
+| `codex` | `codex` | `openai` |
+| `cursor` | `cursor-agent` | `multi` |
 
 #### `forProvider(provider)` — Provider-Aware Backend Selection
 
@@ -293,7 +261,7 @@ The primary entry point for choosing a backend by AI provider. The orchestrator 
 Resolution order:
 1. **Exact match** — backend whose `provider` matches (e.g. `claude` for `'anthropic'`)
 2. **Multi-provider fallback** — `cursor` (runs any provider via cursor-agent)
-3. **Default fallback** — `defaultBackend()` chain (claude → cursor → first → sampling)
+3. **Default fallback** — `defaultBackend()` chain (claude → cursor → first)
 
 This example shows how cursor-agent acts as a transparent fallback when the `claude` binary is absent or its API endpoint is unreachable:
 
@@ -341,13 +309,6 @@ await agent.spawn();
 ```
 
 The factory threads `config` to each backend constructor for config-driven model resolution. A per-create config override is also supported via `opts.config`.
-
-When a `server` reference is provided, the factory creates a `SamplingBackend` instead, preserving MCP transport wiring for tests:
-
-```js
-const agent = await factory.create('openai', 'reviewer', { server: mcpServer });
-// → SamplingBackend instance
-```
 
 ### Output Utilities
 
@@ -555,7 +516,6 @@ Backend selection is handled entirely by `BackendRegistry.forProvider()`. The or
 | claude + codex installed | Yin/Yang: dedicated CLIs per provider |
 | Only cursor-agent installed | Yin/Yang: cursor-agent runs both sides with different models |
 | Mixed (e.g. claude + cursor-agent) | Exact match first, cursor fills the gap |
-| No CLIs, MCP client present | MCP Sampling fallback |
 | Nothing available | Error with installation guidance |
 
 ## Session Persistence

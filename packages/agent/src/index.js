@@ -3,8 +3,6 @@ export { CliAgent } from './cli.js';
 export { Session, STATES, TRANSITIONS } from './session.js';
 export { BackendRegistry } from './backends/index.js';
 export { Factory } from './factory.js';
-export { SamplingBackend } from './backends/sampling.js';
-export { CodexMcpBackend } from './backends/codex-mcp.js';
 export { ClaudeBackend } from './backends/claude.js';
 export { CodexBackend } from './backends/codex.js';
 export { CursorBackend } from './backends/cursor.js';

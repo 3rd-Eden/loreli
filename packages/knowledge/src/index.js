@@ -218,3 +218,77 @@ export async function apply(hub, repo, promotion) {
   log.info(`apply: created action issue #${issue.number} for promotion from #${promotion.discussion}`);
   return issue;
 }
+
+/**
+ * Blocker signal patterns (case-insensitive). #REF is replaced with the
+ * actual #N reference when testing. A ref matches as a blocker if any
+ * pattern matches the joined comment text.
+ *
+ * @type {RegExp[]}
+ */
+const BLOCKER_SIGNALS = [
+  /\bneed(?:s|ed)?\b.*#REF\b/i,
+  /\bblock(?:s|ed|ing)?\s+(?:by\s+)?#REF\b/i,
+  /\bdepend(?:s|ing)?\s+on\s+#REF\b/i,
+  /\bwait(?:s|ing)?\s+(?:for|on)\s+#REF\b/i,
+  /\brequir(?:es?|ing)\b.*#REF\b/i,
+  /\bprerequisite\b.*#REF\b/i,
+  /\bafter\s+#REF\s+(?:is\s+)?(?:resolved|merged|closed)/i,
+  /\bbefore\s+(?:we|this)\s+can\b.*#REF\b/i,
+  /\bcan(?:no|')?t\s+(?:proceed|start|continue)\b.*#REF\b/i
+];
+
+/**
+ * Extract unique issue/PR number references from discussion comments.
+ * Matches `#N` patterns in comment bodies.
+ *
+ * @param {Array<{body: string, author?: string}>} comments - Discussion comments.
+ * @returns {number[]} Unique referenced numbers.
+ */
+export function extractRefs(comments) {
+  const refs = new Set();
+  for (const c of comments) {
+    for (const m of c.body.matchAll(/#(\d+)/g)) refs.add(Number(m[1]));
+  }
+  return [...refs];
+}
+
+/**
+ * Classify issue/PR references as blockers or informational using keyword
+ * heuristics. For each ref, scans the comment text around that ref for
+ * blocker signal patterns. Returns structured classification so the caller
+ * can verify blockers against the hub before parking a discussion.
+ *
+ * @param {Array<{body: string, author?: string}>} comments - Discussion comments containing the refs.
+ * @param {number[]} refs - Extracted reference numbers.
+ * @returns {{blockers: number[], references: number[]}}
+ */
+export function classifyRefs(comments, refs) {
+  if (!refs.length) return { blockers: [], references: [] };
+
+  const text = comments.map(function format(c) {
+    return c.author ? `${c.author}: ${c.body}` : c.body;
+  }).join('\n');
+
+  const blockers = [];
+  const references = [];
+
+  for (const ref of refs) {
+    const refStr = '#' + ref;
+    let isBlocker = false;
+
+    for (const pattern of BLOCKER_SIGNALS) {
+      const source = pattern.source.replace(/#REF\b/g, refStr);
+      const re = new RegExp(source, pattern.flags);
+      if (re.test(text)) {
+        isBlocker = true;
+        break;
+      }
+    }
+
+    if (isBlocker) blockers.push(ref);
+    else references.push(ref);
+  }
+
+  return { blockers, references };
+}

@@ -60,4 +60,4 @@ For context, Loreli has strong coverage in several areas the article emphasizes:
 - **Identity and attribution** — Themed identities, labels, and machine-readable markers for full traceability
 - **Stall detection** — Three-tier escalation (nudge, warning, kill) with configurable timeouts
 - **Planning workflow** — Structured planning with adversarial review before implementation begins
-- **One-shot relay** — Auto-commit/push/PR-creation for Codex-style backends that exit after work
+- **Agent relay** — Auto-commit/push/PR-creation when agents complete work

@@ -1,4 +1,5 @@
-import { writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, unlink, mkdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
 import { resolve, env } from '../models.js';
@@ -8,16 +9,31 @@ import { logger } from 'loreli/log';
 const log = logger('codex');
 
 /**
- * OpenAI Codex CLI backend. One-shot: runs a command and exits.
+ * Interval for polling pane content during readiness detection.
+ * @type {number}
+ */
+const READY_POLL = 1000;
+
+/**
+ * Maximum time to wait for the Codex CLI to become ready.
+ * @type {number}
+ */
+const READY_TIMEOUT = 60000;
+
+/**
+ * OpenAI Codex CLI backend. Interactive: stays running in a tmux pane.
  *
- * Each prompt gets a fresh `codex exec` process because Codex CLI
- * exits after completing a single task. The pane is kept alive
- * (remain-on-exit) so output can be captured after the process exits.
+ * Uses `-a never -s workspace-write` for sandboxed unattended execution and
+ * `--no-alt-screen` so tmux can capture pane output (the TUI's
+ * alternate screen buffer is invisible to `capture-pane`).
  *
- * Flags:
- * - `--full-auto`: auto-approve all tool calls within the sandbox
- * - `--skip-git-repo-check`: run in non-git temp directories
- * - `- < file`: read prompt from stdin (avoids shell injection)
+ * MCP servers are injected via `-c` flags at CLI level because
+ * Codex only reads `~/.codex/config.toml` (global), not the local
+ * `.codex/config.toml` in the working directory.
+ *
+ * After the CLI is ready (welcome banner visible), prompts are
+ * delivered via file-based send (multi-line) or tmux send-keys
+ * (single-line).
  *
  * @extends CliAgent
  */
@@ -27,8 +43,7 @@ export class CodexBackend extends CliAgent {
    *
    * Codex uses TOML config with `env_vars` forwarding for
    * GITHUB_TOKEN — whitelists the parent process env var for
-   * forwarding to MCP subprocesses. No hooks (uses `-c
-   * rules.prefix_rules` at CLI level instead).
+   * forwarding to MCP subprocesses.
    *
    * @param {object} [context] - Agent context for env/token injection.
    * @returns {object} Scaffold descriptor.
@@ -54,8 +69,8 @@ export class CodexBackend extends CliAgent {
    * @param {string} opts.cwd - Working directory.
    * @param {string} [opts.model='balanced'] - Model alias or exact string.
    * @param {object} [opts.config] - Config instance for model resolution.
-   * @param {string} [opts.prompt] - Initial prompt/task to execute.
    * @param {string} [opts.session='loreli'] - Tmux session name.
+   * @param {number} [opts.readyTimeout=60000] - Max ms to wait for CLI readiness.
    */
   constructor(opts) {
     const model = resolve(opts.model ?? 'balanced', 'codex', 'openai', opts.config);
@@ -64,8 +79,7 @@ export class CodexBackend extends CliAgent {
 
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd, opts.context, denied),
-      oneshot: true
+      command: buildCommand(model, opts.cwd, opts.context, denied)
     });
 
     /** @type {string} Resolved model identifier. */
@@ -74,47 +88,87 @@ export class CodexBackend extends CliAgent {
     /** @type {object|undefined} Backend-specific environment variables. */
     this._env = env('codex', opts.config) ?? {};
 
-    // Propagate GITHUB_TOKEN into the Codex process environment so git
-    // push can authenticate with GitHub. The token is already in the MCP
-    // config (-c flags) for the MCP server subprocess, but git commands
-    // run directly as Codex subprocesses and need the token in their env.
     if (opts.context?.token) this._env.GITHUB_TOKEN = opts.context.token;
+
+    /** @type {number} Max ms to wait for CLI readiness. */
+    this.readyTimeout = opts.readyTimeout ?? READY_TIMEOUT;
   }
 
   /**
-   * Spawn a bare shell pane for the Codex agent.
+   * Spawn the Codex CLI and wait for readiness.
    *
-   * Does NOT run `codex exec` yet — Codex is one-shot and requires a
-   * prompt. The pane stays alive as an idle shell until {@link send}
-   * provides a task. This prevents "No prompt provided" exits and
-   * avoids the rapid-death detection marking Codex as degraded
-   * before the orchestrator has a chance to dispatch work.
+   * Builds an inline shell command with env exports and passes it
+   * directly to tmux — no launcher scripts on disk.
    *
    * @returns {Promise<void>}
    */
   async spawn() {
-    this.paneId = await this._launch('/bin/sh');
-    await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
+    const cmd = this._shell(`exec ${this.command}`, this._env);
+    this.paneId = await this._launch(cmd);
 
-    log.info(`spawned ${this.identity?.name ?? '?'} in pane ${this.paneId} (awaiting task)`);
+    log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
     this.transition('spawned');
+
+    await this._navigate();
   }
 
   /**
-   * Send a prompt to the Codex agent.
+   * Wait for Codex CLI to finish initializing, including MCP tool discovery.
    *
-   * One-shot backends can't receive messages via tmux send-keys after
-   * the initial command exits. Each send():
-   *  1. Writes the prompt to a file in the cwd
-   *  2. On first call, reuses the idle shell pane from spawn()
-   *  3. On re-dispatch (subsequent calls), kills the existing pane and
-   *     creates a fresh shell — the old codex process may still be alive
-   *     (stuck on MCP init or a long task), and sending keys to a running
-   *     TUI corrupts its input buffer instead of starting a new task
-   *  4. Pipes the prompt file via stdin (avoids shell injection)
+   * Two-phase readiness check:
+   * 1. Wait for the welcome banner (`OpenAI Codex`) in pane output
+   * 2. Wait for the MCP server to write a `.loreli/mcp-ready` marker file
    *
-   * Using `- < file` instead of `"$(cat file)"` prevents expansion
-   * of special characters like `$(whoami)` in the prompt text.
+   * Phase 2 prevents a race condition where the prompt is sent before
+   * Codex finishes its MCP handshake, causing the agent to work
+   * without access to MCP tools.
+   *
+   * @returns {Promise<void>}
+   */
+  async _navigate() {
+    if (this.readyTimeout <= 0) return;
+
+    const deadline = Date.now() + this.readyTimeout;
+    const name = this.identity?.name ?? '?';
+    let banner = false;
+
+    while (Date.now() < deadline) {
+      let output;
+      try {
+        output = await this.tmux.capture(this.paneId);
+      } catch {
+        log.warn(`${name} pane died during readiness check — proceeding`);
+        return;
+      }
+
+      if (!banner && output.includes('OpenAI Codex')) {
+        log.info(`${name} ready — OpenAI Codex welcome banner detected`);
+        banner = true;
+      }
+
+      if (banner) {
+        const ready = join(this.cwd, '.loreli', 'mcp-ready');
+        if (existsSync(ready)) {
+          log.info(`${name} MCP tools ready`);
+          try { await unlink(ready); } catch { /* already cleaned */ }
+          return;
+        }
+      }
+
+      await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
+    }
+
+    log.warn(`${name} readiness timeout after ${this.readyTimeout}ms — proceeding anyway`);
+  }
+
+  /**
+   * Send a prompt to Codex's interactive session.
+   *
+   * Multi-line prompts are written to a Markdown file and a single-line
+   * reference is sent via tmux send-keys. This avoids newline bytes
+   * being interpreted as Enter and fragmenting the prompt.
+   *
+   * Single-line messages are sent directly via send-keys.
    *
    * @param {string} message - The prompt text.
    * @returns {Promise<void>}
@@ -123,29 +177,20 @@ export class CodexBackend extends CliAgent {
     if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
     if (this.canTransition('working')) this.transition('working');
 
-    const dir = join(this.cwd, '.loreli');
-    await mkdir(dir, { recursive: true });
-    const file = join(dir, `prompt-${Date.now()}.md`);
-    await writeFile(file, message, 'utf8');
-
-    const cmd = this._shell(`exec ${this.command} - < '${file}'`, this._env);
-
-    const script = join(dir, `launch-${this.identity?.name ?? 'codex'}.sh`);
-    await writeFile(script, `#!/bin/sh\n${cmd}\n`, { mode: 0o755 });
-
-    const live = await this.alive();
-    if (!live || this._dispatched) {
-      if (this.paneId) {
-        try { await this.tmux.killPane(this.paneId); } catch { /* already gone */ }
-      }
-      this.paneId = await this._launch('/bin/sh');
-      await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
+    if (!message.includes('\n')) {
+      await this.tmux.send(this.paneId, message);
+      return;
     }
 
-    this._dispatched = true;
+    const dir = join(this.cwd, '.loreli');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `task-${Date.now()}.md`);
+    await writeFile(file, message, 'utf8');
+    log.info(`${this.identity?.name ?? '?'} prompt written to ${file}`);
 
-    log.info(`${this.identity?.name ?? '?'} sending via ${file}`);
-    await this.tmux.send(this.paneId, `exec sh '${script}'`);
+    await this.tmux.send(this.paneId,
+      `Read the complete task instructions from ${file} and execute them. Follow every instruction precisely.`
+    );
   }
 }
 
@@ -203,8 +248,12 @@ function rulesFlags(denied) {
  * Build the codex CLI command string.
  *
  * Flags:
- * - `--full-auto`: auto-approve all tool usage in sandbox
- * - `--skip-git-repo-check`: agent temp dirs may not be git repos
+ * - `-a never`: disable approval prompts for unattended operation.
+ *   `--full-auto` maps to `-a on-request` which still allows the
+ *   model to trigger interactive approval prompts, blocking the
+ *   agent in tmux with no human to respond.
+ * - `-s workspace-write`: sandbox to workspace write access only
+ * - `--no-alt-screen`: inline TUI mode for tmux capture compatibility
  * - `-C ${cwd}`: set the working directory for codex
  * - `-c mcp_servers.loreli.*`: inject loreli MCP server config
  * - `-c rules.prefix_rules`: inject command deny rules
@@ -216,5 +265,5 @@ function rulesFlags(denied) {
  * @returns {string} CLI command string.
  */
 function buildCommand(model, cwd, context, denied = []) {
-  return `codex exec --model ${model} --full-auto --skip-git-repo-check -C '${cwd}'${mcpFlags(context)}${rulesFlags(denied)}`;
+  return `codex --model ${model} -a never -s workspace-write --no-alt-screen -C '${cwd}'${mcpFlags(context)}${rulesFlags(denied)}`;
 }

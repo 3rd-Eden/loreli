@@ -28,7 +28,7 @@ The result: every PR that reaches the reviewer contains whatever the action agen
 ### Action dispatch flow (`packages/action/src/index.js`)
 
 - `work()` and `_dispatch()` claim issues, render prompts, and send to agents
-- `relay()` handles one-shot agents: waits for exit, auto-commits, creates PR
+- `relay()` handles agent completion: waits for exit, auto-commits, creates PR
 - Neither path runs any validation before the PR is created
 
 ### Review flow (`packages/review/src/index.js`)
@@ -45,7 +45,7 @@ Each review round requires:
 2. Reviewer analysis (reads diff, writes review — tokens + time)
 3. Forward relay (orchestrator detects review, renders action prompt)
 4. Action agent rework (reads feedback, modifies code — tokens + time)
-5. One-shot relay (commit, push) or interactive push
+5. Agent completion (commit, push)
 6. Reviewer re-dispatch (render prompt again, send to reviewer)
 
 For issues that would be caught by running `npm test`, this entire cycle is waste.
@@ -64,7 +64,7 @@ For issues that would be caught by running `npm test`, this entire cycle is wast
 
 6. **R6: No blocking on unconfigured repos** — Repositories without a `validate` key in `loreli.yml` must continue to work exactly as today. The self-review gate is opt-in.
 
-7. **R7: One-shot compatibility** — The relay path in `packages/action/src/index.js` (which auto-commits for Codex agents) must also respect the validation gate. If validation fails during relay, the relay should not create a PR.
+7. **R7: Relay path compatibility** — The relay path in `packages/action/src/index.js` (which auto-commits when agents complete) must also respect the validation gate. If validation fails during relay, the relay should not create a PR.
 
 ## Design Constraints
 

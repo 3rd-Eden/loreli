@@ -307,10 +307,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       const workflow = new PlannerWorkflow(orch, hub);
       workflow.categoryId = 'cat-123';
 
-      // One-shot agents can only handle one prompt at a time.
-      // Dispatching multiple discussions calls send() for each, but
-      // Codex's send() kills the previous pane, so only the last
-      // prompt is actually processed. The fix: dispatch one per tick.
+      // Dispatch one discussion per tick to avoid overwriting prompts.
       const first = await workflow.review('owner/repo');
       assert.equal(first.discussions, 1,
         'should dispatch exactly 1 discussion per tick to avoid overwriting prompts');
@@ -494,8 +491,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       const second = await workflow.review('owner/repo');
 
       // Reviewer must NOT be dispatched for #11 — it should stay
-      // committed to #10's review/revision cycle. Dispatching for #11
-      // would kill the one-shot reviewer's pane (destructive ping-pong).
+      // committed to #10's review/revision cycle.
       assert.equal(second.discussions, 0,
         'reviewer must NOT be dispatched for a different discussion while committed to #10');
 
@@ -561,7 +557,6 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.equal(second.discussions, 1, 'second tick dispatches 1 discussion');
 
       // Simulate reviewer dying without finishing #11.
-      // This happens when oneshot agents handle only some dispatched work.
       await orch.kill(reviewer.identity.name);
 
       // With no active reviewer, stale in-flight entries must be cleared
@@ -839,10 +834,6 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         hub, identityRegistry: registry,
         backendRegistry: backends, storage, config
       });
-      // Wire a sample function that classifies #5 as a blocker
-      orch.sample = async function sample() {
-        return JSON.stringify({ blockers: [5], references: [] });
-      };
 
       const planner = await createAgent(backends, registry, 'planner');
       await orch.spawn(planner);
@@ -888,10 +879,6 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         hub, identityRegistry: registry,
         backendRegistry: backends, storage, config
       });
-      // LLM classifies #3 as informational, not a blocker
-      orch.sample = async function sample() {
-        return JSON.stringify({ blockers: [], references: [3] });
-      };
 
       const planner = await createAgent(backends, registry, 'planner');
       await orch.spawn(planner);
@@ -910,7 +897,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       await orch.kill(planner.identity.name);
     });
 
-    it('falls back to no blockers when sampling unavailable', async function fallbackNoSampling(t) {
+    it('proceeds with revision when comment has no blocker signals', async function noBlockerSignals(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = {
@@ -921,7 +908,7 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
           id: 'd1', number: 10, title: 'Plan', body: 'x',
           labels: ['loreli:changes-requested'], closed: false,
           comments: [
-            { id: 'c1', body: 'This depends on #5 being resolved.', author: 'rev', created: '2026-01-01' }
+            { id: 'c1', body: 'See #5 for additional context.', author: 'rev', created: '2026-01-01' }
           ]
         }),
         issue: async () => { throw new Error('not found'); }
@@ -932,7 +919,6 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         hub, identityRegistry: registry,
         backendRegistry: backends, storage, config
       });
-      // No sample() method — sampling unavailable
 
       const planner = await createAgent(backends, registry, 'planner');
       await orch.spawn(planner);
@@ -942,11 +928,11 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       const result = await workflow.revise('owner/repo');
 
-      // Without sampling, blocker detection is skipped — proceeds with normal revision
+      // Comment "See #5 for context" has no blocker signals — heuristic classifies as reference, proceeds with revision
       assert.equal(result.length, 1,
-        'should dispatch planner normally when sampling unavailable');
+        'should dispatch planner normally when comment has no blocker signals');
       assert.ok(!workflow._blocked.has(10),
-        'should NOT block without LLM classification');
+        'should NOT block when comment has no blocker signals');
 
       await orch.kill(planner.identity.name);
     });
@@ -977,9 +963,6 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         hub, identityRegistry: registry,
         backendRegistry: backends, storage, config
       });
-      orch.sample = async function sample() {
-        return JSON.stringify({ blockers: [5], references: [] });
-      };
 
       const planner = await createAgent(backends, registry, 'planner');
       await orch.spawn(planner);

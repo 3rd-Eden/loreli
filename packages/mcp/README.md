@@ -147,10 +147,6 @@ stateDiagram-v2
     Merged --> [*]
 ```
 
-### One-Shot Relay
-
-For one-shot backends (Codex), the orchestrator captures the agent's terminal output after it exits and posts it as a GitHub comment. Output longer than 12,000 characters is truncated. ANSI escape codes are stripped.
-
 ### Stall Detection (Escalation Tiers)
 
 The orchestrator monitors agents for inactivity with three escalation tiers:

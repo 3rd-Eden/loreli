@@ -23,11 +23,10 @@ The reactor tick pipeline runs handlers in order: **unblock → revise → revie
 
 ### Blocker Detection
 
-When `revise()` processes a `changes-requested` discussion, it scans comments for `#N` issue references and uses LLM-powered classification (via `orchestrator.sample()`) to distinguish dependency blockers from informational references:
+When `revise()` processes a `changes-requested` discussion, it scans comments for `#N` issue references and uses keyword-based heuristics (via `knowledge.classifyRefs()`) to distinguish dependency blockers from informational references. No LLM dependency.
 
 - **Blockers** (e.g., "depends on #5 being merged") — verified against `hub.issue()`. If open, the discussion is parked with `loreli:blocked`.
 - **Informational** (e.g., "see #3 for prior art") — ignored, normal revision continues.
-- **Graceful fallback** — when sampling is unavailable, no blocker detection occurs and the tiebreaker/safety-net path handles stuck discussions.
 
 The `unblock()` handler checks blocked discussions every tick. When all blockers resolve, it removes both labels so the discussion re-enters review fresh.
 

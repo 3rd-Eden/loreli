@@ -54,7 +54,6 @@ export class CliAgent extends Agent {
    * @param {string} opts.cwd - Working directory.
    * @param {string} opts.command - CLI command to execute in the pane.
    * @param {string} [opts.session='loreli'] - Tmux session name.
-   * @param {boolean} [opts.oneshot=false] - Whether this is a one-shot backend.
    */
   constructor(opts) {
     super(opts);
@@ -64,9 +63,6 @@ export class CliAgent extends Agent {
 
     /** @type {string} Tmux session name. */
     this.session = opts.session ?? 'loreli';
-
-    /** @type {boolean} Whether this is a one-shot backend. */
-    this.oneshot = opts.oneshot ?? false;
 
     /** @type {Tmux} Tmux instance. */
     this.tmux = new Tmux();
@@ -87,27 +83,16 @@ export class CliAgent extends Agent {
    *  2. If the session already exists, add a new window
    *  3. Transition to `spawned` state
    *
-   * Backends that need custom behavior (e.g. Codex one-shot, Claude
-   * dialog navigation) override this method but follow the same pattern
-   * via {@link CliAgent#_launch}.
+   * Backends that need custom behavior (e.g. Claude dialog navigation,
+   * Codex readiness detection) override this method but follow the
+   * same pattern via {@link CliAgent#_launch}.
    *
    * @returns {Promise<void>}
    */
   async spawn() {
     const cmd = this._shell(`exec ${this.command}`);
-
-    if (this.oneshot) {
-      // One-shot backends exit quickly. Setting remain-on-exit after
-      // launch is a race — the pane can be destroyed before the option
-      // takes effect. Instead, create a bare shell, set remain-on-exit,
-      // then send the command. This guarantees the pane survives exit.
-      this.paneId = await this._launch('/bin/sh');
-      await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
-      await this.tmux.send(this.paneId, cmd);
-    } else {
-      this.paneId = await this._launch(cmd);
-      await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
-    }
+    this.paneId = await this._launch(cmd);
+    await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
 
     log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
     this.transition('spawned');
@@ -208,8 +193,6 @@ export class CliAgent extends Agent {
       } catch { /* session may already be gone (tmux auto-destroyed it) */ }
     }
 
-    // Idempotent: skip transition when already dormant so kill() can
-    // safely call stop() on agents that went dormant via relay().
     if (this.state !== 'dormant') this.transition('dormant');
   }
 }

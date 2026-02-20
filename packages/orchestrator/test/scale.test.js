@@ -60,10 +60,10 @@ function setup(opts = {}) {
   const backends = new BackendRegistry();
 
   // Register a fake backend so discover() + forProvider() don't throw
-  backends.backends.set('fake-yin', { cls: null, provider: 'anthropic', type: 'interactive' });
-  backends.backends.set('fake-yang', { cls: null, provider: 'openai', type: 'one-shot' });
-  backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake', type: 'interactive' });
-  backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake', type: 'one-shot' });
+  backends.backends.set('fake-yin', { cls: null, provider: 'anthropic' });
+  backends.backends.set('fake-yang', { cls: null, provider: 'openai' });
+  backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake' });
+  backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake' });
 
   const orch = new Orchestrator({
     hub: opts.hub ?? stubHub(),
@@ -157,7 +157,7 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
         config: { scaling: { maxAgents: 2, maxPerTick: 10, cooldown: 0 } }
       });
 
-      // 2 agents but one is dormant (one-shot codex that exited)
+      // 2 agents but one is dormant
       orch.agents.set('live-1', { identity: { name: 'live-1' }, role: 'action', state: 'working' });
       orch.agents.set('dead-1', { identity: { name: 'dead-1' }, role: 'risk', state: 'dormant' });
 
@@ -333,8 +333,8 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       config.merge({ scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } });
       const registry = new Registry();
       const backends = new BackendRegistry();
-      backends.backends.set('fake', { cls: null, provider: 'anthropic', type: 'interactive' });
-      backends.discovered.set('fake', { name: 'fake', provider: 'anthropic', binary: 'fake', type: 'interactive' });
+      backends.backends.set('fake', { cls: null, provider: 'anthropic' });
+      backends.discovered.set('fake', { name: 'fake', provider: 'anthropic', binary: 'fake' });
 
       const orch = new Orchestrator({
         hub: stubHub(),
@@ -406,8 +406,8 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       config.merge({ scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } });
       const registry = new Registry();
       const backends = new BackendRegistry();
-      backends.backends.set('fake-yang', { cls: null, provider: 'openai', type: 'one-shot' });
-      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake', type: 'one-shot' });
+      backends.backends.set('fake-yang', { cls: null, provider: 'openai' });
+      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake' });
       backends.discover = async function noop() {};
 
       const orch = new Orchestrator({
@@ -445,8 +445,8 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       config.merge({ scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } });
       const registry = new Registry();
       const backends = new BackendRegistry();
-      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic', type: 'interactive' });
-      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake', type: 'interactive' });
+      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic' });
+      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake' });
       backends.discover = async function noop() {};
 
       const orch = new Orchestrator({
@@ -513,12 +513,12 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       const registry = new Registry();
       const backends = new BackendRegistry();
 
-      backends.backends.set('fake-yang', { cls: null, provider: 'openai', type: 'one-shot' });
-      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic', type: 'interactive' });
-      backends.backends.set('fake-cursor', { cls: null, provider: 'multi', type: 'interactive' });
-      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake', type: 'one-shot' });
-      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake', type: 'interactive' });
-      backends.discovered.set('fake-cursor', { name: 'fake-cursor', provider: 'multi', binary: 'fake', type: 'interactive' });
+      backends.backends.set('fake-yang', { cls: null, provider: 'openai' });
+      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic' });
+      backends.backends.set('fake-cursor', { cls: null, provider: 'multi' });
+      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake' });
+      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake' });
+      backends.discovered.set('fake-cursor', { name: 'fake-cursor', provider: 'multi', binary: 'fake' });
       backends.discover = async function noop() {};
 
       const orch = new Orchestrator({
@@ -564,10 +564,10 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       const backends = new BackendRegistry();
 
       // Only yang backend, no cursor
-      backends.backends.set('fake-yang', { cls: null, provider: 'openai', type: 'one-shot' });
-      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic', type: 'interactive' });
-      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake', type: 'one-shot' });
-      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake', type: 'interactive' });
+      backends.backends.set('fake-yang', { cls: null, provider: 'openai' });
+      backends.backends.set('fake-yin', { cls: null, provider: 'anthropic' });
+      backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake' });
+      backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake' });
       backends.discover = async function noop() {};
 
       const orch = new Orchestrator({

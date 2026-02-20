@@ -28,7 +28,7 @@ Every workflow package holds critical coordination state in instance variables t
 
 **ActionWorkflow** (`packages/action/src/index.js`, lines 43-52):
 - `_dispatching` — Boolean guard preventing overlapping dispatch runs
-- `_relaying` — Set of agent names currently in an active one-shot relay
+- `_relaying` — Set of agent names currently in an active relay
 
 **PlannerWorkflow** (`packages/planner/src/index.js`):
 - `_reviewing` — Current reviewer identity lock
@@ -42,7 +42,7 @@ The only retry in the system is hub-level HTTP 429 backoff (3 attempts in `packa
 
 - **Agent spawn** (`packages/orchestrator/src/index.js` line 108): error propagates, comprehensive rollback of completed steps, but no retry of the spawn itself.
 - **Issue claim** (`packages/action/src/index.js` line 229): `scoped.comment()` failure propagates to `_dispatch()` catch block, logged, no retry.
-- **One-shot relay** (`packages/action/src/index.js` line 200): 15-minute timeout posts partial output as a comment, no retry of the relay or PR creation.
+- **Relay** (`packages/action/src/index.js` line 200): 15-minute timeout posts partial output as a comment, no retry of the relay or PR creation.
 - **PR creation** (`packages/action/src/index.js`): `scoped.propose()` failure is logged, relay continues without a PR.
 - **Merge** (`packages/review/src/index.js` lines 571-593): 405 (not mergeable) or 409 (conflict) permanently removes the PR from `_watched` and adds it to `_completed` — the PR is abandoned with a "needs human attention" comment. There is no "fix conflict and retry" path.
 

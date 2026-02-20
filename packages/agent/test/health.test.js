@@ -87,10 +87,10 @@ describe('BackendRegistry', function registryHealthSuite() {
 
   describe('#forProvider() with degradation fallback', function fallbackSuite() {
     beforeEach(function setupBackends() {
-      reg.discovered.set('codex', { name: 'codex', provider: 'openai', type: 'one-shot', binary: 'codex' });
-      reg.discovered.set('cursor', { name: 'cursor', provider: 'multi', type: 'interactive', binary: 'cursor-agent' });
-      reg.backends.set('codex', { cls: null, provider: 'openai', type: 'one-shot' });
-      reg.backends.set('cursor', { cls: null, provider: 'multi', type: 'interactive' });
+      reg.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+      reg.discovered.set('cursor', { name: 'cursor', provider: 'multi', binary: 'cursor-agent' });
+      reg.backends.set('codex', { cls: null, provider: 'openai' });
+      reg.backends.set('cursor', { cls: null, provider: 'multi' });
     });
 
     it('returns native backend when healthy', function healthyNative() {

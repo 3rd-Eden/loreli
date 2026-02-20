@@ -165,7 +165,7 @@ mechanical rule that can be verified by scanning code.
 
 ## Open Questions
 
-1. **Gardener backend**: Should the gardener use a specific backend (one-shot Codex is well-suited for small focused fixes) or be configurable like other roles?
+1. **Gardener backend**: Should the gardener use a specific backend (Codex is well-suited for small focused fixes) or be configurable like other roles?
 
 2. **Golden principles format**: Should principles be plain markdown checkboxes (human-readable) or structured YAML/JSON (machine-parseable)? Checkboxes are simpler to author; structured data enables programmatic scanning.
 
