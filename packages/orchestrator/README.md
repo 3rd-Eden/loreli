@@ -154,6 +154,22 @@ This serves as the safety net for agents that become stuck despite the autonomou
 
 Stop the stall detection interval.
 
+### Death Snapshots
+
+#### `orchestrator.snapshot(name, agent)` -> Promise\<void\>
+
+Capture a dying agent's terminal output and persist it to `~/.loreli/sessions/<sessionId>/logs/<name>.death.log`. Called automatically before `agent.stop()` in all exit paths (`reconcile`, `kill`, `shutdown`) so diagnostic output is never lost.
+
+Requires `remain-on-exit` on the agent's tmux pane — interactive agents (`CliAgent.spawn()`) set this automatically so the pane survives after the process exits, preserving output for capture.
+
+Non-fatal: silently skips when session or storage is unavailable, or when pane capture fails. Death snapshots are subject to the same session cleanup lifecycle as other session data — `Storage.prune()` removes them when the session expires.
+
+```
+~/.loreli/sessions/<sessionId>/logs/
+  optimus-0.death.log     # captured terminal output at time of death
+  megatron-0.death.log
+```
+
 ### Events
 
 | Event | Payload | When |
@@ -161,6 +177,7 @@ Stop the stall detection interval.
 | `spawned` | `{ name, role, provider }` | Agent successfully spawned |
 | `removed` | `{ name, reason }` | Agent shut down or killed |
 | `stall` | `{ name, elapsed, severity }` | Stall threshold exceeded |
+| `rapid-death` | `{ name, backend, reason? }` | Agent died within seconds of spawn |
 
 Role packages subscribe to these events via their `events()` method on the Workflow base class. The orchestrator itself never posts GitHub comments or claims issues — that's the role packages' responsibility.
 

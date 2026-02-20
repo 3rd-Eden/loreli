@@ -337,6 +337,20 @@ sequenceDiagram
 
 **Planning** is an explicit step — call `start_planning(objective)` with planner agents to create plan discussions. Plans are reviewed, revised, and promoted to issues, which then enter the reactive dispatch loop above.
 
+## Agent Death Snapshots
+
+When an agent's process exits — whether from completion, crash, or forced kill — Loreli captures the terminal output before destroying the tmux pane. These snapshots are written to the session's log directory:
+
+```
+~/.loreli/sessions/<sessionId>/logs/
+  optimus-0.death.log
+  megatron-0.death.log
+```
+
+All interactive agents have `remain-on-exit` set on their tmux pane automatically, so output survives after the process exits. The orchestrator calls `snapshot()` before `agent.stop()` in every exit path (`reconcile`, `kill`, `shutdown`).
+
+Death snapshots are cleaned up by `Storage.prune()` alongside other session data when the session expires (default: 12 hours, configurable via `cleanup.retention`).
+
 ## Agent Backends
 
 Loreli supports multiple agent backends. The `BackendRegistry` auto-discovers which are available at startup.
