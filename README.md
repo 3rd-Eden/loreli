@@ -366,7 +366,7 @@ reviewers: []              # GitHub usernames; empty = auto-merge
 merge:
   method: squash           # squash | merge | rebase
   hitl: false              # false = auto-merge, true = human reviewers
-  base: main
+  base: loreli             # agents PR against this branch, not main
 model: balanced            # fast | balanced | powerful
 labels:
   track: true              # enable provider/model label tracking
@@ -403,6 +403,32 @@ flowchart LR
 ```
 
 See [packages/config/README.md](packages/config/README.md) for the full schema and API reference.
+
+## Branch Isolation
+
+Loreli supports redirecting all agent work to a dedicated branch, keeping `main` untouched until a human is ready to promote.
+
+```
+main ─────────────────────────────────────── human review ──▶ main
+  │                                                  ▲
+  └──▶ loreli ──▶ agent PRs merge here ──────────────┘
+         │            ▲         ▲
+         ├── agent-0/issue-1 ───┘         (auto-merge)
+         └── agent-1/issue-2 ───┘         (auto-merge)
+```
+
+Set `merge.base` in `loreli.yml` to enable:
+
+```yaml
+merge:
+  base: loreli   # agents PR against this branch, not main
+```
+
+The scaffolding template already defaults to `loreli`. Repositories that omit `merge.base` or explicitly set it to `main` retain the current behavior — agents PR directly against `main`.
+
+When enabled, the setting flows through every system boundary: workspace resets branch from `origin/loreli` instead of `origin/main`, action agents open PRs targeting `loreli`, reviewer workspaces sync `loreli` alongside the PR head, and the relay auto-PR path uses the configured base. A single human-created PR from `loreli → main` rolls up all agent work for final review.
+
+See [packages/config/README.md](packages/config/README.md#configurable-base-branch) for the full technical details including resolution order and affected code paths.
 
 ## Custom Prompt Extensions
 
