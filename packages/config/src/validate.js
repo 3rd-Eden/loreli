@@ -2,8 +2,7 @@
  * Input validation utilities for tool arguments.
  *
  * Provides strict validation for user-facing inputs before any side effects
- * occur. Mirrors the aggressive validation pattern from claude-code-teams-mcp
- * (name regex, length limits, reserved names, enum checks).
+ * occur. Enforces name regex, length limits, reserved names, and enum checks.
  *
  * All validators throw descriptive errors on invalid input.
  */

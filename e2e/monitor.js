@@ -140,10 +140,8 @@ async function* tail(path, offset, signal) {
  * @returns {Promise<string|null>} Path to the terminal file.
  */
 async function detect() {
-  const base = join(
-    homedir(), '.cursor', 'projects',
-    'Volumes-Projects-gdcorp-ux-research-mcp-loreli', 'terminals'
-  );
+  const slug = process.cwd().replace(/\//g, '-').replace(/^-/, '');
+  const base = join(homedir(), '.cursor', 'projects', slug, 'terminals');
 
   if (!existsSync(base)) return null;
 

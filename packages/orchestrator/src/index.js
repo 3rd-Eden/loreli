@@ -194,8 +194,8 @@ export class Orchestrator extends EventEmitter {
    * Spawn and register an agent with comprehensive rollback.
    *
    * Tracks each step of the spawn process and undoes them in reverse
-   * order on failure. Mirrors claude-code-teams-mcp's rollback pattern
-   * where each completed step is tracked and unwound individually.
+   * order on failure. Each completed step is tracked and unwound
+   * individually on error.
    *
    * @param {object} agent - Agent instance.
    * @returns {Promise<void>}

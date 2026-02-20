@@ -13,8 +13,7 @@ export const STATES = new Set([
  * Each key is a current state, and the value is a Set of states
  * it can transition to. Transitions not in this map are rejected.
  *
- * Inspired by claude-code-teams-mcp's `_STATUS_ORDER` pattern, but
- * using an explicit graph instead of linear ordering because agent
+ * Uses an explicit graph instead of linear ordering because agent
  * states have branching paths (e.g. working -> awaiting_hitl vs
  * working -> dormant).
  *

@@ -15,11 +15,12 @@ import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
 
 /**
- * Default test repository. Overridable via LORELI_TEST_REPO env var.
+ * Test repository — set via LORELI_TEST_REPO env var.
+ * No default is provided to avoid leaking org-specific names.
  *
- * @type {string}
+ * @type {string|undefined}
  */
-export const TEST_REPO = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/loreli-agents';
+export const TEST_REPO = process.env.LORELI_TEST_REPO;
 
 /**
  * Tmux session name used by all test agents. Isolated from the
@@ -73,6 +74,20 @@ export async function ensureTestLabels(hub, repo) {
 export function skipWithoutToken(t) {
   if (!process.env.GITHUB_TOKEN) {
     t.skip('GITHUB_TOKEN not set');
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Skip guard — call at the start of tests that need a test repo.
+ *
+ * @param {object} t - Test context with skip().
+ * @returns {boolean} True if the test should be skipped.
+ */
+export function skipWithoutTestRepo(t) {
+  if (!TEST_REPO) {
+    t.skip('LORELI_TEST_REPO not set');
     return true;
   }
   return false;

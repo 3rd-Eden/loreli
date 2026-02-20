@@ -835,7 +835,7 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(a instanceof Agent);
     });
 
-    it('resolves model alias to GoCaaS identifier', function resolvesModel() {
+    it('resolves model alias to provider identifier', function resolvesModel() {
       const a = new ClaudeBackend({
         identity: identity('claude', 1), role: 'action', cwd: '/tmp', model: 'fast'
       });
@@ -1238,7 +1238,7 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(a instanceof Agent);
     });
 
-    it('resolves model alias to GoCaaS identifier', function resolvesModel() {
+    it('resolves model alias to provider identifier', function resolvesModel() {
       const a = new CodexBackend({
         identity: identity('codex', 1), role: 'action', cwd: '/tmp', model: 'fast'
       });

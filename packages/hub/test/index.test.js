@@ -11,7 +11,7 @@ import { Cleanup, testIdentity, ensureTestLabels } from './helpers.js';
  *
  * Override via LORELI_TEST_REPO env var.
  */
-const TEST_REPO = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/loreli-agents';
+const TEST_REPO = process.env.LORELI_TEST_REPO;
 
 describe('loreli/hub', function loreliHub() {
   describe('BaseHub', function baseHub() {
@@ -129,8 +129,8 @@ describe('loreli/hub', function loreliHub() {
 
     it('parses owner/repo strings correctly', function parsesRepo() {
       const h = new GitHubHub({ token: 'test' });
-      const [owner, repo] = h.parse('godaddy/loreli');
-      assert.equal(owner, 'godaddy');
+      const [owner, repo] = h.parse('acme/loreli');
+      assert.equal(owner, 'acme');
       assert.equal(repo, 'loreli');
     });
 
@@ -140,11 +140,11 @@ describe('loreli/hub', function loreliHub() {
 
   // ──────────────────────────────────────────────────────────
   // Real GitHub API integration tests
-  // Tests against akazemier-godaddy/loreli-agents
-  // Skips gracefully when GITHUB_TOKEN is absent.
+  // Tests against the LORELI_TEST_REPO repository.
+  // Skips gracefully when GITHUB_TOKEN or LORELI_TEST_REPO is absent.
   // ──────────────────────────────────────────────────────────
 
-  describe('GitHubHub integration', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set' }, function gitHubIntegration() {
+  describe('GitHubHub integration', { skip: (!process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set') || (!TEST_REPO && 'LORELI_TEST_REPO not set') }, function gitHubIntegration() {
     /** @type {GitHubHub} Unscoped hub for read-only / infrastructure ops. */
     let h;
     /** @type {ReturnType<GitHubHub['as']>} Scoped hub for content-producing ops. */
@@ -790,7 +790,8 @@ describe('loreli/hub', function loreliHub() {
         });
         cleanup.issues.push(issue.number);
         // This should not throw — we assign ourselves
-        await h.assign(TEST_REPO, issue.number, ['akazemier-godaddy']);
+        const [owner] = h.parse(TEST_REPO);
+        await h.assign(TEST_REPO, issue.number, [owner]);
       });
     });
 

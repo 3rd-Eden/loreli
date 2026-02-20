@@ -10,7 +10,7 @@ End-to-end acceptance tests that validate the full autonomous Loreli workflow �
 - `claude` on PATH (Anthropic CLI) — used for planner agents
 - `codex` on PATH (OpenAI CLI) — used for action agents
 - `tmux` installed — agent panes run inside tmux sessions
-- A dedicated test repository (default: `akazemier-godaddy/loreli-agents`)
+- `LORELI_TEST_REPO` — a dedicated test repository in `owner/name` format
 - GitHub Discussions enabled on the test repo with a "Loreli" category
 
 Override the test repository via `LORELI_TEST_REPO` environment variable.

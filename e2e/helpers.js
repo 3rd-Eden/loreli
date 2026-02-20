@@ -55,7 +55,7 @@ export const CLEANUP_TIMEOUT = 35 * 60 * 1000;
 export const POLL_INTERVAL = 30 * 1000;
 
 /** Test repository — overridable via LORELI_TEST_REPO env var. */
-export const TEST_REPO = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/loreli-agents';
+export const TEST_REPO = process.env.LORELI_TEST_REPO;
 
 // ── Poll ────────────────────────────────────────────────
 

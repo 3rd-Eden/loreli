@@ -1,9 +1,8 @@
 /**
  * Tests for the input validation module (loreli/config validate).
  *
- * Exercises all validators with valid, invalid, and edge-case inputs.
- * Mirrors claude-code-teams-mcp's stress test patterns: empty strings,
- * special characters, long names, unicode, reserved words.
+ * Exercises all validators with valid, invalid, and edge-case inputs:
+ * empty strings, special characters, long names, unicode, reserved words.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';

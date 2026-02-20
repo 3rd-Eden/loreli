@@ -439,7 +439,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       cleanup.branches.push(branchName);
 
       const config = new Config();
-      config.merge({ reviewers: ['akazemier-godaddy'] });
+      config.merge({ reviewers: ['test-reviewer'] });
 
       const orch = new Orchestrator({
         hub: rawHub, identityRegistry: registry,

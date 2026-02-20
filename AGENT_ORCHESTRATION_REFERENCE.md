@@ -1,12 +1,12 @@
 # Agent Messaging, Lifecycle, and Orchestration — Implementation Reference
 
-Extracted from `agentic-coder-teams-mcp` (fork, 17 backends) and `claude-code-teams-mcp` (upstream). Use as reference for building a similar system in Node.js.
+Patterns and techniques observed in prior multi-agent MCP systems. Use as reference for building a similar system in Node.js.
 
 ---
 
 ## 1. Progressive Tool Disclosure
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py`  
 **Lines:** 33–35, 91, 106, 125, 129, 141, 154, 279
 
@@ -40,7 +40,7 @@ async def spawn_teammate_tool(...):
 
 ## 2. Shutdown Protocol
 
-**Repo:** Both (models in fork; full flow in upstream)  
+**Source:** Multiple prior implementations  
 **Files:**  
 - `src/claude_teams/models.py` (ShutdownRequest, ShutdownApproved)  
 - `src/claude_teams/messaging.py` (send_shutdown_request)  
@@ -60,7 +60,7 @@ def send_shutdown_request(team_name, recipient, reason="", base_dir=None) -> str
     return request_id
 ```
 
-**Response — `models.py` lines 157–176 (fork):**
+**Response — `models.py` lines 157–176:**
 ```python
 class ShutdownRequest(BaseModel):
     type: Literal["shutdown_request"] = "shutdown_request"
@@ -79,7 +79,7 @@ class ShutdownApproved(BaseModel):
     process_handle: str = ""
 ```
 
-**Cleanup — upstream `server.py` lines 871–886:**
+**Cleanup — `server.py` lines 871–886:**
 ```python
 def process_shutdown_approved(team_name: str, agent_name: str, ctx: Context) -> dict:
     if agent_name == "team-lead":
@@ -92,14 +92,14 @@ def process_shutdown_approved(team_name: str, agent_name: str, ctx: Context) -> 
     return {"success": True, "message": f"{agent_name} removed from team."}
 ```
 
-**Pattern:** Lead sends `shutdown_request` via inbox; agent replies with `shutdown_response` (approve=true → ShutdownApproved, approve=false → plain message). Lead calls `process_shutdown_approved` after confirming in inbox. Upstream kills tmux pane; fork only removes from config (agent expected to exit on its own).
+**Pattern:** Lead sends `shutdown_request` via inbox; agent replies with `shutdown_response` (approve=true → ShutdownApproved, approve=false → plain message). Lead calls `process_shutdown_approved` after confirming in inbox. One approach kills the tmux pane; an alternative only removes from config (agent expected to exit on its own).
 
 ---
 
 ## 3. Message Types and Structured Messaging
 
-**Repo:** Both  
-**File:** `src/claude_teams/server.py` (fork lines 308–371), `src/claude_teams/models.py`
+**Source:** Prior art  
+**File:** `src/claude_teams/server.py` (lines 308–371), `src/claude_teams/models.py`
 
 **Types in `send_message` tool:**
 - `message` — direct (recipient, content, summary)
@@ -120,7 +120,7 @@ def process_shutdown_approved(team_name: str, agent_name: str, ctx: Context) -> 
 
 ## 4. Task/Issue Model
 
-**Repo:** Both  
+**Source:** Prior art  
 **File:** `src/claude_teams/models.py` (lines 112–124), `src/claude_teams/tasks.py`
 
 ```python
@@ -154,7 +154,7 @@ def create_task(team_name, subject, description, active_form="", metadata=None, 
 
 ## 5. Task Dependency Management (blocks / blocked_by, Cycle Detection)
 
-**Repo:** Both  
+**Source:** Prior art  
 **File:** `src/claude_teams/tasks.py` lines 30–66, 157–197, 284–313
 
 **Cycle detection — BFS from blocker through blocked_by:**
@@ -189,12 +189,12 @@ def _link_dependency(task, task_id, dep_ids, forward_field, inverse_field, team_
 
 ## 6. Agent Identity/Naming
 
-**Repo:** Both  
+**Source:** Prior art  
 **Files:** `src/claude_teams/spawner.py`, `src/claude_teams/teams.py`, `src/claude_teams/server.py`
 
 **Identity format:** `{name}@{team_name}` (e.g. `worker@my-team`)
 
-**Validation — `server.py` lines 193–200 (fork):**
+**Validation — `server.py` lines 193–200:**
 ```python
 if not _VALID_NAME_RE.match(name):
     raise ToolError("Invalid agent name. Use only letters, numbers, hyphens, underscores.")
@@ -210,7 +210,7 @@ if name == "team-lead":
 
 ## 7. Color Assignment
 
-**Repo:** Both  
+**Source:** Prior art  
 **File:** `src/claude_teams/models.py` (lines 19–28), `src/claude_teams/spawner.py` (lines 33–45)
 
 ```python
@@ -231,7 +231,7 @@ def assign_color(team_name: str, base_dir: Path | None = None) -> str:
 
 ## 8. Prompt Wrapping
 
-**Repo:** Upstream (OpenCode)  
+**Source:** Prior art (OpenCode)  
 **File:** `src/claude_teams/spawner.py` lines 16–32
 
 ```python
@@ -251,7 +251,7 @@ Start by reading your inbox for instructions.
 {prompt}"""
 ```
 
-**Direct messages — upstream `server.py` lines 361–369:**
+**Direct messages — `server.py` lines 361–369:**
 ```python
 def _content_metadata(content: str, sender: str) -> str:
     return (
@@ -269,7 +269,7 @@ def _content_metadata(content: str, sender: str) -> str:
 
 ## 9. MCP Server Setup (FastMCP)
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 83–91
 
 ```python
@@ -290,7 +290,7 @@ mcp.enable(tags={_TAG_BOOTSTRAP}, only=True, components={"tool"})
 
 ## 10. Health Check Implementation
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/backends/base.py` lines 441–470
 
 ```python
@@ -318,8 +318,8 @@ def health_check(self, handle: str) -> HealthStatus:
 
 ## 11. Inbox Message Format
 
-**Repo:** Both  
-**File:** `src/claude_teams/models.py` (fork lines 126–135)
+**Source:** Prior art  
+**File:** `src/claude_teams/models.py` (lines 126–135)
 
 ```python
 class InboxMessage(BaseModel):
@@ -351,7 +351,7 @@ class InboxMessage(BaseModel):
 
 ## 12. File Locking for Concurrent Access
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/filelock.py`
 
 ```python
@@ -378,6 +378,6 @@ with file_lock(lock_path):
     path.write_text(json.dumps(serialized))
 ```
 
-**Upstream:** Uses `filelock.FileLock` (third-party) instead of raw `fcntl`.
+**Alternative:** Uses `filelock.FileLock` (third-party) instead of raw `fcntl`.
 
 **Pattern:** Per-directory `.lock` file (e.g. `inboxes/.lock`). Exclusive lock for read-modify-write. Tasks use `tasks/<team>/.lock`.

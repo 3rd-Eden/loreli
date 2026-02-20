@@ -342,7 +342,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       cleanup.issues.push(issue.number);
 
       const config = await createConfig(hub, {
-        reviewers: ['akazemier-godaddy']
+        reviewers: ['test-reviewer']
       });
 
       const orch = new Orchestrator({

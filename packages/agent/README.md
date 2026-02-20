@@ -383,7 +383,7 @@ Loreli provides human-friendly model aliases that resolve to backend-specific an
 
 The `resolve()` function takes an alias, backend name, provider, and optional `config` parameter. It looks up `config.get('backends.{backend}.models.{alias}.{provider}')` first, then falls through to built-in defaults from `defaults.js`. Exact model strings (not matching any alias) are returned unchanged.
 
-The following example demonstrates basic alias resolution using built-in defaults. Each backend has its own model mappings — the claude backend resolves to GoCaaS IDs, while the cursor backend resolves to cursor-agent short names:
+The following example demonstrates basic alias resolution using built-in defaults. Each backend has its own model mappings — the claude backend resolves to provider-specific model IDs, while the cursor backend resolves to cursor-agent short names:
 
 ```js
 import { models } from 'loreli/agent';
@@ -417,7 +417,7 @@ models.resolve('balanced', 'codex', 'openai', config);  // 'gpt-5.1-codex' (fall
 
 #### Default Model Mappings
 
-**Claude backend** (GoCaaS proxy IDs):
+**Claude backend** (Anthropic model IDs):
 
 | Alias | Anthropic |
 |-------|-----------|
@@ -425,7 +425,7 @@ models.resolve('balanced', 'codex', 'openai', config);  // 'gpt-5.1-codex' (fall
 | `balanced` | `claude-sonnet-4-5-20250929` |
 | `powerful` | `claude-opus-4-5-20251101` |
 
-**Codex backend** (GoCaaS proxy IDs):
+**Codex backend** (OpenAI model IDs):
 
 | Alias | OpenAI |
 |-------|--------|

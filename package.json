@@ -38,9 +38,23 @@
     "mustache": "^4.2.0",
     "secretlint": "^11.3.1"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loreli-dev/loreli.git"
+  },
+  "homepage": "https://www.npmjs.com/package/loreli",
   "engines": {
     "node": ">=24"
   },
+  "files": [
+    "bin/",
+    "packages/*/src/",
+    "packages/*/prompts/",
+    "packages/mcp/scaffolding/",
+    "packages/mcp/instructions.md",
+    "LICENSE",
+    "README.md"
+  ],
   "license": "MIT",
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0"

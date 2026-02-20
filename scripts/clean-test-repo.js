@@ -17,10 +17,15 @@
 import { GitHubHub } from 'loreli/hub';
 
 const token = process.env.GITHUB_TOKEN;
-const repo = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/loreli-agents';
+const repo = process.env.LORELI_TEST_REPO;
 
 if (!token) {
   console.log('[clean] GITHUB_TOKEN not set — skipping repo cleanup');
+  process.exit(0);
+}
+
+if (!repo) {
+  console.log('[clean] LORELI_TEST_REPO not set — skipping repo cleanup');
   process.exit(0);
 }
 

@@ -1,12 +1,12 @@
 # Loreli Gap Analysis — Reference Repos vs. Plan
 
-Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) and `claude-code-teams-mcp` (upstream). Only **genuine gaps** — features, patterns, or operational concerns not already covered by the Loreli plan — are listed.
+Comparison of Loreli's plan against prior art in the multi-agent MCP space. Only **genuine gaps** — features, patterns, or operational concerns not already covered by the Loreli plan — are listed.
 
 ---
 
 ## 1. Backend Entry Points for Extensibility
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/backends/registry.py` lines 66–86  
 
 **What it does:** Third-party backends register via Python entry point `claude_teams.backends`. Any package can add a backend without modifying core code.
@@ -17,7 +17,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 2. Backend-Level `graceful_shutdown` (Not Exposed as MCP Tool)
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/backends/base.py` lines 218–227, 480–489  
 
 **What it does:** `Backend.graceful_shutdown(handle, timeout_s)` sends Ctrl+C to the pane and waits for idle. Protocol method; not exposed as an MCP tool.
@@ -28,7 +28,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 3. Base Directory / Config Override for Testing
 
-**Repo:** Both  
+**Source:** Prior art  
 **Files:** `teams.py`, `tasks.py`, `messaging.py` — all core functions accept `base_dir: Path | None`  
 
 **What it does:** Overrides default data location (`~/.claude`). Used for tests and isolated runs.
@@ -39,7 +39,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 4. Atomic Config Write
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/teams.py` lines 146–163  
 
 **What it does:** `write_config` uses `tempfile.mkstemp()` + `os.replace()` to avoid partial reads from concurrent agents.
@@ -50,7 +50,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 5. Environment-Based Backend Restriction
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 59–68, 233–241  
 
 **What it does:** `CLAUDE_TEAMS_BACKENDS` restricts which backends are enabled. Comma-separated list; empty defaults to auto-detect.
@@ -61,7 +61,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 6. Dangerous Skip-Permissions Flag
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/spawner.py` lines 84–86, 108–109  
 
 **What it does:** `CLAUDE_TEAMS_DANGEROUSLY_SKIP_PERMISSIONS` skips permission prompts in spawned agents. Passed as `--dangerously-skip-permissions` to Claude CLI.
@@ -72,7 +72,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 7. Tmux Windows vs Panes
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/spawner.py` lines 38–56, 269–275  
 
 **What it does:** `USE_TMUX_WINDOWS` spawns teammates in tmux windows instead of panes. `kill_tmux_pane` checks `pane_id.startswith("@")` and uses `kill-window` vs `kill-pane`.
@@ -83,7 +83,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 8. Tmux Target Resolution (Pane vs Window ID)
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/tmux_introspection.py` lines 13–49  
 
 **What it does:** `resolve_pane_target(tmux_target)` resolves `%pane_id` vs `@window_id`. For `@window`, finds active pane via `tmux list-panes`.
@@ -94,7 +94,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 9. Composite `check_teammate` Tool
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 616–731  
 
 **What it does:** Single call returns: `alive`, `pending_from` (messages from that teammate), `their_unread_count`, optional `output`, `error`, `push_available`, `notification_scheduled`.
@@ -105,7 +105,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 10. Inbox Read Filtered by Sender
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/messaging.py` lines 81–144  
 
 **What it does:** `read_inbox_filtered(team_name, agent_name, sender_filter, unread_only, mark_as_read, limit)` returns only messages from a given sender.
@@ -116,7 +116,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 11. Message Routing Validation
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 399–404  
 
 **What it does:** Validates: sender ≠ recipient; teammates cannot send direct messages to each other (only to team-lead).
@@ -127,7 +127,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 12. OpenCode Push / Session Cleanup
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **Files:** `opencode_client.py`, `server.py` (force_kill, process_shutdown_approved)  
 
 **What it does:**  
@@ -140,7 +140,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 13. Pre-Spawn MCP Verification
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/opencode_client.py` lines 90–97  
 
 **What it does:** `verify_mcp_configured(server_url)` checks that `claude-teams` MCP is connected before spawning OpenCode teammate. Fails with a clear error message.
@@ -151,7 +151,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 14. One-Shot Output Truncation
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 36, 596–597  
 
 **What it does:** `_ONE_SHOT_RESULT_MAX_CHARS = 12000`; truncates output with `"\n\n[truncated]"` suffix.
@@ -162,7 +162,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 15. One-Shot Timeout and Timeout Message
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 37, 577–585  
 
 **What it does:** `_ONE_SHOT_TIMEOUT_S = 900`; if timeout, sends `"{agent_name} timed out before producing output."` to lead inbox.
@@ -173,7 +173,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 16. One-Shot Relay Cleanup
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 598–608  
 
 **What it does:**  
@@ -186,7 +186,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 17. Spawn Rollback on Failure
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 263–265  
 
 **What it does:** If `backend.spawn()` throws, `teams.remove_member(team_name, name)` before re-raising.
@@ -197,7 +197,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 18. Spawn Rollback for API-Based Backends
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/spawner.py` lines 249–264  
 
 **What it does:** On exception: `abort_session`, `delete_session`, `remove_member` for OpenCode.
@@ -208,7 +208,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 19. Relay Task Exception Logging
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 144–150, 297  
 
 **What it does:** `add_done_callback(_log_relay_task_exception)` on one-shot relay task; logs unhandled exceptions.
@@ -219,7 +219,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 20. Non-Fatal `remain-on-exit` Failure
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 283–286  
 
 **What it does:** `try/except` around `retain_pane_after_exit`; logs and continues if it fails.
@@ -230,10 +230,10 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 21. `process_shutdown_approved` Must Kill Pane
 
-**Repo:** Upstream (fork does not)  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 599–614  
 
-**What it does:** Upstream kills tmux pane (and OpenCode session) in `process_shutdown_approved`. Fork only removes member and resets tasks.
+**What it does:** One approach kills the tmux pane (and OpenCode session) in `process_shutdown_approved`. An alternative only removes the member and resets tasks.
 
 **Why it matters:** After approving shutdown, an agent may not exit quickly. Lead must kill the pane to avoid orphaned processes.
 
@@ -241,7 +241,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 22. `kill` Handles Window vs Pane
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/spawner.py` lines 269–275  
 
 **What it does:** If `pane_id.startswith("@")`, use `kill-window`; else `kill-pane`.
@@ -252,7 +252,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 23. Lead Model Configuration
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/teams.py` lines 49–50  
 
 **What it does:** `create_team(..., lead_model: str = "claude-opus-4-6")` — configurable model for lead.
@@ -263,7 +263,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 24. Stress Test / Lifecycle Script
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `stress_test_lifecycle.py`  
 
 **What it does:** Standalone script exercising edge cases (empty name, special chars, duplicates, double delete, etc.) outside pytest.
@@ -274,7 +274,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 25. CLI Beyond Serve
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/cli.py`  
 
 **What it does:** Commands: `serve`, `backends`, `config`, `status`, `inbox`, `health`, `kill`. All support `--json` for scriptability.
@@ -285,7 +285,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 26. SIGINT Handling
 
-**Repo:** Both  
+**Source:** Prior art  
 **Files:** `server.py` main, `cli.py` serve  
 
 **What it does:** `signal.signal(signal.SIGINT, lambda *_: os._exit(0))` — immediate exit, skips Python cleanup.
@@ -296,18 +296,18 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 27. Logging Configuration
 
-**Repo:** Upstream  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 857–859  
 
 **What it does:** `logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")` in `main()`.
 
-**Why it matters:** Fork relies on default; explicit logging improves debugging and observability.
+**Why it matters:** Without explicit configuration, the default log format is used. Explicit logging improves debugging and observability.
 
 ---
 
 ## 28. Backend Interactivity Methods (Not Exposed as Tools)
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/backends/base.py`  
 
 **What it does:** `Backend` protocol includes `send`, `wait_idle`, `execute_in_pane` — send keys into pane, wait for idle, run shell commands.
@@ -318,7 +318,7 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 29. `poll_inbox` Long-Poll
 
-**Repo:** Fork  
+**Source:** Prior art  
 **File:** `src/claude_teams/server.py` lines 451–472  
 
 **What it does:** `poll_inbox(team_name, agent_name, timeout_ms=30000)` — polls until messages or timeout.
@@ -329,8 +329,8 @@ Comparison of Loreli plan against `agentic-coder-teams-mcp` (fork, 17 backends) 
 
 ## 30. `IdleNotification` Message Type
 
-**Repo:** Both  
-**File:** `src/claude_teams/models.py` (fork lines 136–142)  
+**Source:** Prior art  
+**File:** `src/claude_teams/models.py` (lines 136–142)  
 
 **What it does:** Structured message type for agents to signal “idle/available”.
 

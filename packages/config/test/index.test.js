@@ -11,7 +11,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(__dirname, 'fixtures', 'loreli.yml');
 const MODELS_FIXTURE = join(__dirname, 'fixtures', 'loreli-models.yml');
 const ENV_FIXTURE = join(__dirname, 'fixtures', '.env.test');
-const TEST_REPO = process.env.LORELI_TEST_REPO ?? 'akazemier-godaddy/loreli-agents';
+const TEST_REPO = process.env.LORELI_TEST_REPO;
 
 describe('loreli/config', function loreliConfig() {
   describe('defaults', function defaultsModule() {
@@ -502,7 +502,7 @@ describe('loreli/config', function loreliConfig() {
       });
     });
 
-    describe('#load', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set' }, function loadFn() {
+    describe('#load', { skip: (!process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set') || (!TEST_REPO && 'LORELI_TEST_REPO not set') }, function loadFn() {
       let hub;
       let cleanup;
 
@@ -555,7 +555,7 @@ describe('loreli/config', function loreliConfig() {
 
         const config = new Config();
         // Use a repo path that won't have loreli.yml
-        const found = await config.load(hub, 'akazemier-godaddy/nonexistent-repo-xyz');
+        const found = await config.load(hub, 'test-owner/nonexistent-repo-xyz');
         assert.equal(found, false);
         assert.equal(config.found, false);
         assert.equal(config.get('theme'), 'transformers');

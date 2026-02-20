@@ -8,7 +8,7 @@ Shared test infrastructure for Loreli integration tests. Consolidates helpers fr
 
 | Name | Description |
 |------|-------------|
-| `TEST_REPO` | Default test repository (`LORELI_TEST_REPO` env var or `akazemier-godaddy/loreli-agents`) |
+| `TEST_REPO` | Test repository — set via `LORELI_TEST_REPO` env var (no default; tests skip when unset) |
 | `TEST_SESSION` | Tmux session name for test agents (`loreli-test`) |
 
 ### Functions

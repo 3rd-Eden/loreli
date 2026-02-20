@@ -1168,7 +1168,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const hub = createHub();
       const config = new Config();
-      config.merge({ reviewers: ['akazemier-godaddy'] });
+      config.merge({ reviewers: ['test-reviewer'] });
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
         backendRegistry: backends, storage, config
