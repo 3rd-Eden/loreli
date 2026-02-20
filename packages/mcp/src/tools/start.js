@@ -26,7 +26,8 @@ const SCAFFOLDING = join(__dirname, '..', '..', 'scaffolding');
 const REQUIRED = [
   { key: 'pr', target: '.github/pull_request_template.md', source: 'pull-request.md' },
   { key: 'issue', target: '.github/ISSUE_TEMPLATE', sourceDir: 'ISSUE_TEMPLATE' },
-  { key: 'config', target: 'loreli.yml', source: 'loreli.yml' }
+  { key: 'config', target: 'loreli.yml', source: 'loreli.yml' },
+  { key: 'contextSkill', target: 'skills/context/SKILL.md', source: 'skills/context/SKILL.md' }
 ];
 
 export default {
@@ -109,7 +110,8 @@ export default {
         ['.github/ISSUE_TEMPLATE', 'issue'],
         ['CODEOWNERS', 'codeowners'],
         ['CONTRIBUTING.md', 'contributing'],
-        ['loreli.yml', 'config']
+        ['loreli.yml', 'config'],
+        ['skills/context/SKILL.md', 'contextSkill']
       ];
 
       for (const [path, key] of checks) {

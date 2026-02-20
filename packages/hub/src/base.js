@@ -131,6 +131,13 @@ export class BaseHub {
   /** @param {string} _discussionId */
   async deleteDiscussion(_discussionId) { throw new Error('deleteDiscussion: not implemented'); }
 
+  // Search & Commits
+  /** @param {string} _repo @param {string} _sha */
+  async associatedPulls(_repo, _sha) { throw new Error('associatedPulls: not implemented'); }
+
+  /** @param {string} _repo @param {string} _query */
+  async searchIssues(_repo, _query) { throw new Error('searchIssues: not implemented'); }
+
   // Sub-issues
   /** @param {string} _repo @param {number} _parent @param {number} _childId */
   async sub(_repo, _parent, _childId) { throw new Error('sub: not implemented'); }

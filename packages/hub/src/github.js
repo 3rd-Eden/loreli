@@ -1434,6 +1434,53 @@ export class GitHubHub extends BaseHub {
     await this.client.graphql(mutation, { labelableId: discussionId, labelIds });
   }
 
+  // --- Search & Commits ---
+
+  /**
+   * List pull requests associated with a commit SHA.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {string} sha - Full commit SHA.
+   * @returns {Promise<Array<{number: number, title: string, state: string}>>}
+   * @see https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit
+   */
+  async associatedPulls(repo, sha) {
+    const [owner, name] = this.parse(repo);
+    log.debug(`associatedPulls: ${sha.slice(0, 7)} in ${repo}`);
+    const { data } = await this.client.repos.listPullRequestsAssociatedWithCommit({
+      owner, repo: name, commit_sha: sha, per_page: 10
+    });
+    return data.map(function brief(pr) {
+      return { number: pr.number, title: pr.title, state: pr.state };
+    });
+  }
+
+  /**
+   * Search issues and pull requests in a repository.
+   * Uses GitHub Search API scoped to the repo.
+   *
+   * @param {string} repo - "owner/name" repository.
+   * @param {string} query - Search keywords.
+   * @returns {Promise<Array<{number: number, title: string, type: string, url: string}>>}
+   * @see https://docs.github.com/en/rest/search/search#search-issues-and-pull-requests
+   */
+  async searchIssues(repo, query) {
+    const [owner, name] = this.parse(repo);
+    const q = `${query} repo:${owner}/${name}`;
+    log.debug(`searchIssues: "${query}" in ${repo}`);
+    const { data } = await this.client.search.issuesAndPullRequests({
+      q, per_page: 20, sort: 'updated', order: 'desc'
+    });
+    return data.items.map(function brief(item) {
+      return {
+        number: item.number,
+        title: item.title,
+        type: item.pull_request ? 'pr' : 'issue',
+        url: item.html_url
+      };
+    });
+  }
+
   // --- Sub-Issues ---
 
   /**

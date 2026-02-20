@@ -92,7 +92,7 @@ export function denyScript(denied) {
     'PROTECTED=\'\\.(gitignore|mcp\\.json|secretlintrc)|\\.(git/hooks|cursor/|codex/|claude/|loreli/)\'',
     'if echo "$CMD" | grep -qE "$PROTECTED"; then',
     '  case "$FIRST" in',
-    '    cat|less|head|tail|grep|rg|wc|file|ls|stat|find|diff) exit 0 ;;',
+    '    cat|less|head|tail|grep|rg|wc|file|ls|stat|find|diff|loreli) exit 0 ;;',
     '  esac',
     '  echo "$CMD" | grep -qE \'(^|[[:space:]])git[[:space:]]+(diff|log|show|status|branch|remote)\' && exit 0',
     '  exit 2',
@@ -988,4 +988,54 @@ export async function commitAndPush(cwd, message) {
   } catch { /* push failure is non-fatal — caller may retry */ }
 
   return { pushed, sha };
+}
+
+/**
+ * Run git blame on a specific line and parse porcelain output.
+ *
+ * @param {string} cwd - Working directory (repo clone).
+ * @param {string} file - Relative file path.
+ * @param {number} line - 1-based line number.
+ * @returns {Promise<{sha: string, author: string, date: string, summary: string}>}
+ */
+export async function blame(cwd, file, line) {
+  const { stdout } = await run('git', [
+    '-C', cwd, 'blame', '--porcelain', `-L${line},${line}`, '--', file
+  ]);
+  const lines = stdout.split('\n');
+  const sha = lines[0]?.split(' ')[0] ?? '';
+  let author = '';
+  let date = '';
+  let summary = '';
+  for (const ln of lines) {
+    if (ln.startsWith('author ')) author = ln.slice(7);
+    else if (ln.startsWith('author-time ')) date = new Date(parseInt(ln.slice(12), 10) * 1000).toISOString();
+    else if (ln.startsWith('summary ')) summary = ln.slice(8);
+  }
+  return { sha, author, date, summary };
+}
+
+/**
+ * Run git log for a file and parse commit entries.
+ *
+ * @param {string} cwd - Working directory (repo clone).
+ * @param {string} file - Relative file path.
+ * @param {object} [opts] - Options.
+ * @param {number} [opts.limit=10] - Maximum commits to return.
+ * @returns {Promise<Array<{sha: string, date: string, message: string}>>}
+ */
+export async function gitlog(cwd, file, opts = {}) {
+  const limit = opts.limit ?? 10;
+  const { stdout } = await run('git', [
+    '-C', cwd, 'log', '--follow', `--format=%H %aI %s`, `-n${limit}`, '--', file
+  ]);
+  return stdout.trim().split('\n').filter(Boolean).map(function entry(line) {
+    const first = line.indexOf(' ');
+    const second = line.indexOf(' ', first + 1);
+    return {
+      sha: line.slice(0, first),
+      date: line.slice(first + 1, second),
+      message: line.slice(second + 1)
+    };
+  });
 }
