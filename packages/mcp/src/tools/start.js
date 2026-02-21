@@ -351,16 +351,10 @@ export default {
               const rejected = /- \[x\]\s*Reject/i.test(full.body);
               if (!approved || rejected) continue;
 
-              const bodyLines = full.body.split('\n');
-              const quoteStart = bodyLines.findIndex(function isQuote(l) { return l.startsWith('> _'); });
-              const promotionBody = quoteStart >= 0
-                ? bodyLines[quoteStart].replace(/^> _/, '').replace(/_$/, '')
-                : data.category;
-
               await apply(ctx.hub, repo, {
                 summary: `${data.category} standard`,
                 discussion: disc.number,
-                body: promotionBody
+                body: full.body
               });
             } catch { /* non-fatal */ }
           }

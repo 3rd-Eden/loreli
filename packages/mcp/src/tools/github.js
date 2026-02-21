@@ -305,6 +305,26 @@ export default {
         await scoped.discussionComment(discussionId, comment);
         await ctx.hub.applyDiscussionLabels(agent.repo, discussionId, [`loreli:${args.decision}`]);
 
+        if (args.decision === 'changes-requested') {
+          try {
+            const { classify } = await import('loreli/knowledge');
+            const { category, confidence } = classify(args.comment);
+            if (confidence > 0) {
+              const provider = agent.identity?.provider ?? 'unknown';
+              const fbMarker = mark('feedback', {
+                category,
+                confidence: confidence.toFixed(2),
+                provider,
+                source: 'plan'
+              });
+              await scoped.discussionComment(discussionId, fbMarker);
+              log.debug(`plan/verdict: classified feedback as ${category} (${confidence.toFixed(2)})`);
+            }
+          } catch (err) {
+            log.debug(`plan/verdict: feedback classification failed: ${err.message}`);
+          }
+        }
+
         // Rejected discussions are terminal — close immediately so
         // revise() and promote() skip them without further processing.
         if (args.decision === 'rejected') {

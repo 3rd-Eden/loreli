@@ -3,7 +3,7 @@
 | Field | Value |
 |-------|-------|
 | **Priority** | P2 |
-| **Status** | Draft |
+| **Status** | Implemented — Superseded by Loreli Context and Knowledge System |
 | **Effort** | L |
 | **Source** | [Harness Engineering](https://openai.com/index/harness-engineering/) — "Enforcing architecture and taste" / "Entropy and garbage collection" |
 
@@ -40,21 +40,26 @@ When humans comment on HITL PRs, Loreli spawns a fresh agent with the feedback a
 
 ## Requirements
 
-1. **R1: Feedback aggregation** — Loreli must collect review feedback across PRs into a queryable store. This store must be repo-local (committed as a file or set of files) and version-controlled.
+1. **R1: Feedback aggregation** — Loreli must collect feedback across PRs and plan discussions into a queryable store. Feedback is captured via `loreli:feedback` markers posted as comments on PRs (from `forward()` in the review workflow) and on discussions (from `plan/verdict` when a reviewer issues `changes-requested`).
 
-2. **R2: Pattern detection** — Loreli must be able to identify recurring review patterns — feedback that appears in similar form across N or more PRs. Detection can be LLM-assisted (semantic similarity) or keyword-based.
+2. **R2: Pattern detection** — Loreli must identify recurring feedback patterns — feedback that appears in similar form across N or more reviews. The `patterns()` function in `loreli/knowledge` scans both PR comments and discussion comments for `loreli:feedback` markers, aggregating by category with a configurable threshold. Each ref carries a `type` discriminator (`'pr'` or `'discussion'`) for source tracking.
 
-3. **R3: Promotion pipeline** — When a pattern is detected, Loreli must propose promoting it. Promotion targets include:
-   - `AGENTS.md` or `docs/` — as a working agreement or design principle
+3. **R3: Promotion pipeline** — When a pattern is detected, Loreli proposes promoting it. Promotion targets include:
+   - `AGENTS.md` — universal coding convention
+   - `Planner prompt` (`.loreli/planner.md`) — planning standards
+   - `Reviewer prompt` (`.loreli/review.md`) — review criteria
+   - `Action prompt` (`.loreli/action.md`) — implementation guidance
+   - `Risk prompt` (`.loreli/risk.md`) — risk assessment criteria
    - Lint rules — as a mechanical check (per PDR-006)
    - Golden principles — as a gardener-enforced invariant (per PDR-004)
-   - Prompt updates — as context injected into agent prompts
 
-4. **R4: Human approval for promotions** — Promotions must not be automatic. Loreli proposes promotions (as issues or discussions); humans approve or reject. This ensures that idiosyncratic review preferences don't get encoded as universal rules.
+   The `propose()` template pre-checks the most likely target based on feedback source distribution: discussion-dominated patterns suggest the planner prompt, PR-dominated patterns suggest the action prompt, and evenly mixed patterns suggest AGENTS.md. The human makes the final selection.
 
-5. **R5: Promotion tracking** — Promoted patterns must be traceable back to the review comments that originated them. This provides auditability and lets teams evaluate whether promotions are helping.
+4. **R4: Human approval for promotions** — Promotions must not be automatic. Loreli proposes promotions as GitHub Discussions with checkboxes. The human checks **one** decision option (Approve or Reject) and **closes the discussion** to trigger the promotion pipeline. Closing without checking a box takes no action.
 
-6. **R6: Feedback classification** — Review feedback must be classified by category (naming, architecture, testing, documentation, performance, security) to enable targeted promotion to the right artifact.
+5. **R5: Promotion tracking** — Promoted patterns are traceable back to the review comments and plan discussions that originated them. The promotion discussion body lists all contributing refs with their type (`PR #N` or `Discussion #N`).
+
+6. **R6: Feedback classification** — Review and plan feedback is classified by category (naming, architecture, testing, documentation, performance, security) using keyword heuristics in `classify()`. The `loreli:feedback` marker includes a `source` attribute (`'pr'` or `'plan'`) to distinguish feedback origin, enabling targeted promotion to the most appropriate artifact.
 
 ## Design Constraints
 
@@ -65,85 +70,84 @@ When humans comment on HITL PRs, Loreli spawns a fresh agent with the feedback a
 
 ## Proposed Solution
 
-### Feedback capture in the review workflow
+### Feedback capture
 
-Extend `forward()` in `packages/review/src/index.js` to append review feedback to a feedback log:
+Feedback is captured from two sources via `loreli:feedback` markers:
 
-```js
-// In forward(), after detecting a REQUEST_CHANGES review:
-await this.captureFeedback(repo, {
-  pr: prNum,
-  reviewer: tracking.reviewer,
-  reviewerProvider: reviewerAgent?.identity?.provider,
-  category: null, // classified later
-  body: latest.body,
-  timestamp: new Date().toISOString()
-});
+**PR reviews** — `forward()` in `packages/review/src/index.js` classifies `REQUEST_CHANGES` review feedback using `classify()` from `loreli/knowledge` and posts a `loreli:feedback` marker as a scoped comment on the PR:
+
+```html
+<!-- loreli:feedback category="naming" confidence="0.67" provider="anthropic" source="pr" -->
 ```
 
-The feedback log is committed to the repo as `docs/feedback-log.json`:
+**Plan verdicts** — The `plan/verdict` action in `packages/mcp/src/tools/github.js` classifies `changes-requested` verdict comments and posts a `loreli:feedback` marker as a discussion comment:
 
-```json
-[
-  {
-    "pr": 42,
-    "reviewer": "starscream-0",
-    "provider": "anthropic",
-    "body": "Use node: prefix for built-in imports...",
-    "category": "naming",
-    "timestamp": "2026-02-15T10:30:00Z",
-    "promoted": null
-  }
-]
+```html
+<!-- loreli:feedback category="testing" confidence="0.67" provider="openai" source="plan" -->
 ```
 
-### Pattern detection via planner
+The `source` attribute distinguishes the origin of feedback, enabling the promotion pipeline to suggest the most appropriate target file.
 
-After a configurable number of review entries (e.g. 10), the planner is dispatched with a pattern-detection objective:
+### Pattern detection
 
-1. Read `docs/feedback-log.json`
-2. Identify clusters of similar feedback (LLM-assisted via `orchestrator.sample()`)
-3. For each cluster above N occurrences, create a promotion proposal
+The `patterns()` function in `loreli/knowledge` scans both PR comments and discussion comments for `loreli:feedback` markers. It uses `hub.searchIssues()` for PRs and `hub.discussions()` (via the Loreli category) for discussions. Each matched marker is aggregated into category buckets with a type discriminator (`'pr'` or `'discussion'`).
 
-Promotion proposals are GitHub Discussions in the "Loreli" category with the label `loreli:promotion`:
+When a category exceeds the configurable threshold (default 5), and cross-provider patterns lower the effective threshold by 1, the pattern is reported with its refs, providers, and type distribution.
+
+### Promotion proposal
+
+The `propose()` function creates a GitHub Discussion in the "Loreli" category with a `loreli:promotion` marker. The template includes:
+
+1. **Mixed ref formatting** — refs are prefixed with `PR #N` or `Discussion #N` based on their type
+2. **Smart target suggestion** — the most likely promotion target is pre-checked based on feedback source distribution
+3. **Clear human instructions** — the Decision section explicitly tells the human to close the discussion after selecting an option
+
+Example promotion discussion body:
 
 ```markdown
-# Promotion: Require node: prefix for built-in imports
-
 ## Pattern
 
-This review comment appeared in 4 PRs:
+This review feedback appeared in 6 reviews:
 - PR #42: "Use node: prefix for built-in imports"
-- PR #47: "Please add the node: prefix to path and fs imports"
+- PR #47: "Please add the node: prefix"
+- Discussion #100: "Plan should specify import conventions"
+- Discussion #101: "Missing import standard in plan"
 - PR #51: "Missing node: prefix on crypto import"
 - PR #55: "Built-in imports should use the node: prefix"
 
+**Category**: naming
+**Providers**: anthropic (3), openai (3)
+
 ## Proposed Promotion
 
-**Target**: Lint rule (`.loreli/rules.json`)
-**Rule**:
-```json
-{
-  "id": "node-prefix",
-  "pattern": "^import .+ from '(fs|path|os|crypto|...)'",
-  "remediation": "Add 'node:' prefix to built-in module imports."
-}
-```
+Select the promotion target (suggested target is pre-selected based on feedback source):
+
+- [ ] AGENTS.md -- universal coding convention
+- [ ] Planner prompt -- planning standards (.loreli/planner.md)
+- [ ] Reviewer prompt -- review criteria (.loreli/review.md)
+- [x] Action prompt -- implementation guidance (.loreli/action.md)
+- [ ] Risk prompt -- risk assessment criteria (.loreli/risk.md)
+
+> _Describe the rule or convention to promote here._
 
 ## Decision
 
-- [ ] Approve promotion to lint rule
-- [ ] Approve promotion to AGENTS.md
-- [ ] Reject — preference, not standard
+Check **one** option below, then **close this discussion** to trigger the promotion pipeline.
+
+- [ ] Approve -- apply this as a standard
+- [ ] Reject -- this is a preference, not a standard
+
+> Closing without checking a box takes no action. The discussion can be reopened to reconsider.
 ```
 
 ### Promotion execution
 
-When a human (or plan reviewer) approves the promotion:
+When a human approves the promotion by checking "Approve" and closing the discussion:
 
-1. A gardening PR is created that adds the rule to the appropriate target
-2. The feedback log entries are updated with `"promoted": "lint-rule-node-prefix"`
-3. Future reviews benefit from the mechanical check
+1. The `promotion-apply` reactor in `packages/mcp/src/tools/start.js` detects the closed discussion with an approved `loreli:promotion` marker
+2. `apply()` in `loreli/knowledge` parses the selected target checkbox from the discussion body and maps it to a concrete file path (`AGENTS.md`, `.loreli/planner.md`, `.loreli/review.md`, `.loreli/action.md`, or `.loreli/risk.md`)
+3. An action issue is created with the target file path, the promotion content, and a reference to the source discussion
+4. An action agent picks up the issue and implements the change
 
 ### New MCP tool: `feedback`
 
@@ -198,12 +202,12 @@ feedback:
 
 ## Open Questions
 
-1. **Feedback log size**: Over time, the feedback log will grow large. Should old entries be archived or pruned? What retention policy makes sense?
+1. **Feedback log size**: Over time, the number of `loreli:feedback` markers across PRs and discussions will grow. GitHub search limits may affect `patterns()` at scale. Pagination or a local index may be needed.
 
-2. **Semantic vs keyword detection**: Should pattern detection use semantic similarity (LLM) or keyword matching? Semantic is more flexible but expensive and non-deterministic.
+2. **Semantic vs keyword detection**: Currently uses keyword heuristics in `classify()`. Semantic similarity via LLM could improve accuracy but adds cost and non-determinism. The keyword approach is sufficient for the initial implementation.
 
-3. **Cross-provider weight**: Should patterns flagged by both providers carry more weight than single-provider patterns? This would leverage Loreli's adversarial review model.
+3. **Cross-provider weight**: Resolved — patterns flagged by multiple providers lower the effective threshold by 1, leveraging Loreli's adversarial review model.
 
-4. **Promotion targets**: The proposal lists lint rules, AGENTS.md, golden principles, and prompt updates. Should there be a priority order, or should the planner decide per pattern?
+4. **Promotion targets**: Resolved — `propose()` provides a smart suggestion based on feedback source distribution (discussion-dominated → planner prompt, PR-dominated → action prompt, mixed → AGENTS.md). The human makes the final selection from all available targets.
 
-5. **Feedback from HITL**: Human reviewers provide the highest-signal feedback. Should HITL feedback be weighted higher than agent review feedback in pattern detection?
+5. **Feedback from HITL**: Human reviewers provide the highest-signal feedback. HITL feedback is captured through the same `loreli:feedback` marker mechanism when a human comment triggers a rework cycle. No special weighting is implemented yet.

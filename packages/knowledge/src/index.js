@@ -82,13 +82,23 @@ function fingerprint(summary) {
  * @param {object} [opts] - Options.
  * @param {number} [opts.threshold=5] - Minimum occurrences.
  * @param {string} [opts.category] - Filter to a specific category.
- * @returns {Promise<Array<{summary: string, category: string, count: number, fingerprint: string, providers: Record<string, number>, refs: Array<{pr: string, excerpt: string}>}>>}
+ * @returns {Promise<Array<{summary: string, category: string, count: number, fingerprint: string, providers: Record<string, number>, refs: Array<{ref: string, type: 'pr'|'discussion', excerpt: string, provider: string}>}>>}
  */
 export async function patterns(hub, repo, opts = {}) {
   const threshold = opts.threshold ?? 5;
-  const results = await hub.searchIssues(repo, 'loreli:feedback');
   const buckets = {};
 
+  /**
+   * @param {string} key - Category key.
+   * @param {{ref: string, type: string, excerpt: string, provider: string}} item
+   */
+  function push(key, item) {
+    if (!buckets[key]) buckets[key] = { items: [], providers: {} };
+    buckets[key].items.push(item);
+    buckets[key].providers[item.provider] = (buckets[key].providers[item.provider] ?? 0) + 1;
+  }
+
+  const results = await hub.searchIssues(repo, 'loreli:feedback');
   for (const item of results) {
     if (item.type !== 'pr') continue;
     try {
@@ -98,18 +108,37 @@ export async function patterns(hub, repo, opts = {}) {
         if (!data?.category) continue;
         if (opts.category && data.category !== opts.category) continue;
 
-        const key = data.category;
-        if (!buckets[key]) buckets[key] = { items: [], providers: {} };
-        buckets[key].items.push({
-          pr: String(item.number),
+        push(data.category, {
+          ref: String(item.number),
+          type: 'pr',
           excerpt: c.body.slice(0, 120).replace(/<!--[^>]*-->/g, '').trim(),
           provider: data.provider ?? 'unknown'
         });
-        const prov = data.provider ?? 'unknown';
-        buckets[key].providers[prov] = (buckets[key].providers[prov] ?? 0) + 1;
       }
     } catch { /* non-fatal */ }
   }
+
+  try {
+    const cat = await hub.category(repo, 'Loreli');
+    const discussions = await hub.discussions(repo, cat.id);
+    for (const disc of discussions) {
+      try {
+        const comments = await hub.discussionComments(disc.id);
+        for (const c of comments) {
+          const data = parse(c.body, 'feedback');
+          if (!data?.category) continue;
+          if (opts.category && data.category !== opts.category) continue;
+
+          push(data.category, {
+            ref: String(disc.number),
+            type: 'discussion',
+            excerpt: c.body.slice(0, 120).replace(/<!--[^>]*-->/g, '').trim(),
+            provider: data.provider ?? 'unknown'
+          });
+        }
+      } catch { /* non-fatal */ }
+    }
+  } catch { /* non-fatal — discussions may not be available */ }
 
   const found = [];
   for (const [category, bucket] of Object.entries(buckets)) {
@@ -133,7 +162,38 @@ export async function patterns(hub, repo, opts = {}) {
 }
 
 /**
+ * Determine the suggested promotion target based on feedback source distribution.
+ *
+ * @param {Array<{type: string}>} refs - Pattern refs with type discriminator.
+ * @returns {'planner'|'action'|'agents'}
+ */
+function target(refs) {
+  const planCount = refs.filter(function isDisc(r) { return r.type === 'discussion'; }).length;
+  const prCount = refs.filter(function isPr(r) { return r.type === 'pr'; }).length;
+  if (planCount > prCount) return 'planner';
+  if (prCount > planCount) return 'action';
+  return 'agents';
+}
+
+/**
+ * Map of target keys to their display labels.
+ *
+ * @type {Record<string, string>}
+ */
+const TARGETS = {
+  agents: 'AGENTS.md -- universal coding convention',
+  planner: 'Planner prompt -- planning standards (.loreli/planner.md)',
+  reviewer: 'Reviewer prompt -- review criteria (.loreli/review.md)',
+  action: 'Action prompt -- implementation guidance (.loreli/action.md)',
+  risk: 'Risk prompt -- risk assessment criteria (.loreli/risk.md)'
+};
+
+/**
  * Create a promotion discussion for a detected pattern.
+ *
+ * The template includes a smart target suggestion pre-checked based on
+ * feedback source distribution, mixed PR/discussion ref formatting, and
+ * clear human instructions for the decision workflow.
  *
  * @param {object} hub - Hub instance.
  * @param {string} repo - "owner/name" repository.
@@ -147,7 +207,18 @@ export async function propose(hub, repo, pattern) {
     .join(', ');
 
   const refs = pattern.refs
-    .map(function fmt(r) { return `- PR #${r.pr}: "${r.excerpt}"`; })
+    .map(function fmt(r) {
+      const prefix = r.type === 'discussion' ? 'Discussion' : 'PR';
+      return `- ${prefix} #${r.ref}: "${r.excerpt}"`;
+    })
+    .join('\n');
+
+  const suggested = target(pattern.refs);
+  const targetCheckboxes = Object.entries(TARGETS)
+    .map(function fmt([key, label]) {
+      const checked = key === suggested ? 'x' : ' ';
+      return `- [${checked}] ${label}`;
+    })
     .join('\n');
 
   const body = [
@@ -155,7 +226,7 @@ export async function propose(hub, repo, pattern) {
     '',
     '## Pattern',
     '',
-    `This review feedback appeared in ${pattern.count} PRs:`,
+    `This review feedback appeared in ${pattern.count} reviews:`,
     refs,
     '',
     `**Category**: ${pattern.category}`,
@@ -163,14 +234,20 @@ export async function propose(hub, repo, pattern) {
     '',
     '## Proposed Promotion',
     '',
-    '**Target**: AGENTS.md (coding convention)',
+    'Select the promotion target (suggested target is pre-selected based on feedback source):',
+    '',
+    targetCheckboxes,
     '',
     '> _Describe the rule or convention to promote here._',
     '',
     '## Decision',
     '',
+    'Check **one** option below, then **close this discussion** to trigger the promotion pipeline.',
+    '',
     '- [ ] Approve -- apply this as a standard',
-    '- [ ] Reject -- this is a preference, not a standard'
+    '- [ ] Reject -- this is a preference, not a standard',
+    '',
+    '> Closing without checking a box takes no action. The discussion can be reopened to reconsider.'
   ].join('\n');
 
   const cat = await hub.category(repo, 'Loreli');
@@ -186,25 +263,66 @@ export async function propose(hub, repo, pattern) {
 }
 
 /**
+ * Map of target checkbox labels to concrete file paths.
+ *
+ * @type {Record<string, string>}
+ */
+const TARGET_FILES = {
+  'AGENTS.md': 'AGENTS.md',
+  'Planner prompt': '.loreli/planner.md',
+  'Reviewer prompt': '.loreli/review.md',
+  'Action prompt': '.loreli/action.md',
+  'Risk prompt': '.loreli/risk.md'
+};
+
+/**
+ * Parse the selected target from a promotion discussion body by finding
+ * the first checked checkbox (`- [x]`) that matches a known target label.
+ *
+ * @param {string} body - Promotion discussion body.
+ * @returns {{label: string, file: string}}
+ */
+function extractTarget(body) {
+  const checked = /- \[x\] (\w[\w\s]*?)(?:\s+--|\s*$)/gm;
+  let m;
+  while ((m = checked.exec(body)) !== null) {
+    const label = m[1].trim();
+    if (TARGET_FILES[label]) return { label, file: TARGET_FILES[label] };
+  }
+  return { label: 'AGENTS.md', file: 'AGENTS.md' };
+}
+
+/**
  * Execute an approved promotion by creating an action issue.
+ *
+ * Parses the selected promotion target from the discussion body and
+ * includes the concrete file path in the action issue so the
+ * implementing agent knows exactly which file to update.
  *
  * @param {object} hub - Hub instance.
  * @param {string} repo - "owner/name" repository.
  * @param {object} promotion - Promotion data.
  * @param {string} promotion.summary - Pattern summary.
  * @param {number} promotion.discussion - Discussion number.
- * @param {string} promotion.body - Proposed change text.
+ * @param {string} promotion.body - Full promotion discussion body.
  * @returns {Promise<{number: number, url: string}>}
  */
 export async function apply(hub, repo, promotion) {
+  const { label, file } = extractTarget(promotion.body);
+
   const body = [
     `Apply the approved promotion from discussion #${promotion.discussion}.`,
+    '',
+    '## Target',
+    '',
+    `**Target file**: \`${file}\``,
+    `**Selected by**: ${label}`,
     '',
     '## Change',
     '',
     promotion.body,
     '',
-    `## Reference`,
+    '## Reference',
     '',
     `Promotion discussion: #${promotion.discussion}`
   ].join('\n');

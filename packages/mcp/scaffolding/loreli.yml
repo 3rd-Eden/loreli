@@ -74,6 +74,23 @@ labels:
   track: true                 # enable provider/model label tracking
   extra: []                   # additional labels applied to all loreli items
 
+# --- Feedback & Knowledge Capture ---
+# Controls how review and plan feedback is classified, aggregated,
+# and promoted into permanent standards. Categories gate what gets
+# captured — removing one means that type of feedback is never
+# marked on PRs and never surfaces in pattern detection.
+#
+# feedback:
+#   enabled: true              # master switch for feedback markers on PR reviews
+#   threshold: 5               # min occurrences before a pattern is promoted
+#   categories:                # restrict classification to these categories
+#     - naming
+#     - architecture
+#     - testing
+#     - documentation
+#     - performance
+#     - security
+
 # --- Tmux ---
 tmux:
   session: loreli            # tmux session name

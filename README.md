@@ -283,6 +283,14 @@ The monorepo is structured as internal packages exposed via Node.js `exports` (e
 | [`loreli/planner`](packages/planner/README.md) | Planning workflow — GitHub Discussions, adversarial plan review, revision, promotion to issues |
 | [`loreli/action`](packages/action/README.md) | Action workflow — issue claiming, work dispatch, rework from human feedback |
 | [`loreli/review`](packages/review/README.md) | Review workflow — PR scanning, cross-provider review, merge/HITL landing, signoff protocol |
+| [`loreli/risk`](packages/risk/README.md) | Risk workflow — automated risk assessment on PRs with configurable verdicts |
+
+### Context & Knowledge
+
+| Package | Purpose |
+|---------|---------|
+| [`loreli/context`](packages/context/README.md) | Context resolution engine (read path) — blame, history, search across git and GitHub artifacts |
+| [`loreli/knowledge`](packages/knowledge/README.md) | Knowledge capture engine (write path) — classify feedback, detect patterns, propose promotions, apply approved changes |
 
 ### Utilities
 
@@ -649,7 +657,15 @@ Start creates base labels (`loreli`, `loreli:planner`, `loreli:action`, `loreli:
 
 ## Machine-Readable Markers
 
-Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed machine-readable metadata in GitHub content without affecting the visible presentation. Marker types include `claim`, `signoff`, `release`, `gate`, `agent`, `signature`, `review-event`, and `trace`/`trace-end`. This decouples workflow state from human-visible text — markers survive edits to the visible body and are used by the orchestrator to detect claims, sign-offs, and HITL transitions. The `trace` paired markers wrap collapsible agent reasoning and output blocks in PR bodies — visible to humans on GitHub but automatically stripped before reaching reviewer prompts or the `read` tool. See [packages/marker/README.md](packages/marker/README.md) for the full API.
+Loreli uses HTML comment markers (`<!-- loreli:TYPE key="value" -->`) to embed machine-readable metadata in GitHub content without affecting the visible presentation. Marker types include `claim`, `signoff`, `release`, `gate`, `agent`, `signature`, `review-event`, `feedback`, `promotion`, and `trace`/`trace-end`. This decouples workflow state from human-visible text — markers survive edits to the visible body and are used by the orchestrator to detect claims, sign-offs, and HITL transitions. The `trace` paired markers wrap collapsible agent reasoning and output blocks in PR bodies — visible to humans on GitHub but automatically stripped before reaching reviewer prompts or the `read` tool. See [packages/marker/README.md](packages/marker/README.md) for the full API.
+
+## Knowledge Capture
+
+Loreli compounds lessons across review cycles. When a reviewer requests changes — on a PR or a plan discussion — the feedback is classified into a category (`naming`, `architecture`, `testing`, `documentation`, `performance`, `security`) and tagged with a `loreli:feedback` marker. The `source` attribute distinguishes PR reviews (`source="pr"`) from plan verdicts (`source="plan"`).
+
+When a category accumulates enough markers across PRs and discussions (configurable via `feedback.threshold`, default 5), the `knowledge` reactor proposes a promotion via a GitHub Discussion with a structured template. The template pre-selects a promotion target based on feedback source — discussion-dominated patterns suggest the planner prompt, PR-dominated patterns suggest the action prompt, and mixed patterns suggest AGENTS.md. Humans make the final selection from all available targets (`AGENTS.md`, `.loreli/planner.md`, `.loreli/review.md`, `.loreli/action.md`, `.loreli/risk.md`), then close the discussion to trigger an action issue that an agent implements.
+
+This creates a ratchet effect — each review cycle makes all future agent work better. See [packages/knowledge/README.md](packages/knowledge/README.md) for the full API and [PDR-007](docs/pdr/PDR-007-knowledge-capture.md) for the design rationale.
 
 ## MCP Tools
 
@@ -678,6 +694,7 @@ These tools are called by agents running in tmux panes via their `.mcp.json` con
 | `pr` | Manage pull requests — `create` (with auto-commit/push + trace), `review` (with trace). Agents include `reasoning` to document their approach; terminal output and token usage are captured automatically. |
 | `comment` | Post comments on current work item, or `claim` an issue |
 | `read` | Read any issue, PR, or discussion by number with optional comments |
+| `context` | Resolve code context — `blame` a line to its PR/issue/discussion chain, `history` of a file, `search` across artifacts, `patterns` for recurring review feedback |
 
 ## Environment Variables
 

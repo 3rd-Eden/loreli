@@ -103,7 +103,7 @@ The `context` tool resolves code context — tracing lines to the PRs, issues, a
 | `blame` | Trace a file+line to the commit, author, and associated PRs |
 | `history` | View the commit history for a file with linked PR references |
 | `search` | Search issues and PRs by keyword to find past decisions |
-| `patterns` | View recurring review feedback patterns across the repository |
+| `patterns` | View recurring review feedback patterns across PRs and plan discussions |
 
 Also available via CLI: `loreli tools context --action blame --file <path> --line <N>`
 

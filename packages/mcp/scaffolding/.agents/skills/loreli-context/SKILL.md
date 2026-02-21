@@ -53,7 +53,7 @@ Searches across issues, PRs, and discussions for matching content. Use this to f
 loreli tools context --action patterns --category <category>
 ```
 
-Shows recurring review feedback patterns. Categories: naming, architecture, testing, documentation, performance, security. Check this before submitting PRs to avoid known issues.
+Shows recurring feedback patterns across PR reviews and plan discussion verdicts. Categories: naming, architecture, testing, documentation, performance, security. Each pattern lists its source refs as `PR #N` or `Discussion #N` so you can trace feedback origin. Check this before submitting PRs to avoid known issues.
 
 ## Documentation Requirements
 
