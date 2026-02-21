@@ -11,6 +11,9 @@ importers:
       '@mcp-layer/cli':
         specifier: ^1.0.0
         version: 1.2.0(zod@3.25.76)
+      '@octokit/rest':
+        specifier: ^21.1.1
+        version: 21.1.1
       '@secretlint/secretlint-rule-preset-recommend':
         specifier: ^11.3.1
         version: 11.3.1
@@ -23,6 +26,12 @@ importers:
       secretlint:
         specifier: ^11.3.1
         version: 11.3.1
+      text-hex:
+        specifier: ^1.0.0
+        version: 1.0.0
+      winston:
+        specifier: ^3.17.0
+        version: 3.19.0
     devDependencies:
       '@modelcontextprotocol/sdk':
         specifier: ^1.26.0
