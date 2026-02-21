@@ -34,6 +34,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Configure Git identity for tests
+        run: |
+          git config --global user.name "loreli-ci"
+          git config --global user.email "ci@loreli.dev"
+
       - name: Secret scan
         run: pnpm lint:secrets
 
