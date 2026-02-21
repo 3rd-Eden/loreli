@@ -18,7 +18,7 @@ Before installing Loreli, make sure you have the following:
 | **tmux** | `tmux -V` | `brew install tmux` (macOS) or `apt install tmux` (Linux) |
 | **At least one agent backend** | See table below | Depends on provider |
 
-tmux is required for all agent backends (Claude, Codex, Cursor).
+tmux is required for all agent backends (Claude, Codex, Cursor). If tmux is missing, `loreli mcp` exits immediately with install instructions.
 
 **Agent backend CLIs** — install one or more depending on which AI providers you want to use:
 
@@ -67,16 +67,13 @@ Set the **Resource owner** and **Repository access** to match the repos you plan
 
 ### 3. Install Loreli
 
+Run the command below to install the `loreli` CLI globally so your MCP client can start the server; the install should complete without npm errors.
+
 ```bash
 npm install -g loreli
 ```
 
-Verify the installation:
-
-```bash
-loreli --version
-loreli tools list    # should print all available MCP tools
-```
+Hold off on running `loreli` commands until you've completed Step 4, because the CLI relies on the MCP server entry being configured.
 
 ### 4. Configure Your MCP Client
 
@@ -152,6 +149,13 @@ args = ["loreli", "mcp"]
 
 Codex reads `GITHUB_TOKEN` from the shell environment. Set it in your shell profile before running `codex`.
 </details>
+
+To confirm your MCP configuration is discoverable by the CLI, run the commands below in a shell where `GITHUB_TOKEN` is set. This matters because the CLI resolves tool calls through the MCP server entry, and without it even `loreli --version` and `loreli tools list` will fail. You should see the version string and a list of available tools.
+
+```bash
+loreli --version
+loreli tools list    # should print all available MCP tools
+```
 
 ### 5. Prepare Your Repository
 

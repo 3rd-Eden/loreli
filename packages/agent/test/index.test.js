@@ -161,10 +161,21 @@ describe('loreli/agent', function loreliAgent() {
     describe('tmux integration', function tmuxIntegration() {
       let tmux;
 
-      before(async function setup() {
-        if (!Tmux.available()) return;
+      /**
+       * Skip tmux integration tests when tmux is unavailable.
+       *
+       * @param {object} t - Test context with skip().
+       * @returns {Promise<void>}
+       */
+      async function setupTmux(t) {
+        if (!Tmux.available()) {
+          t.skip('tmux not available');
+          return;
+        }
         tmux = new Tmux();
-      });
+      }
+
+      before(setupTmux);
 
       after(async function teardown() {
         try { await tmux?.kill(SESSION); } catch { /* ignore */ }

@@ -9,11 +9,42 @@
  * `loreli tools start --repo owner/repo`).
  */
 
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadEnv } from 'loreli/config';
 import { cli } from '@mcp-layer/cli';
+
+/**
+ * Error message shown when tmux is missing from PATH.
+ *
+ * @type {string}
+ */
+const TMUX_MISSING = [
+  'tmux is required to run Loreli.',
+  '',
+  'Install it and re-run the command:',
+  '  macOS (Homebrew): brew install tmux',
+  '  Linux (APT): sudo apt install tmux',
+  '',
+  'If tmux is already installed, run `command -v tmux` to verify PATH.',
+  'See README: https://github.com/3rd-Eden/loreli#prerequisites',
+].join('\n');
+
+/**
+ * Preflight evaluation that ensures tmux is on PATH before the CLI runs.
+ *
+ * @throws {Error} When tmux is missing from PATH.
+ * @returns {void}
+ */
+(function preflight() {
+  try {
+    execFileSync('which', ['tmux'], { stdio: 'ignore' });
+  } catch {
+    throw new Error(TMUX_MISSING);
+  }
+}());
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8'));

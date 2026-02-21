@@ -31,8 +31,16 @@
     "pretest": "node --env-file-if-exists=.env scripts/clean-test-repo.js",
     "test": "node --env-file-if-exists=.env --test --test-concurrency=1 --experimental-test-coverage packages/*/test/*.test.js",
     "e2e": "node --env-file-if-exists=.env scripts/clean-test-repo.js && node --env-file-if-exists=.env --test --test-concurrency=1 e2e/*.test.js",
-    "lint:secrets": "secretlint '**/*'"
+    "lint:secrets": "npx secretlint \"**/*\"",
+    "prepublishOnly": "pnpm lint:secrets",
+    "prepare": "node node_modules/pre-commit/install.js && node node_modules/pre-push/install.js"
   },
+  "pre-commit": [
+    "lint:secrets"
+  ],
+  "pre-push": [
+    "lint:secrets"
+  ],
   "dependencies": {
     "@mcp-layer/cli": "^1.0.0",
     "@octokit/rest": "^21.1.1",
@@ -41,11 +49,12 @@
     "mustache": "^4.2.0",
     "secretlint": "^11.3.1",
     "text-hex": "^1.0.0",
-    "winston": "^3.17.0"
+    "winston": "^3.17.0",
+    "yaml": "^2.8.1"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/loreli-dev/loreli.git"
+    "url": "https://github.com/3rd-Eden/loreli.git"
   },
   "homepage": "https://www.npmjs.com/package/loreli",
   "engines": {
@@ -64,6 +73,8 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "^1.26.0"
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "pre-commit": "^1.2.2",
+    "pre-push": "^0.1.4"
   }
 }

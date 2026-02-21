@@ -13,6 +13,7 @@ import { Config } from 'loreli/config';
 import { Identity, Registry } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
+import { Tmux } from 'loreli/tmux';
 
 /**
  * Test repository — set via LORELI_TEST_REPO env var.
@@ -95,13 +96,19 @@ export function skipWithoutTestRepo(t) {
 
 /**
  * Skip guard for tests that need real backends (claude, codex, etc.)
- * on PATH. Discovers backends and returns true if none are found.
+ * on PATH and a working tmux install. Discovers backends and returns
+ * true if none are found or tmux is missing.
  *
  * @param {object} t - Test context with skip().
  * @param {BackendRegistry} backends - Backend registry instance.
  * @returns {Promise<boolean>} True if the test should be skipped.
  */
 export async function skipWithoutBackends(t, backends) {
+  if (!Tmux.available()) {
+    t.skip('tmux not available');
+    return true;
+  }
+
   await backends.discover();
   if (!backends.available().length) {
     t.skip('No CLI backends available (install claude or codex)');

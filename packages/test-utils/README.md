@@ -31,7 +31,7 @@ Skip guard for tests requiring `LORELI_TEST_REPO`.
 
 #### `skipWithoutBackends(t, backends)` → Promise\<boolean\>
 
-Skip guard for tests requiring real CLI backends (claude, codex, etc.) on PATH.
+Skip guard for tests requiring real CLI backends (claude, codex, etc.) on PATH and a working tmux install.
 
 #### `createHub()` → GitHubHub
 

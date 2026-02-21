@@ -4,20 +4,22 @@ MCP server for agentic team orchestration via GitHub. Exposes orchestration tool
 
 ## Quick Start
 
+Run this command to start the MCP server over stdio when you want to connect a client directly; the process should stay running and wait for MCP messages.
+
 ```bash
-# Start the MCP server (stdio transport)
 loreli mcp
+```
 
-# List available tools via CLI
+Before using the CLI tool commands below, configure an MCP server entry named `loreli` in your client or global config (for example `~/.cursor/mcp.json`, `~/.claude/.mcp.json`, or `~/.codex/config.toml`). This matters because the CLI resolves tool invocations through that server entry, and without it the commands will fail. When configured correctly, you should see the tool list printed and each command should execute successfully.
+
+```bash
 loreli tools list
-
-# Call a tool directly
 loreli tools start --repo owner/repo
 loreli tools team_status
 loreli tools agents --action check
 ```
 
-All MCP tools are automatically available as CLI commands through `@mcp-layer/cli`. Run `loreli --help` for the full list.
+All MCP tools are automatically available as CLI commands through `@mcp-layer/cli` once the `loreli` MCP server entry is configured. Run `loreli --help` for the full list.
 
 ## API Reference
 
@@ -274,3 +276,4 @@ The server identifies the connected MCP client via the standard `initialize` han
 | Hub unavailable | Tool returns error with guidance |
 | No planner agents | `start_planning` returns error |
 | No unclaimed issues | `start_work` returns "no unclaimed issues" message |
+| tmux missing | `loreli mcp` exits with install instructions |

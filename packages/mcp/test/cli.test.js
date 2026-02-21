@@ -11,15 +11,21 @@ const CLI = join(__dirname, '..', '..', '..', 'bin', 'loreli.js');
  * Run the CLI with the given arguments and return { stdout, stderr, code }.
  *
  * @param {string[]} args - CLI arguments.
+ * @param {{ env?: NodeJS.ProcessEnv }} [opts] - Execution options.
  * @returns {Promise<{ stdout: string, stderr: string, code: number }>}
  */
-function run(args) {
+function run(args, opts = {}) {
+  const env = {
+    ...process.env,
+    ...(opts?.env ?? {}),
+  };
+
   return new Promise(function executor(resolve) {
-    execFile('node', [CLI, ...args], { timeout: 10000 }, function done(err, stdout, stderr) {
+    execFile(process.execPath, [CLI, ...args], { timeout: 10000, env }, function done(err, stdout, stderr) {
       resolve({
         stdout: stdout ?? '',
         stderr: stderr ?? '',
-        code: err?.code ?? 0
+        code: err?.code ?? 0,
       });
     });
   });
@@ -102,6 +108,24 @@ describe('loreli CLI', function loreliCli() {
       assert.ok(stdout.includes('loreli mcp'));
     });
   });
+
+  describe('mcp preflight', function mcpPreflight() {
+    /**
+     * Verify tmux preflight fails fast with install guidance.
+     *
+     * @returns {Promise<void>}
+     */
+    async function rejectsWhenTmuxMissing() {
+      const { code, stderr } = await run(['mcp'], { env: { PATH: '' } });
+      assert.equal(code, 1);
+      assert.ok(stderr.includes('tmux is required'));
+      assert.ok(stderr.includes('brew install tmux'));
+      assert.ok(stderr.includes('apt install tmux'));
+    }
+
+    it('fails with actionable tmux install instructions', rejectsWhenTmuxMissing);
+  });
+
 
   describe('no arguments', function noArgs() {
     it('shows help output when run with no arguments', async function showsHelp() {

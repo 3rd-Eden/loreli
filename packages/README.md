@@ -75,6 +75,12 @@ node --test packages/tmux/test/index.test.js
 pnpm e2e
 ```
 
+Secret scanning runs automatically on commit, git push, and npm publish. This matters because it keeps credentials from ever reaching npm or GitHub, and the expected behavior is a failed commit/push/publish with a secretlint report if anything suspicious is detected. You can run the same scan manually with:
+
+```bash
+pnpm lint:secrets
+```
+
 ## Test Utilities
 
 Integration-test helpers live in [`packages/test-utils/README.md`](./test-utils/README.md).
