@@ -31,6 +31,31 @@ infer('gemini-pro');               // 'unknown'
 infer(null);                       // 'unknown'
 ```
 
+### `side(provider)` → `'yang' | 'yin'`
+
+Resolve the yin/yang side for a provider. Known providers use explicit mappings; unknown providers are assigned deterministically using a stable hash so pairing remains consistent across runs.
+
+```js
+import { side } from 'loreli/identity';
+
+side('openai');            // 'yang'
+side('anthropic');         // 'yin'
+side('cursor-openai');     // 'yang'
+side('cursor-anthropic');  // 'yin'
+```
+
+### `vendor(provider)` → string
+
+Normalize provider names to canonical vendor names for model/config lookups. Cursor virtual providers strip the `cursor-` prefix.
+
+```js
+import { vendor } from 'loreli/identity';
+
+vendor('cursor-openai');    // 'openai'
+vendor('cursor-anthropic'); // 'anthropic'
+vendor('openai');           // 'openai'
+```
+
 ### `pick(themes)` → string
 
 Select a single theme from a config value that may be a string or an array of theme names. When given an array, picks one element at random. When given a string, returns it directly. Falls back to `'transformers'` for nullish input.

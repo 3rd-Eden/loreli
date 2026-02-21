@@ -426,7 +426,7 @@ check.positive(-1, 'count');  // throws: count must be a positive number
 | `check.name(str)` | `[A-Za-z0-9_-]+`, max 64 chars | `Agent name too long` / `Invalid agent name` |
 | `check.role(str)` | `planner` \| `action` \| `reviewer` | `Invalid role` |
 | `check.theme(str\|str[])` | Valid theme name(s); arrays must be non-empty | `Invalid theme` / `Theme list must not be empty` |
-| `check.provider(str)` | `openai` \| `anthropic` \| `multi` | `Invalid provider` |
+| `check.provider(str)` | `openai` \| `anthropic` \| `cursor-openai` \| `cursor-anthropic` | `Invalid provider` |
 | `check.positive(n, label)` | Finite positive number | `{label} must be a positive number` |
 
 All validators follow the pattern: required string → format check → return validated value. `null`, `undefined`, and empty strings are rejected with "required" errors.

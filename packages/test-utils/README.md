@@ -9,7 +9,7 @@ Shared test infrastructure for Loreli integration tests. Consolidates helpers fr
 | Name | Description |
 |------|-------------|
 | `TEST_REPO` | Test repository — set via `LORELI_TEST_REPO` env var (no default; tests skip when unset) |
-| `TEST_SESSION` | Tmux session name for test agents (`loreli-test`) |
+| `TEST_SESSION` | Tmux session name for test agents (`loreli-test-<pid>`) |
 
 ### Functions
 
@@ -24,6 +24,10 @@ Ensure the test identity's labels exist in the test repository. Must be called o
 #### `skipWithoutToken(t)` → boolean
 
 Skip guard for tests requiring `GITHUB_TOKEN`.
+
+#### `skipWithoutTestRepo(t)` → boolean
+
+Skip guard for tests requiring `LORELI_TEST_REPO`.
 
 #### `skipWithoutBackends(t, backends)` → Promise\<boolean\>
 
@@ -64,6 +68,16 @@ const cleanup = new Cleanup(hub, TEST_REPO);
 cleanup.issues.push(issue.number);
 await cleanup.flush();
 ```
+
+### Re-exports
+
+This package re-exports core classes used frequently in integration tests so test files can import from one place:
+
+- `GitHubHub` (from `loreli/hub`)
+- `Config` (from `loreli/config`)
+- `Identity`, `Registry` (from `loreli/identity`)
+- `BackendRegistry` (from `loreli/agent`)
+- `Storage` (from `loreli/session`)
 
 ## Scope Boundary
 

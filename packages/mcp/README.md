@@ -63,7 +63,7 @@ All tools are visible at all times. No progressive disclosure — every tool is 
 
 | Tool | Description |
 |------|-------------|
-| `add_agent` | Add an agent. Params: `provider` (openai, anthropic, multi), `role` (planner, action, reviewer), `model`, `theme`. |
+| `add_agent` | Add an agent. Params: `provider` (`openai`, `anthropic`, `cursor-openai`, `cursor-anthropic`), `role` (`planner`, `action`, `reviewer`), `model`, `theme`. |
 | `agents` | Query agent team state. Actions: `list` (show all agents with state, identity, role, and terminal output; optional `lines` param, default 40), `check` (liveness check for one or all agents). |
 | `start_planning` | Activate planner agents to analyze the repo and create draft work items. Accepts an `objective` to guide the planner. |
 | `start_work` | Begin action/review cycle. Action agents claim issues, do work, create PRs. Review agents are auto-assigned via yin/yang pairing. |
@@ -247,8 +247,8 @@ All tool handlers validate inputs before any side effects using `check.*` from `
 | `check.repo(str)` | Must match `owner/name` format |
 | `check.name(str)` | Alphanumeric + hyphens/underscores, max 64 chars |
 | `check.role(str)` | Must be `planner`, `action`, or `reviewer` |
-| `check.theme(str)` | Must be `transformers`, `pokemon`, `marvel`, or `digimon` |
-| `check.provider(str)` | Must be `openai`, `anthropic`, or `multi` |
+| `check.theme(str)` | Must be one of the supported themes (`transformers`, `pokemon`, `marvel`, `digimon`, `starwars`, `lotr`, `dragonball`, `avatar`, `zelda`) |
+| `check.provider(str)` | Must be `openai`, `anthropic`, `cursor-openai`, or `cursor-anthropic` |
 | `check.positive(n, label)` | Must be a finite positive number |
 
 Invalid inputs throw immediately with descriptive error messages before any GitHub API calls or state mutations.

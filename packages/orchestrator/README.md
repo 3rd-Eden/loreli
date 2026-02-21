@@ -50,10 +50,6 @@ Immediate termination. Last resort for stuck agents.
 
 ### Coordination Methods
 
-#### `orchestrator.pair(identity)` → object | null
-
-Proxy to `identityRegistry.pair()`. Finds the opposing-provider agent.
-
 #### `orchestrator.enlist(provider, role, opts?)` → Promise\<object\>
 
 Create and spawn a new agent via the Factory.

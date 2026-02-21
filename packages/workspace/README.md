@@ -1,237 +1,136 @@
 # loreli/workspace
 
-Agent environment lifecycle management. Handles local filesystem preparation for CLI-backed agents — creating working directories, scaffolding MCP configs, managing git worktrees, and cleaning up after agent removal.
+Local workspace lifecycle for Loreli agents.
 
-This package owns the **local** side of agent environments. It does NOT handle remote GitHub scaffolding (that's start's concern). The distinction: workspace prepares the agent's machine-local working directory; start scaffolds files in the GitHub repository.
-
-## Research Findings
-
-Evaluated npm packages for git worktree lifecycle (`@kanamara/worktree`, `@johnlindquist/worktree`, `branchlet`, `@camoneart/maestro`). All are interactive CLI tools for developer workflows — none provide a programmatic API suitable for automated agent workspace management. Built from scratch using `node:child_process` for git worktree commands.
+This package prepares agent directories, scaffolds local MCP configs and safety hooks, manages clone-based workspaces, and provides git helpers used by action/review/context flows.
 
 ## API Reference
 
-### `prepare(cwd)`
+### Constants
 
-Scaffold MCP config files into an agent's working directory so CLI backends discover Loreli tools on startup. Uses exclusive-create (`wx` flag) so existing files are never overwritten — safe to call on directories that already have configs.
+| Name | Type | Description |
+|------|------|-------------|
+| `ENTRY` | `{ command: string, args: string[] }` | Loreli MCP entry used in JSON-based configs. |
+| `MCP_JSON` | `string` | Default JSON config body for `.mcp.json` and `.cursor/mcp.json`. |
+| `CODEX_TOML` | `string` | Default TOML config body for `.codex/config.toml`. |
 
-Creates:
-- `.mcp.json` — Claude's `--mcp-config` flag
-- `.cursor/mcp.json` — Cursor's workspace discovery
-- `.codex/config.toml` — Codex's config discovery
+### Config Generators
+
+#### `codexToml(context?)` → `string`
+
+Generate Codex TOML config content with optional agent context env keys.
+
+#### `mcpJson(context?, opts?)` → `string`
+
+Generate JSON MCP config content with optional agent context, token reference (`tokenRef`), and env file path (`envFile`).
+
+### Security/Hook Generators
+
+#### `denyScript(denied)` → `string`
+
+Generate the shared deny hook script used by Claude/Cursor shell hooks.
+
+#### `protectScript()` → `string`
+
+Generate the file-write protection hook script for protected paths.
+
+#### `claudeHooks()` → `string`
+
+Generate `.claude/settings.local.json` hook config content.
+
+#### `cursorMatcher(denied)` → `string`
+
+Build Cursor `beforeShellExecution` matcher regex from denied commands.
+
+#### `cursorHooks(denied)` → `string`
+
+Generate `.cursor/hooks.json` hook config content.
+
+### Workspace Lifecycle
+
+#### `pathFor(name, root?)` → `string`
+
+Resolve deterministic workspace path: `<root>/loreli-<name>`.
+
+- Default `root`: `~/.loreli/workspaces` (or `LORELI_HOME/workspaces`).
+
+#### `prepare(cwd, context?, descriptors?)` → `Promise<void>`
+
+Prepare a workspace directory by writing MCP configs, safety files, deny/protect scripts, and merged hook entries.
+
+When `context` is provided, session/agent/repo env values are embedded into generated configs. When `descriptors` are provided (from backend scaffolding), descriptor-driven config/hook/file generation is used.
+
+This example demonstrates preparing a workspace with context and denied commands. This matters because agents must boot with MCP connectivity and command guardrails. Expected result: config files and hook scripts are created/updated in place.
 
 ```js
 import { prepare } from 'loreli/workspace';
 
-await prepare('/tmp/loreli-optimus-0');
-// Creates .mcp.json, .cursor/mcp.json, .codex/config.toml
-// Second call is a no-op (idempotent)
-```
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `cwd` | `string` | Absolute path to the agent workspace |
-
-**Throws**: Filesystem errors other than `EEXIST` (which are expected and silently ignored).
-
-When a `context.denied` array is provided with one or more command names, `prepare()` also scaffolds deny enforcement files:
-
-- `.loreli/deny.sh` — Common shell script (mode `0o755`) that blocks denied commands via exit code 2. Always overwritten when the deny list changes.
-- `.claude/settings.local.json` — Claude Code `PreToolUse` hook referencing the deny script. **Merged** into existing file — user-defined hooks and non-hook settings are preserved.
-- `.cursor/hooks.json` — Cursor Agent `beforeShellExecution` hook with regex matcher. **Merged** into existing file — user-defined hooks are preserved.
-
-Loreli's hook entry is identified by its reference to `deny.sh` in the command string. On subsequent runs, the existing entry is updated in place rather than duplicated, so changing the deny list between sessions updates the matcher without disturbing user hooks.
-
-```js
 await prepare('/tmp/loreli-optimus-0', {
-  session: 's1', agent: 'optimus-0', repo: 'owner/repo',
+  session: 's1',
+  agent: 'optimus-0',
+  repo: 'owner/repo',
   denied: ['gh', 'curl']
 });
-// Creates .loreli/deny.sh, merges into .claude/settings.local.json and .cursor/hooks.json
 ```
 
-See the [config README](../config/README.md#tool-blocking) for the full enforcement architecture.
+#### `mirror(url, opts?)` → `Promise<string>`
 
-### `pathFor(name)`
+Ensure a local bare mirror exists under `<home>/repos`. Fetches if mirror exists, clones if not.
 
-Compute the deterministic workspace path for an agent by name. All agents get a predictable location under the workspace root directory.
+#### `create(repo, branch, name, root?, context?, descriptors?)` → `Promise<string>`
 
-```js
-import { pathFor } from 'loreli/workspace';
+Create or reuse an agent workspace. Current behavior is clone-based workspace creation (not git worktree-based execution) with branch initialization, optional remote auth setup, and preparation/scaffolding.
 
-pathFor('optimus-0');
-// '~/.loreli/workspaces/loreli-optimus-0' (default root)
-
-pathFor('optimus-0', '/var/workspaces');
-// '/var/workspaces/loreli-optimus-0'
-```
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `name` | `string` | — | Agent identity name |
-| `root` | `string` | `'/tmp'` | Base directory for workspaces |
-
-**Returns**: `string` — Absolute path to the agent's workspace directory.
-
-### `create(repo, branch, name, root?)`
-
-Create a git worktree for an agent. Clones the repo into a new worktree at the path returned by `pathFor(name, root)`, checking out the specified branch. Calls `prepare()` on the resulting directory.
+This example demonstrates provisioning an agent workspace for branch work. This matters because action agents need an isolated git directory with local `.git` state. Expected result: returned `cwd` contains a prepared clone with agent branch checked out.
 
 ```js
 import { create } from 'loreli/workspace';
 
-const cwd = await create('owner/repo', 'feature-branch', 'optimus-0');
-// Clones repo into /tmp/loreli-optimus-0 as a worktree on feature-branch
-// MCP configs are scaffolded into the worktree
+const cwd = await create('/path/to/bare-or-local-repo', 'main', 'optimus-0');
 ```
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `repo` | `string` | — | Repository path (local) or "owner/name" for clone |
-| `branch` | `string` | — | Branch to checkout in the worktree |
-| `name` | `string` | — | Agent identity name |
-| `root` | `string` | `'/tmp'` | Base directory for workspaces |
+#### `clean(name, root?)` → `Promise<void>`
 
-**Returns**: `Promise<string>` — Absolute path to the created worktree.
+Delete an agent workspace directory (best effort). Attempts worktree remove first, then force-removes directory.
 
-**Throws**: When `git worktree add` fails (e.g. branch doesn't exist, repo not found).
+#### `prune(sessionId, root?)` → `Promise<string[]>`
 
-### `clean(name, root?)`
+Remove stale `loreli-*` workspaces not owned by `sessionId`.
 
-Remove an agent's workspace directory and its git worktree registration. Called during agent shutdown/kill to reclaim disk space and prevent stale worktree entries.
+#### `reset(cwd, name, issue?, base?)` → `Promise<void>`
 
-```js
-import { clean } from 'loreli/workspace';
+Reset workspace to a clean issue branch from remote `base` (default `main`).
 
-await clean('optimus-0');
-// Removes /tmp/loreli-optimus-0 and its worktree entry
-```
+#### `checkout(cwd, branch, base?)` → `Promise<void>`
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `name` | `string` | — | Agent identity name |
-| `root` | `string` | `'/tmp'` | Base directory for workspaces |
+Fetch and check out a remote branch in an existing workspace, also syncing local base ref.
 
-**Returns**: `Promise<void>`
+#### `hasChanges(cwd)` → `Promise<boolean>`
 
-**Throws**: Only on unexpected filesystem errors. Missing directories are silently ignored.
+Return whether workspace has uncommitted/untracked changes (`git status --porcelain`).
 
-### `prune(sessionId, root?)`
+#### `commitAndPush(cwd, message)` → `Promise<{ pushed: boolean, sha: string }>`
 
-Remove workspaces that do not belong to the current session. Reads the `.loreli/session` marker inside each `loreli-*` directory under the workspace root. Workspaces whose marker does not match `sessionId` — or that have no marker (legacy) — are removed. Non-loreli directories are left untouched.
+Stage, commit, and attempt push. Returns commit SHA and whether push succeeded.
 
-Called automatically at start when `cleanup.autoprune` is `true`.
+### Git Context Helpers
 
-```js
-import { prune } from 'loreli/workspace';
+#### `blame(cwd, file, line)` → `Promise<{ sha: string, author: string, date: string, summary: string }>`
 
-const removed = await prune('current-session-id');
-// ['stale-agent-0', 'old-agent-1']
-```
+Run porcelain git blame for a single line and return parsed metadata.
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `sessionId` | `string` | — | Current session ID to keep |
-| `root` | `string` | `DEFAULT_ROOT` | Base directory for workspaces |
+#### `gitlog(cwd, file, opts?)` → `Promise<Array<{ sha: string, date: string, message: string }>>`
 
-**Returns**: `Promise<string[]>` — Agent names whose workspaces were removed.
-
-### Template Constants
-
-Pre-built config content strings exported for both local workspace scaffolding and remote GitHub scaffolding.
-
-| Constant | Description |
-|----------|-------------|
-| `MCP_JSON` | JSON string for `.mcp.json` and `.cursor/mcp.json` |
-| `CODEX_TOML` | TOML string for `.codex/config.toml` |
-| `ENTRY` | Object `{ command, args }` for MCP server entries |
-| `CONFIGS` | Array of `{ path, format, marker }` for all MCP config locations |
-
-```js
-import { MCP_JSON, CODEX_TOML, ENTRY, CONFIGS } from 'loreli/workspace';
-
-// MCP_JSON: '{"mcpServers":{"loreli":{"command":"npx","args":["loreli","mcp"]}}}'
-// ENTRY: { command: 'npx', args: ['loreli', 'mcp'] }
-// CONFIGS: [{ path: '.mcp.json', format: 'json', marker: 'loreli' }, ...]
-```
-
-### Deny Enforcement Generators
-
-Helper functions for generating tool-blocking enforcement files. These are exported for testing and for consumers that need to generate enforcement files outside of `prepare()`.
-
-#### `denyScript(denied)` -> `string`
-
-Generate the common deny shell script content. The script reads JSON from stdin, extracts the command (supporting both Claude Code and Cursor Agent input formats), and exits with code 2 if the first token matches a denied command.
-
-```js
-import { denyScript } from 'loreli/workspace';
-
-const script = denyScript(['gh', 'curl']);
-// Returns: #!/bin/bash script with case statement matching gh|curl
-```
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `denied` | `string[]` | Command names to block |
-
-**Returns**: `string` — Shell script content.
-
-#### `claudeHooks()` -> `string`
-
-Generate Claude Code project hook config for `.claude/settings.local.json`. References `.loreli/deny.sh` via `$CLAUDE_PROJECT_DIR` for `PreToolUse` events on Bash tools.
-
-```js
-import { claudeHooks } from 'loreli/workspace';
-
-const json = claudeHooks();
-// Returns: JSON with hooks.PreToolUse config
-```
-
-**Returns**: `string` — JSON string.
-
-#### `cursorHooks(denied)` -> `string`
-
-Generate Cursor Agent hook config for `.cursor/hooks.json`. Includes a regex matcher that pre-filters commands at the hook level.
-
-```js
-import { cursorHooks } from 'loreli/workspace';
-
-const json = cursorHooks(['gh', 'curl']);
-// Returns: JSON with hooks.beforeShellExecution config
-```
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `denied` | `string[]` | Command names to block |
-
-**Returns**: `string` — JSON string.
-
-#### `cursorMatcher(denied)` -> `string`
-
-Build the regex matcher string used by Cursor's `beforeShellExecution` hook. Matches commands whose first token is any denied binary, handling both `"cmd args..."` and bare `"cmd"` patterns.
-
-```js
-import { cursorMatcher } from 'loreli/workspace';
-
-cursorMatcher(['gh', 'curl']);
-// Returns: '^gh |^gh$|^curl |^curl$'
-```
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `denied` | `string[]` | Command names to match |
-
-**Returns**: `string` — Regex pattern string.
-
-## Errors
-
-| Error | When | Resolution |
-|-------|------|------------|
-| `EACCES` | No write permission to workspace root | Check filesystem permissions |
-| `git worktree add failed` | Branch or repo doesn't exist | Verify repo is cloned and branch exists |
-| `git worktree remove failed` | Worktree is dirty or locked | Force clean or resolve conflicts |
+Run git log for a file and return parsed commit entries.
 
 ## Scope Boundary
 
-**In scope**: Local filesystem operations — directory creation, file scaffolding, git worktree lifecycle, cleanup.
+In scope:
+- local workspace preparation and cleanup
+- local MCP config/hook generation
+- clone/branch/reset/checkout helper operations
+- git context lookup helpers
 
-**Out of scope**: Remote GitHub scaffolding (`hub.write`), tmux pane management (`@loreli/tmux`), agent process lifecycle (`@loreli/agent`).
+Out of scope:
+- remote GitHub scaffolding and repository writes (`loreli/hub`)
+- agent process lifecycle (`loreli/agent`, `loreli/orchestrator`)

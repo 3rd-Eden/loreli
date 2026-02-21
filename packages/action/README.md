@@ -48,7 +48,7 @@ Determine who claimed an issue by parsing claim comments.
 
 ### Reactor Handlers
 
-The action workflow registers a `dispatch` handler that runs on every reactor tick. It checks for unclaimed `loreli`-labeled issues and dispatches available agents. When no agents are available and unclaimed issues exist, `dispatch` auto-spawns a single action agent via `enlist()`, mirroring the `rework()` auto-spawn pattern. Humans or agents can call `add_agent` for additional capacity beyond this default.
+The action workflow registers a `dispatch` handler that runs on every reactor tick. It checks for unclaimed `loreli`-labeled issues and dispatches available existing agents (`spawned` or `dormant`). Agent creation is handled by orchestrator scaling (`scale()`), not by `dispatch()` itself.
 
 The reactive cycle is: spawn on demand, do work, get reaped when idle. On the next tick, if more work exists, another agent spawns.
 

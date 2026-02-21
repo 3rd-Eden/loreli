@@ -211,22 +211,6 @@ When HITL (human in the loop) is active, sessions track additional state:
 | `agentApprovals` | `Array<{name, provider, timestamp}>` | `[]` | Agent approval records |
 | `hitlAt` | `string\|null` | `null` | ISO timestamp when HITL was activated |
 
-### Role
-
-Loads and renders prompt templates with Mustache variables.
-
-```js
-import { Role } from 'loreli/agent';
-
-const role = new Role('action');
-const prompt = await role.prompt({
-  name: 'optimus-0', repo: 'owner/repo',
-  faction: 'autobots', provider: 'openai'
-});
-```
-
-**Valid roles**: `planner`, `action`, `reviewer`
-
 ### BackendRegistry
 
 Discovers available backends at startup by checking which CLI binaries exist on PATH.
@@ -237,8 +221,8 @@ import { BackendRegistry } from 'loreli/agent';
 const registry = new BackendRegistry();
 await registry.discover();
 
-registry.available();   // [{ name, provider, binary, type }]
-registry.providers();   // ['anthropic', 'openai', 'multi']
+registry.available();   // [{ name, provider, binary }]
+registry.providers();   // ['anthropic', 'openai', 'cursor-openai', 'cursor-anthropic']
 registry.has('cursor'); // true if cursor-agent is installed
 registry.has('claude'); // true if claude is installed
 
@@ -323,19 +307,18 @@ const stripped = output.strip(raw);       // strip ANSI only
 const short = output.truncate(raw, 5000); // truncate only, custom limit
 ```
 
-### Storage
+### Workspace Preparation Re-export
 
-Persistent session files in `~/.loreli/`.
+`loreli/agent` re-exports `prepare` from `loreli/workspace` for callers that build agents and workspaces together.
 
 ```js
-import { Storage } from 'loreli/session';
+import { prepare } from 'loreli/agent';
 
-const storage = new Storage({ home: process.env.LORELI_HOME });
-await storage.init('session-id');
-await storage.save('session-id', 'optimus-0', agentData);
-const data = await storage.load('session-id', 'optimus-0');
-const agents = await storage.agents('session-id');
-const sessions = await storage.sessions();
+await prepare('~/.loreli/workspaces/loreli-optimus-0', {
+  session: 's1',
+  agent: 'optimus-0',
+  repo: 'owner/repo'
+});
 ```
 
 ### Model Aliases

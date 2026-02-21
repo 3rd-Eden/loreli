@@ -75,7 +75,7 @@ Resolve the planning objective from the parent issue by finding the parent via `
 
 ```js
 risk.reactor()
-// → { assess: fn, verdict: fn, 'risk-reap': fn }
+// → { 'risk-hydrate': fn, assess: fn, verdict: fn, 'risk-reap': fn }
 ```
 
 These must be registered **before** review handlers in the orchestrator so labels are applied before `scan()` checks for them.

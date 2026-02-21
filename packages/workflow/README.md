@@ -87,13 +87,14 @@ const signal = await reviewWorkflow.demand('owner/repo');
 // { workload: 3, supply: 1, deficit: 2 } — needs 2 more reviewers
 ```
 
-#### `workflow.pair(identity)` → object | null
+#### `workflow.pair(identity, candidates)` → object | null
 
 Find the opposing-provider agent for yin/yang review pairing. Delegates to the orchestrator's identity registry.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `identity` | `Identity` | The identity to find an opposite for |
+| `candidates` | `object[]` | Candidate objects with an `identity` field |
 
 **Returns**: The matching agent, or `null`.
 

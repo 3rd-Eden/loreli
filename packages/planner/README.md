@@ -19,7 +19,18 @@ Labels act as a state machine on each discussion:
 | Blocked | `loreli:blocked` + `loreli:changes-requested` | Parked until dependency resolves |
 | Approved | `loreli:approved` | Promoted to issue |
 
-The reactor tick pipeline runs handlers in order: **unblock → revise → review → promote**. `unblock` runs first so freshly unblocked discussions can enter review on the same tick.
+The reactor tick pipeline runs handlers in order: **planner-hydrate → planner-recover → unblock → revise → review → promote → link → planner-reap**. `unblock` runs before review so freshly unblocked discussions can enter review on the same tick.
+
+```mermaid
+flowchart LR
+  H["planner-hydrate"] --> R["planner-recover"]
+  R --> U["unblock"]
+  U --> V["revise"]
+  V --> W["review"]
+  W --> P["promote"]
+  P --> L["link"]
+  L --> X["planner-reap"]
+```
 
 ### Blocker Detection
 
@@ -61,7 +72,7 @@ import { PlannerWorkflow } from 'loreli/planner';
 const planner = new PlannerWorkflow(orchestrator, hub);
 ```
 
-The constructor accepts the orchestrator (EventEmitter) and hub (GitHub API). The workflow auto-registers its reactor handlers and event listeners when `setup()` is called.
+The constructor accepts the orchestrator (EventEmitter) and hub (GitHub API).
 
 #### Static Properties
 
@@ -93,7 +104,7 @@ Runs FIRST in the tick pipeline.
 
 Handle discussions with `loreli:changes-requested` label (excluding blocked discussions). For each discussion:
 
-1. Scans comments for issue references and classifies them via LLM as blockers or informational
+1. Scans comments for issue references and classifies them using keyword heuristics (`extractRefs` + `classifyRefs`)
 2. Parks blocked discussions (applies `loreli:blocked`, stores in `_blocked` map)
 3. Increments `_revisionRounds` for non-blocked discussions
 4. At `maxRounds`: dispatches tiebreaker revision with special prompt
@@ -118,12 +129,20 @@ Signal a concern or feature idea by creating a discussion in the Loreli category
 
 ### Reactor Handlers
 
-The planner registers four handlers with the orchestrator's reactor that run on every tick in this order:
+The planner registers eight handlers with the orchestrator's reactor:
 
 ```js
-// Registered automatically via setup()
 planner.reactor()
-// → { unblock: fn, revise: fn, review: fn, promote: fn }
+// → {
+//   'planner-hydrate': fn,
+//   'planner-recover': fn,
+//   unblock: fn,
+//   revise: fn,
+//   review: fn,
+//   promote: fn,
+//   link: fn,
+//   'planner-reap': fn
+// }
 ```
 
 ### Events

@@ -60,11 +60,11 @@ Post an approval comment using the hub's scoped identity.
 
 ### Reactor Handlers
 
-The review workflow registers four handlers with the orchestrator's tick loop:
+The review workflow registers five handlers with the orchestrator's tick loop:
 
 ```js
 review.reactor()
-// → { scan: fn, forward: fn, land: fn, 'review-reap': fn }
+// → { 'review-hydrate': fn, scan: fn, forward: fn, land: fn, 'review-reap': fn }
 ```
 
 These are called sequentially on every tick to drive the PR lifecycle. Risk handlers (`loreli/risk`) must be registered **before** review handlers so labels are applied before `scan()` checks for them.

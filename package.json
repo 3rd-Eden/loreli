@@ -51,6 +51,8 @@
   "files": [
     "bin/",
     "packages/*/src/",
+    "packages/*/README.md",
+    "packages/README.md",
     "packages/*/prompts/",
     "packages/mcp/scaffolding/",
     "packages/mcp/instructions.md",
