@@ -89,6 +89,11 @@ export default {
         return { content: [{ type: 'text', text: 'Run start first to initialize the hub.' }], isError: true };
       }
 
+      const actionAgents = ctx.action.agents?.() ?? [];
+      if (!actionAgents.length) {
+        throw new Error('No action agents available. Add an agent first.');
+      }
+
       log.info(`start_work: ${repo}`);
 
       // Delegate to action workflow which handles claim, label, prompt, dispatch

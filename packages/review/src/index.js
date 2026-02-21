@@ -782,10 +782,11 @@ export class ReviewWorkflow extends Workflow {
         const categories = this.orchestrator.cfg?.get?.('feedback.categories');
         const { category, confidence } = classify(latest.body, { categories });
         if (confidence > 0) {
+          const identity = this.orchestrator.clientIdentity;
           const provider = this.orchestrator.agents.get(tracking.reviewer)?.identity?.provider ?? 'unknown';
           const marker = mark('feedback', { category, confidence: confidence.toFixed(2), provider });
           try {
-            await this.hub.comment(repo, prNum, marker);
+            if (identity) await this.hub.as(identity, 'orchestrator').comment(repo, prNum, marker);
             log.debug(`forward: classified feedback on PR #${prNum} as ${category} (${confidence.toFixed(2)})`);
           } catch (err) { log.debug(`forward: feedback marker failed: ${err.message}`); }
         }

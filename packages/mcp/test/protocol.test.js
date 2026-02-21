@@ -114,12 +114,12 @@ describe('MCP protocol integration', function mcpProtocol() {
   });
 
   describe('MCP readiness marker', function readinessMarker() {
-    it('writes .loreli-mcp-ready file in cwd after client initializes', async function readyFile() {
+    it('writes .loreli/mcp-ready file in cwd after client initializes', async function readyFile() {
       // The oninitialized callback writes a readiness marker so CLI
       // backends can detect when MCP tools are discoverable. This test
       // connects a fresh client and verifies the file is created.
       const cwd = process.cwd();
-      const readyPath = join(cwd, '.loreli-mcp-ready');
+      const readyPath = join(cwd, '.loreli', 'mcp-ready');
 
       // Clean up any leftover marker from previous tests
       try { await rm(readyPath); } catch { /* not present */ }

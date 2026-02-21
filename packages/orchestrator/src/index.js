@@ -594,6 +594,15 @@ export class Orchestrator extends EventEmitter {
     }
 
     await this.spawn(agent);
+
+    if (this.sessionId && this.storage && agent.identity?.name && agent.paneId) {
+      const data = await this.storage.load(this.sessionId, agent.identity.name);
+      if (data) {
+        data.paneId = agent.paneId;
+        await this.storage.save(this.sessionId, agent.identity.name, data);
+      }
+    }
+
     return agent;
   }
 

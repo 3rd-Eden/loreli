@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mark, has, parse, strip, excise } from '../src/index.js';
+import { mark, has, parse, strip, stripLast, excise } from '../src/index.js';
 
 describe('loreli/marker', function loreliMarker() {
   describe('#mark', function markMethod() {
@@ -209,6 +209,31 @@ describe('loreli/marker', function loreliMarker() {
       const body = '<!-- loreli:agent name="x" -->\nContent\n<!-- loreli:signature -->\nRemoved';
       const result = strip(body, 'signature');
       assert.equal(result, '<!-- loreli:agent name="x" -->\nContent');
+    });
+  });
+
+  describe('#stripLast', function stripLastMethod() {
+    it('removes only the last marker when multiple exist', function lastOnly() {
+      const sig = '\n<!-- loreli:signature -->\n***\n| Agent | Model |';
+      const body = `## Content${sig}${sig}`;
+      const result = stripLast(body, 'signature');
+      assert.ok(result.includes('| Agent | Model |'), 'should retain first signature');
+      assert.ok(!result.includes('| Agent | Model |\n\n<!-- loreli:signature'), 'should remove second signature');
+    });
+
+    it('returns body unchanged when marker is not found', function unchanged() {
+      const body = 'No markers here';
+      assert.equal(stripLast(body, 'signature'), body);
+    });
+
+    it('behaves like strip when only one marker exists', function singleMarker() {
+      const body = 'Content\n<!-- loreli:signature -->\n***\nRemoved';
+      assert.equal(stripLast(body, 'signature'), 'Content');
+    });
+
+    it('returns body unchanged for null or empty body', function nullBody() {
+      assert.equal(stripLast(null, 'signature'), null);
+      assert.equal(stripLast('', 'signature'), '');
     });
   });
 

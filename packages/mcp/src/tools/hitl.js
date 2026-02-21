@@ -1,6 +1,6 @@
 import { logger } from 'loreli/log';
 import { check } from 'loreli/config';
-import { has } from 'loreli/marker';
+import { has, parse } from 'loreli/marker';
 
 const log = logger('hitl');
 
@@ -103,13 +103,17 @@ export default {
       const allComments = await ctx.hub.comments(repo, pr);
       const comments = allComments.filter(function afterHitl(c) { return c.created > since; });
 
-      // Filter out comments that carry a loreli:agent marker in the body.
-      // All agent comments are posted via hub.as(identity, role).comment()
-      // which injects a machine-readable marker. We use the marker instead
-      // of parsing the visible signature table — this catches comments from
-      // released agents too, not just those in the active registry.
+      // Filter out comments whose agent marker names an identity in the
+      // registry's active list. Both agent and human comments may carry
+      // the agent marker when posted via hub.as(identity, role).comment();
+      // we distinguish by whether the marker's name is a known agent.
+      const activeNames = new Set(
+        (ctx.identityRegistry?.active?.() ?? []).map(function name(i) { return i.name; })
+      );
       const human = comments.filter(function notAgent(c) {
-        return !has(c.body, 'agent');
+        if (!has(c.body, 'agent')) return true;
+        const data = parse(c.body, 'agent');
+        return !data?.name || !activeNames.has(data.name);
       });
 
       if (!human.length) {

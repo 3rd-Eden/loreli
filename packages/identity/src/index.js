@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mark, has, strip as stripMarker } from 'loreli/marker';
+import { mark, has, stripLast } from 'loreli/marker';
 import transformers from './themes/transformers.js';
 import pokemon from './themes/pokemon.js';
 import marvel from './themes/marvel.js';
@@ -401,7 +401,7 @@ export class Identity {
    * @returns {string} Content with trailing signature removed.
    */
   static strip(body) {
-    if (has(body, 'signature')) return stripMarker(body, 'signature');
+    if (has(body, 'signature')) return stripLast(body, 'signature');
     return body;
   }
 

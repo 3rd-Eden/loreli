@@ -20,7 +20,7 @@ import { Config } from 'loreli/config';
 import { has as hasMarker } from 'loreli/marker';
 import {
   createHub, createAgent, skipWithoutBackends, resetTestSession, killTestSession,
-  Cleanup, TEST_REPO, skipWithoutToken,
+  Cleanup, TEST_REPO, skipWithoutToken, skipWithoutTestRepo,
   testIdentity, ensureTestLabels
 } from './helpers.js';
 
@@ -467,6 +467,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       } catch (err) {
         assert.ok(
           err.message.includes('Review cannot be requested') ||
+          err.message.includes('Reviews may only be requested from collaborators') ||
           err.message.includes('client identity') ||
           err.message.includes('Not Found'),
           `Unexpected HITL error: ${err.message}`
@@ -696,6 +697,8 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
 
     it('spawns agent using discovered backend', async function spawnsReal(t) {
+      if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const orch = new Orchestrator({
@@ -710,7 +713,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
         identityRegistry: registry,
         backendRegistry: backends,
         orchestrator: orch,
-        repo: 'owner/repo',
+        repo: TEST_REPO,
         config: null,
         sessionId: sid,
         storage,
@@ -733,6 +736,8 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
 
     it('saves session data before spawn so agent MCP server can hydrate', async function savesBeforeSpawn(t) {
+      if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const orch = new Orchestrator({
@@ -756,7 +761,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
         identityRegistry: registry,
         backendRegistry: backends,
         orchestrator: orch,
-        repo: 'owner/repo',
+        repo: TEST_REPO,
         config: null,
         sessionId: sid,
         storage,
@@ -769,7 +774,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
       assert.ok(dataAtSpawnTime, 'session data should exist before spawn() is called');
       assert.equal(dataAtSpawnTime.role, 'planner', 'saved role should match');
-      assert.equal(dataAtSpawnTime.repo, 'owner/repo', 'saved repo should match');
+      assert.equal(dataAtSpawnTime.repo, TEST_REPO, 'saved repo should match');
       assert.ok(dataAtSpawnTime.identity, 'saved identity should exist');
 
       for (const name of [...orch.agents.keys()]) {
@@ -778,6 +783,8 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
 
     it('picks a random provider when provider is omitted', async function randomProvider(t) {
+      if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const orch = new Orchestrator({
@@ -792,7 +799,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
         identityRegistry: registry,
         backendRegistry: backends,
         orchestrator: orch,
-        repo: 'owner/repo',
+        repo: TEST_REPO,
         config: null,
         sessionId: sid,
         storage,
@@ -895,6 +902,8 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
 
     it('second agent inherits theme from the first agent (theme coherence)', async function themeCoherence(t) {
+      if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const localReg = new Registry();
@@ -913,7 +922,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
         identityRegistry: localReg,
         backendRegistry: backends,
         orchestrator: orch,
-        repo: 'owner/repo',
+        repo: TEST_REPO,
         config,
         sessionId: sid,
         storage,
@@ -1520,7 +1529,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const comments = await hub.comments(TEST_REPO, issue.number);
       const last = comments.at(-1);
       assert.ok(last.body.includes('Ready for review'));
-      assert.ok(last.body.includes('Field | Value'), 'Comment should have agent stamp');
+      assert.ok(last.body.includes('| Agent |'), 'Comment should have agent stamp');
 
       await cleanup.flush();
     });

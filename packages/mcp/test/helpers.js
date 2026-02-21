@@ -3,7 +3,7 @@
  */
 export {
   TEST_REPO, TEST_SESSION,
-  testIdentity, ensureTestLabels, skipWithoutToken, skipWithoutBackends,
+  testIdentity, ensureTestLabels, skipWithoutToken, skipWithoutTestRepo, skipWithoutBackends,
   createHub, createConfig, createAgent, createTmpDir,
   resetTestSession, killTestSession,
   Cleanup,

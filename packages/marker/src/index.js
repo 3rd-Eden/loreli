@@ -129,6 +129,27 @@ export function strip(body, type) {
 }
 
 /**
+ * Removes the last marker of the given type and everything after it,
+ * trimming trailing whitespace from the remaining content.
+ *
+ * Use when multiple markers exist and only the trailing one should be
+ * removed (e.g. duplicate signatures at end of body).
+ *
+ * @param {string | null | undefined} body - GitHub comment/PR/discussion body.
+ * @param {string} type - Marker type to strip from.
+ * @returns {string | null | undefined} Body with last marker and trailing content removed.
+ */
+export function stripLast(body, type) {
+  if (body == null || body === '') return body;
+  const re = new RegExp(regex(type).source, 'g');
+  let lastIdx = -1;
+  let m;
+  while ((m = re.exec(body)) !== null) lastIdx = m.index;
+  if (lastIdx === -1) return body;
+  return body.slice(0, lastIdx).trimEnd();
+}
+
+/**
  * Removes content between paired markers of the given type.
  *
  * Finds the opening `<!-- loreli:TYPE ... -->` and the closing

@@ -41,9 +41,12 @@ const EMPTY_SCHEMA = { type: 'object', properties: {} };
  * start_work. Exposing those tools leads to confused agents calling
  * them, which destroys workspaces and starts duplicate reactor loops.
  *
+ * `start` is included so agents that call it receive a no-op response
+ * ("already configured") instead of an error.
+ *
  * @type {Set<string>}
  */
-const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment', 'context']);
+const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment', 'context', 'start']);
 
 /**
  * Loreli MCP server for agentic team orchestration.

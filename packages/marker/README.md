@@ -19,7 +19,7 @@ Markers are HTML comments — invisible to GitHub readers but reliably parseable
 Already available as a workspace export:
 
 ```js
-import { mark, has, parse, strip, excise } from 'loreli/marker';
+import { mark, has, parse, strip, stripLast, excise } from 'loreli/marker';
 ```
 
 ## API Reference
@@ -118,6 +118,25 @@ This is designed for signature stripping — removing the agent signature block 
 const body = 'Review feedback here\n<!-- loreli:signature -->\n***\n| Agent | Model | ...';
 strip(body, 'signature');
 // → 'Review feedback here'
+```
+
+### `stripLast(body, type)`
+
+Removes the **last** marker of the given type and everything after it, trimming trailing whitespace. Use when multiple markers exist and only the trailing one should be removed (e.g. duplicate signatures at end of body).
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `body` | `string \| null \| undefined` | yes | GitHub comment/PR/discussion body. |
+| `type` | `string` | yes | Marker type to strip from. |
+
+**Returns:** `string | null | undefined` — body with the last marker and all trailing content removed. Returns the input unchanged if the marker is not found or the input is null/empty.
+
+```js
+const body = '## Content\n<!-- loreli:signature -->\n***\n...\n<!-- loreli:signature -->\n***\n...';
+stripLast(body, 'signature');
+// → '## Content\n<!-- loreli:signature -->\n***\n...' (one signature remains)
 ```
 
 ### `excise(body, type)`

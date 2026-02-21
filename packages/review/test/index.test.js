@@ -28,13 +28,23 @@ import {
  * Posts are stored in an internal array that `comments()` returns,
  * simulating real GitHub behavior where posted comments appear on read.
  *
+ * Base may include comments() to seed comments (e.g. proof-of-life for
+ * eviction tests). Base may include reviews() and comment(); if absent,
+ * defaults are provided so scan/check paths do not crash.
+ *
  * @param {object} base - Base hub stub with pulls(), files(), etc.
- * @returns {object} Enhanced hub stub with as() and comments() support.
+ * @returns {object} Enhanced hub stub with as(), comments(), comment(), reviews().
  */
 function claimAware(base) {
   const posted = new Map();
+  const commentImpl = async function comment(repo, number, body) {
+    if (!posted.has(number)) posted.set(number, []);
+    posted.get(number).push({ body, author: 'test' });
+  };
   return {
     ...base,
+    comment: base.comment ?? commentImpl,
+    reviews: base.reviews ?? (async () => []),
     comments: async function comments(repo, number) {
       const existing = typeof base.comments === 'function'
         ? await base.comments(repo, number)
@@ -281,7 +291,19 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const hub = claimAware({
         pulls: async () => [{ number: 77, head: `${action.identity.name}/issue-5`, base: 'main', title: 'Test PR', body: 'Closes #5' }],
-        files: async () => [{ filename: 'app.js', status: 'modified', additions: 3, deletions: 1 }]
+        files: async () => [{ filename: 'app.js', status: 'modified', additions: 3, deletions: 1 }],
+        comments: async (repo, number) => {
+          if (number === 77) {
+            return [{
+              body: mark('proof-of-life', {
+                agent: reviewer.identity.name,
+                ts: String(Date.now() - 400000)
+              }),
+              created_at: new Date(Date.now() - 400000).toISOString()
+            }];
+          }
+          return [];
+        }
       });
 
       const config = new Config();

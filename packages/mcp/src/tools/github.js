@@ -169,7 +169,8 @@ export default {
         title: { type: 'string', description: 'Discussion title (required for create, escalate).' },
         body: { type: 'string', description: 'Discussion body or updated body (required for create, revise, escalate).' },
         comment: { type: 'string', description: 'Comment explaining changes or verdict reasoning (required for revise, verdict).' },
-        decision: { type: 'string', description: 'Review decision: "approved" or "changes-requested" (required for verdict).' }
+        decision: { type: 'string', description: 'Review decision: "approved" or "changes-requested" (required for verdict).' },
+        reasoning: { type: 'string', description: 'Summary of your approach, key decisions, and trade-offs. Included as a collapsible trace for human review.' }
       },
       required: ['action']
     },
@@ -213,7 +214,7 @@ export default {
         const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
 
         let body = args.body;
-        const traceBlock = await captureTrace(agent, { prefix: 'plan/create' });
+        const traceBlock = await captureTrace(agent, { reasoning: args.reasoning, prefix: 'plan/create' });
         if (traceBlock) body = `${body}\n\n${traceBlock}`;
 
         const disc = await scoped.discuss(agent.repo, {
@@ -245,7 +246,7 @@ export default {
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
         let body = args.body;
-        const traceBlock = await captureTrace(agent, { prefix: 'plan/revise' });
+        const traceBlock = await captureTrace(agent, { reasoning: args.reasoning, prefix: 'plan/revise' });
         if (traceBlock) body = `${body}\n\n${traceBlock}`;
         await scoped.updateDiscussion(discussionId, { body });
         await ctx.hub.removeDiscussionLabels(agent.repo, discussionId, ['loreli:changes-requested']);
@@ -299,7 +300,7 @@ export default {
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
         let comment = args.comment;
-        const traceBlock = await captureTrace(agent, { prefix: 'plan/verdict' });
+        const traceBlock = await captureTrace(agent, { reasoning: args.reasoning, prefix: 'plan/verdict' });
         if (traceBlock) comment = `${comment}\n\n${traceBlock}`;
         await scoped.discussionComment(discussionId, comment);
         await ctx.hub.applyDiscussionLabels(agent.repo, discussionId, [`loreli:${args.decision}`]);

@@ -12,8 +12,8 @@ const log = logger('action');
 /**
  * Action workflow for Loreli's orchestration pipeline.
  *
- * Manages action agents — issue claiming, work dispatch, and rework
- * from human feedback.
+ * Manages action agents — issue claiming, work dispatch,
+ * and rework from human feedback.
  * Also owns the claim protocol (claim/claimant) that was previously
  * in the hub package.
  *
@@ -422,14 +422,11 @@ export class ActionWorkflow extends Workflow {
    */
   async work(repo) {
     log.info(`work cycle: ${repo}`);
-    const allActions = this.agents();
-    // Normal on early ticks before scale() has spawned agents
-    if (!allActions.length) {
+    const actions = this.agents();
+    if (!actions.length) {
       log.debug('work: no action agents available — scale() will fill demand');
       return [];
     }
-
-    const actions = allActions;
 
     const reviewers = [...this.orchestrator.agents.values()]
       .filter(function isReviewer(a) { return a.role === 'reviewer'; });
