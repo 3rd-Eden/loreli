@@ -36,6 +36,7 @@ jobs:
 
       - name: Configure Git identity for tests
         run: |
+          git config --global init.defaultBranch main
           git config --global user.name "loreli-ci"
           git config --global user.email "ci@loreli.dev"
 

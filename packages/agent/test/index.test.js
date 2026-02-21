@@ -32,6 +32,26 @@ function identity(name = 'test', instance = 0) {
   });
 }
 
+/**
+ * Create a backend registry with deterministic discovered backends.
+ *
+ * Tests that exercise provider routing and factory creation should not
+ * depend on which CLIs happen to be installed on the host machine.
+ *
+ * @returns {BackendRegistry} Seeded backend registry.
+ */
+function seededBackends() {
+  const registry = new BackendRegistry();
+  registry.backends.set('claude', { cls: ClaudeBackend, provider: 'anthropic', binary: 'claude' });
+  registry.backends.set('codex', { cls: CodexBackend, provider: 'openai', binary: 'codex' });
+  registry.backends.set('cursor', { cls: CursorBackend, provider: 'multi', binary: 'cursor-agent' });
+  registry.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
+  registry.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+  registry.discovered.set('cursor', { name: 'cursor', provider: 'multi', binary: 'cursor-agent' });
+  registry.discover = async function noop() {};
+  return registry;
+}
+
 describe('loreli/agent', function loreliAgent() {
   describe('Agent (base class)', function agentBase() {
     it('is a class that extends EventEmitter', function isEventEmitter() {
@@ -1298,17 +1318,15 @@ describe('loreli/agent', function loreliAgent() {
   });
 
   describe('BackendRegistry advanced', function backendRegistryAdvanced() {
-    it('defaultBackend returns a string', async function defaultBackendReturns() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('defaultBackend returns a string', function defaultBackendReturns() {
+      const r = seededBackends();
       const name = r.defaultBackend();
       assert.equal(typeof name, 'string');
       assert.ok(name.length > 0);
     });
 
-    it('get returns backend metadata', async function getReturns() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('get returns backend metadata', function getReturns() {
+      const r = seededBackends();
       const avail = r.available();
       if (avail.length > 0) {
         const name = avail[0].name;
@@ -1325,9 +1343,8 @@ describe('loreli/agent', function loreliAgent() {
   });
 
   describe('BackendRegistry#forProvider', function forProviderSuite() {
-    it('returns exact provider match when available', async function exactMatch() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('returns exact provider match when available', function exactMatch() {
+      const r = seededBackends();
 
       // If claude is discovered, forProvider('anthropic') returns it
       if (r.discovered.has('claude')) {
@@ -1339,9 +1356,8 @@ describe('loreli/agent', function loreliAgent() {
       }
     });
 
-    it('falls back to multi-provider backend when no exact match', async function multiProviderFallback() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('falls back to multi-provider backend when no exact match', function multiProviderFallback() {
+      const r = seededBackends();
 
       // Remove all provider-specific backends to force cursor fallback
       r.discovered.delete('claude');
@@ -1353,9 +1369,8 @@ describe('loreli/agent', function loreliAgent() {
       }
     });
 
-    it('routes virtual cursor providers to cursor backend', async function virtualCursorProviders() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('routes virtual cursor providers to cursor backend', function virtualCursorProviders() {
+      const r = seededBackends();
 
       if (r.discovered.has('cursor')) {
         assert.equal(r.forProvider('cursor-openai'), 'cursor');
@@ -1363,17 +1378,15 @@ describe('loreli/agent', function loreliAgent() {
       }
     });
 
-    it('throws when no backends are available', async function noBackendsThrows() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('throws when no backends are available', function noBackendsThrows() {
+      const r = seededBackends();
 
       r.discovered.clear();
       assert.throws(() => r.forProvider('anthropic'), { message: /No backends available/ });
     });
 
-    it('handles unknown providers gracefully', async function unknownProvider() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('handles unknown providers gracefully', function unknownProvider() {
+      const r = seededBackends();
 
       // No backend has provider 'google', should still resolve
       const name = r.forProvider('google');
@@ -1383,9 +1396,8 @@ describe('loreli/agent', function loreliAgent() {
   });
 
   describe('BackendRegistry#resolve', function resolveSuite() {
-    it('returns explicit backend when provided and available', async function explicitOverride() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('returns explicit backend when provided and available', function explicitOverride() {
+      const r = seededBackends();
 
       const avail = r.available();
       if (avail.length > 0) {
@@ -1394,18 +1406,16 @@ describe('loreli/agent', function loreliAgent() {
       }
     });
 
-    it('delegates to forProvider when no explicit override', async function delegatesToForProvider() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('delegates to forProvider when no explicit override', function delegatesToForProvider() {
+      const r = seededBackends();
 
       // Should produce the same result as forProvider
       assert.equal(r.resolve('anthropic'), r.forProvider('anthropic'));
       assert.equal(r.resolve('openai'), r.forProvider('openai'));
     });
 
-    it('ignores explicit backend that is not registered', async function ignoresUnknown() {
-      const r = new BackendRegistry();
-      await r.discover();
+    it('ignores explicit backend that is not registered', function ignoresUnknown() {
+      const r = seededBackends();
 
       // 'nonexistent' is not registered, should fall through to forProvider
       const result = r.resolve('anthropic', 'nonexistent');
@@ -1699,8 +1709,7 @@ describe('loreli/agent', function loreliAgent() {
 
   describe('Factory', function factorySuite() {
     it('creates an agent with correct identity and backend', async function createsAgent() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
 
       const factory = new Factory({ backends, identities });
@@ -1717,8 +1726,7 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('creates agents for opposing providers', async function opposingProviders() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
 
       const factory = new Factory({ backends, identities });
@@ -1731,8 +1739,7 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('sets context.agent to identity name before backend construction', async function setsContextAgent() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
       const factory = new Factory({ backends, identities });
 
@@ -1745,8 +1752,7 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('creates working directory', async function createsCwd() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
       const factory = new Factory({ backends, identities });
 
@@ -1756,8 +1762,7 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('threads denied list from config into context', async function threadsDenied() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
       const config = new Config();
       // defaults include ['gh', 'curl']
@@ -1770,8 +1775,7 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('does not override explicitly provided denied list in context', async function preservesExplicitDenied() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
       const config = new Config();
       const factory = new Factory({ backends, identities, config });
@@ -1783,8 +1787,7 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('scaffolds deny.sh when config has deny list and context is provided', async function scaffoldsDenyViaFactory() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
       const config = new Config();
       const factory = new Factory({ backends, identities, config });
@@ -1800,8 +1803,7 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('uses resolved single theme when opts.theme is provided', async function explicitTheme() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
       const factory = new Factory({ backends, identities });
 
@@ -1810,8 +1812,7 @@ describe('loreli/agent', function loreliAgent() {
     });
 
     it('falls back to transformers when no theme is provided', async function defaultTheme() {
-      const backends = new BackendRegistry();
-      await backends.discover();
+      const backends = seededBackends();
       const identities = new Registry();
       const factory = new Factory({ backends, identities });
 
