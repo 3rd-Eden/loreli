@@ -27,7 +27,7 @@ const REQUIRED = [
   { key: 'pr', target: '.github/pull_request_template.md', source: 'pull-request.md' },
   { key: 'issue', target: '.github/ISSUE_TEMPLATE', sourceDir: 'ISSUE_TEMPLATE' },
   { key: 'config', target: 'loreli.yml', source: 'loreli.yml' },
-  { key: 'contextSkill', target: 'skills/context/SKILL.md', source: 'skills/context/SKILL.md' }
+  { key: 'contextSkill', target: '.agents/skills/loreli-context/SKILL.md', source: '.agents/skills/loreli-context/SKILL.md' }
 ];
 
 export default {
@@ -110,7 +110,7 @@ export default {
         ['CODEOWNERS', 'codeowners'],
         ['CONTRIBUTING.md', 'contributing'],
         ['loreli.yml', 'config'],
-        ['skills/context/SKILL.md', 'contextSkill']
+        ['.agents/skills/loreli-context/SKILL.md', 'contextSkill']
       ];
 
       for (const [path, key] of checks) {
