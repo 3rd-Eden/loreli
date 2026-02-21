@@ -59,11 +59,15 @@ function setup(opts = {}) {
   const registry = new Registry();
   const backends = new BackendRegistry();
 
-  // Register a fake backend so discover() + forProvider() don't throw
-  backends.backends.set('fake-yin', { cls: null, provider: 'anthropic' });
-  backends.backends.set('fake-yang', { cls: null, provider: 'openai' });
-  backends.discovered.set('fake-yin', { name: 'fake-yin', provider: 'anthropic', binary: 'fake' });
-  backends.discovered.set('fake-yang', { name: 'fake-yang', provider: 'openai', binary: 'fake' });
+  // Keep provider resolution deterministic for tests: avoid mutating
+  // discovered backends from local machine state during scale().
+  backends.backends.set('claude', { cls: null, provider: 'anthropic', binary: 'claude' });
+  backends.backends.set('codex', { cls: null, provider: 'openai', binary: 'codex' });
+  backends.backends.set('cursor', { cls: null, provider: 'multi', binary: 'cursor-agent' });
+  backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
+  backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+  backends.discovered.set('cursor', { name: 'cursor', provider: 'multi', binary: 'cursor-agent' });
+  backends.discover = async function noop() {};
 
   const orch = new Orchestrator({
     hub: opts.hub ?? stubHub(),

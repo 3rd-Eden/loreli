@@ -1192,8 +1192,12 @@ describe('loreli/hub', function loreliHub() {
       assert.equal(rl.ratio, null);
     });
 
-    it('populates rate limit after a real API call', async function realApiRateLimit() {
+    it('populates rate limit after a real API call', async function realApiRateLimit(t) {
       if (!process.env.GITHUB_TOKEN) return;
+      if (!TEST_REPO) {
+        t.skip('LORELI_TEST_REPO not set');
+        return;
+      }
 
       const h = new GitHubHub({ token: process.env.GITHUB_TOKEN });
 

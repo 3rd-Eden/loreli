@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 describe('loreli/test-utils', function testUtils() {
   it('exports TEST_REPO and TEST_SESSION constants', async function constants() {
     const { TEST_REPO, TEST_SESSION } = await import('../src/index.js');
-    assert.ok(TEST_REPO.includes('/'), 'TEST_REPO should be owner/name format');
+    if (TEST_REPO) assert.ok(TEST_REPO.includes('/'), 'TEST_REPO should be owner/name format');
+    else assert.equal(TEST_REPO, undefined);
     assert.equal(typeof TEST_SESSION, 'string');
   });
 
@@ -16,6 +17,7 @@ describe('loreli/test-utils', function testUtils() {
     const mod = await import('../src/index.js');
     assert.equal(typeof mod.testIdentity, 'function');
     assert.equal(typeof mod.ensureTestLabels, 'function');
+    assert.equal(typeof mod.agenticSkipReason, 'function');
     assert.equal(typeof mod.skipWithoutToken, 'function');
     assert.equal(typeof mod.skipWithoutBackends, 'function');
     assert.equal(typeof mod.createHub, 'function');

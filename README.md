@@ -14,11 +14,13 @@ Before installing Loreli, make sure you have the following:
 
 | Requirement | How to check | Install |
 |-------------|-------------|---------|
+| **macOS or Linux** | `uname -s` | Windows is not supported |
 | **Node.js >= 24** | `node --version` | `nvm install 24` or `brew install node@24` |
 | **tmux** | `tmux -V` | `brew install tmux` (macOS) or `apt install tmux` (Linux) |
 | **At least one agent backend** | See table below | Depends on provider |
 
 tmux is required for all agent backends (Claude, Codex, Cursor). If tmux is missing, `loreli mcp` exits immediately with install instructions.
+Loreli supports macOS and Linux only. Windows is not supported.
 
 **Agent backend CLIs** — install one or more depending on which AI providers you want to use:
 
@@ -119,7 +121,6 @@ The `env` block keeps the token scoped to Loreli's process. Alternatively, if `G
 Add to your Claude Desktop config file:
 
 - **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
 
 ```json
 {
@@ -648,6 +649,13 @@ Copy `.env.example` to `.env` and fill in the values. Variables set in the shell
 | `LORELI_REPO` | No | Set automatically for agent MCP servers — target repo |
 
 See [packages/config/README.md](packages/config/README.md) for the full env-to-config mapping and `loadEnv()` API.
+
+## Project Governance
+
+- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Code of Conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- Security policy: [SECURITY.md](SECURITY.md)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 

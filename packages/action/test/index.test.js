@@ -21,7 +21,7 @@ import { Config } from 'loreli/config';
 import { mark } from 'loreli/marker';
 import {
   createHub, createConfig, createAgent, skipWithoutBackends,
-  resetTestSession, killTestSession, skipWithoutToken, TEST_REPO,
+  resetTestSession, killTestSession, skipWithoutToken, skipWithoutTestRepo, TEST_REPO,
   Cleanup, testIdentity, ensureTestLabels
 } from 'loreli/test-utils';
 
@@ -143,6 +143,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
   describe('#work (real GitHub)', function workSuite() {
     it('returns empty when no action agents (scale() handles spawning)', async function workNoAgents(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
 
       const hub = createHub();
       const orch = new Orchestrator({
@@ -157,6 +158,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('assigns real unclaimed issues to action agents', async function workAssigns(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -189,6 +191,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('skips already-claimed issues', async function workSkipsClaimed(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -226,6 +229,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('pairs action agents with opposing-provider reviewers', async function workPairsReviewers(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -268,6 +272,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
   describe('claim protocol', function claimSuite() {
     it('claimant returns null for unclaimed issue', async function claimantNull(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -294,6 +299,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('claimant returns author after claim', async function claimantReturns(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -327,6 +333,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
   describe('#rework', function reworkSuite() {
     it('auto-spawns a fresh agent when none are available', async function reworkAutoSpawns(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -379,6 +386,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
   describe('#work (reviewer pairing without inline enlist)', function workPairNoEnlist() {
     it('proceeds with null reviewer when no reviewer agent exists', async function workNullReviewer(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -437,6 +445,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('dispatches spawned agents that never received work', async function dispatchesSpawned(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       await backends.discover();
@@ -489,6 +498,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('sets up per-issue branch when dispatching spawned agents', async function branchSetup(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       await backends.discover();
@@ -554,6 +564,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('re-dispatches dormant agents to unclaimed issues', async function redispatches(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       await backends.discover();
@@ -713,6 +724,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('demand() counts stale-claimed issues as workload', async function demandCountsStale(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
 
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
@@ -749,6 +761,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('_dispatch() releases stale claims and re-dispatches', async function dispatchReleasesStale(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       await backends.discover();
@@ -812,6 +825,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
   describe('#_dispatch (circuit breaker)', function circuitBreakerSuite() {
     it('excludes loreli:blocked issues from demand()', async function demandExcludesBlocked(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
 
       const hub = createHub();
       const sh = hub.as(testIdentity(), 'action');
@@ -872,6 +886,7 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
 
     it('trips circuit breaker after maxClaims releases', async function circuitBreakerTrips(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();

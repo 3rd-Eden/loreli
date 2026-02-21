@@ -67,6 +67,27 @@ export async function ensureTestLabels(hub, repo) {
 // ── Skip Guards ─────────────────────────────────────────
 
 /**
+ * Resolve the current test mode from the environment.
+ *
+ * @returns {string} Normalized test mode string.
+ */
+function testMode() {
+  const raw = process.env.LORELI_TEST_MODE ?? 'full';
+  const normalized = raw.trim().toLowerCase();
+  return normalized.length ? normalized : 'full';
+}
+
+/**
+ * Return a skip reason when agentic tests are disabled.
+ *
+ * @returns {string|false} Skip reason string or false when enabled.
+ */
+export function agenticSkipReason() {
+  if (testMode() !== 'unit') return false;
+  return 'Agentic tests disabled (LORELI_TEST_MODE=unit)';
+}
+
+/**
  * Skip guard — call at the start of tests that need GitHub.
  *
  * @param {object} t - Test context with skip().
@@ -104,6 +125,11 @@ export function skipWithoutTestRepo(t) {
  * @returns {Promise<boolean>} True if the test should be skipped.
  */
 export async function skipWithoutBackends(t, backends) {
+  const reason = agenticSkipReason();
+  if (reason) {
+    t.skip(reason);
+    return true;
+  }
   if (!Tmux.available()) {
     t.skip('tmux not available');
     return true;

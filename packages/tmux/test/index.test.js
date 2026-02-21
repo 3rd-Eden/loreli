@@ -306,7 +306,7 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
       });
 
       it('accepts cwd option', async function acceptsCwd() {
-        const paneId = await tmux.window(SESSION, { cwd: '/tmp' });
+        const paneId = await tmux.window(SESSION, { cwd: '/tmp', command: '/bin/sh' });
         assert.ok(paneId.startsWith('%'));
 
         // The new window spawns a shell that needs startup time before
@@ -348,7 +348,7 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
         // 3. ...later... tmux.capture(paneId) to get output
 
         const paneId = await tmux.window(SESSION, {
-          command: '/bin/echo CODEX_OUTPUT_MARKER'
+          command: '/bin/sh -c "sleep 0.4 && echo CODEX_OUTPUT_MARKER"'
         });
         await tmux.set(paneId, 'remain-on-exit', 'on');
 
@@ -558,7 +558,7 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
 
     it('session survives when additional windows exist after initial command exits', async function survivesWithSiblings() {
       const pane1 = await tmux.create(SESSION, {
-        command: '/bin/echo done'
+        command: '/bin/sh -c "sleep 0.4 && echo done"'
       });
 
       // Add a second long-lived window before the first exits
@@ -773,7 +773,7 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
     });
 
     it('includes dead panes with remain-on-exit', async function includesDeadPanes() {
-      const paneId = await tmux.window(SESSION, { command: '/bin/echo done' });
+      const paneId = await tmux.window(SESSION, { command: '/bin/sh -c "sleep 0.4 && echo done"' });
       await tmux.set(paneId, 'remain-on-exit', 'on');
       await new Promise(function wait(r) { setTimeout(r, 500); });
 

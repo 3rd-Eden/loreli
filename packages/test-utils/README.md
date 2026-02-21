@@ -11,6 +11,10 @@ Shared test infrastructure for Loreli integration tests. Consolidates helpers fr
 | `TEST_REPO` | Test repository — set via `LORELI_TEST_REPO` env var (no default; tests skip when unset) |
 | `TEST_SESSION` | Tmux session name for test agents (`loreli-test-<pid>`) |
 
+## Test Modes
+
+Set `LORELI_TEST_MODE=unit` to disable agentic tests that require real CLI backends. This matters for CI environments where LLM CLIs are unavailable or expensive, and you should expect backend-dependent suites to skip with a clear reason when this mode is active.
+
 ### Functions
 
 #### `testIdentity()` → Identity
@@ -20,6 +24,10 @@ Create a stable test identity for integration tests. All automated test interact
 #### `ensureTestLabels(hub, repo)` → Promise\<void\>
 
 Ensure the test identity's labels exist in the test repository. Must be called once before scoped hub operations.
+
+#### `agenticSkipReason()` → string | false
+
+Return a skip reason when agentic tests are disabled.
 
 #### `skipWithoutToken(t)` → boolean
 
@@ -31,7 +39,7 @@ Skip guard for tests requiring `LORELI_TEST_REPO`.
 
 #### `skipWithoutBackends(t, backends)` → Promise\<boolean\>
 
-Skip guard for tests requiring real CLI backends (claude, codex, etc.) on PATH and a working tmux install.
+Skip guard for tests requiring real CLI backends (claude, codex, etc.) on PATH and a working tmux install. This guard skips immediately when `LORELI_TEST_MODE=unit`.
 
 #### `createHub()` → GitHubHub
 
@@ -62,6 +70,8 @@ Kill the test tmux session entirely.
 #### `Cleanup`
 
 Tracks GitHub resources (issues, PRs, branches, discussions) created during tests and provides `flush()` for best-effort cleanup.
+
+The example below demonstrates tracking a created issue for cleanup. This matters because integration tests create real GitHub resources, and you should expect `flush()` to close or delete tracked items without throwing even if some were already removed.
 
 ```js
 const cleanup = new Cleanup(hub, TEST_REPO);

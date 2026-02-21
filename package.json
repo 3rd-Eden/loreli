@@ -29,7 +29,8 @@
   },
   "scripts": {
     "pretest": "node --env-file-if-exists=.env scripts/clean-test-repo.js",
-    "test": "node --env-file-if-exists=.env --test --test-concurrency=1 --experimental-test-coverage packages/*/test/*.test.js",
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1 --experimental-test-coverage --test-coverage-branches=90 --test-coverage-functions=90 --test-coverage-lines=90 packages/*/test/*.test.js",
+    "test:ci": "LORELI_TEST_MODE=unit node --env-file-if-exists=.env --test --test-concurrency=1 packages/*/test/*.test.js",
     "e2e": "node --env-file-if-exists=.env scripts/clean-test-repo.js && node --env-file-if-exists=.env --test --test-concurrency=1 e2e/*.test.js",
     "lint:secrets": "npx secretlint \"**/*\"",
     "prepublishOnly": "pnpm lint:secrets",
@@ -43,6 +44,7 @@
   ],
   "dependencies": {
     "@mcp-layer/cli": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.26.0",
     "@octokit/rest": "^21.1.1",
     "@secretlint/secretlint-rule-preset-recommend": "^11.3.1",
     "ms": "^2.1.3",
@@ -73,7 +75,6 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "^1.26.0",
     "pre-commit": "^1.2.2",
     "pre-push": "^0.1.4"
   }

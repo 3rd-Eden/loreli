@@ -12,9 +12,9 @@ import { tmpdir } from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Loreli } from '../src/index.js';
-import { TEST_REPO, skipWithoutToken } from './helpers.js';
+import { TEST_REPO } from './helpers.js';
 
-describe('start (real GitHub)', { skip: !process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set' }, function startGitHub() {
+describe('start (real GitHub)', { skip: (!process.env.GITHUB_TOKEN && 'GITHUB_TOKEN not set') || (!TEST_REPO && 'LORELI_TEST_REPO not set') }, function startGitHub() {
   let client;
   let loreli;
   let tmpDir;

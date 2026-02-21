@@ -341,6 +341,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('shows GitHub issue and PR counts (real GitHub)', async function showsGithubData(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
@@ -356,6 +357,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('shows rate limit info when hub.rates() is available (real GitHub)', async function showsRateLimit(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       await hub.labels(TEST_REPO);
 
@@ -401,6 +403,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('returns no-op for auto merge when no reviewers (real GitHub)', async function gateAutoMerge(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
@@ -415,6 +418,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('persists gate state to storage (real GitHub)', async function gateStorage(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const rawHub = createHub();
@@ -506,6 +510,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('throws when no planners available (real GitHub)', async function noPlanners(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
@@ -520,6 +525,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('dispatches to planner agents (real GitHub)', async function dispatchPlanner(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -568,6 +574,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('throws when no action agents (real GitHub)', async function noActions(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
@@ -590,6 +597,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
   describe('#watch', function watchTool() {
     it('returns feedback when human comments exist (real GitHub)', async function watchFeedback(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       await ensureTestLabels(hub, TEST_REPO);
       const sh = hub.as(testIdentity(), 'action');
@@ -618,6 +626,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('filters agent comments by body signature, not by author login (real GitHub)', async function watchFiltersAgentComments(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
 
       // Acquire the agent identity from a real registry so that
@@ -860,6 +869,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('ensures model-specific labels when adding (real GitHub)', async function ensuresLabels(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       if (await skipWithoutBackends(t, backends)) return;
 
       const hub = createHub();
@@ -1159,6 +1169,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('create creates a discussion (real GitHub)', async function createDiscussion(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       await ensureTestLabels(hub, TEST_REPO);
       const identity = testIdentity();
@@ -1283,6 +1294,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('create falls back to update when PR already exists (real GitHub)', async function createFallback(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
 
       const hub = createHub();
       const identity = testIdentity();
@@ -1340,6 +1352,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('review applies loreli:approved label on APPROVE (real GitHub)', async function reviewApplyLabel(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
 
       const hub = createHub();
       const identity = testIdentity();
@@ -1397,6 +1410,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('review applies loreli:changes-requested label and removes loreli:approved (real GitHub)', async function reviewRequestChangesLabel(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
 
       const hub = createHub();
       const identity = testIdentity();
@@ -1498,6 +1512,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('posts stamped comment on claimed issue (real GitHub)', async function commentOnIssue(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       await ensureTestLabels(hub, TEST_REPO);
       const identity = testIdentity();
@@ -1536,6 +1551,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('prefers PR over issue for regular comments (real GitHub)', async function commentPrefersPr(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       await ensureTestLabels(hub, TEST_REPO);
       const identity = testIdentity();
@@ -1584,6 +1600,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('claim targets issue even when PR exists (real GitHub)', async function claimIgnoresPr(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       await ensureTestLabels(hub, TEST_REPO);
       const identity = testIdentity();
@@ -1672,6 +1689,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('posts abandon comment, labels, and closes issue (real GitHub)', async function abandonIssue(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       await ensureTestLabels(hub, TEST_REPO);
       const identity = testIdentity();
@@ -1765,6 +1783,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('creates and closes a discussion (real GitHub)', async function resolveDiscussion(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       const identity = testIdentity();
 
@@ -1804,6 +1823,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('accepts rejected as a valid decision', async function rejectedValid(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
       const hub = createHub();
       const identity = testIdentity();
 
@@ -1896,6 +1916,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('fetches issue by number (real GitHub)', async function readsIssue(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
 
       const hub = createHub();
       const cleanup = new Cleanup(hub, TEST_REPO);
@@ -1929,6 +1950,7 @@ describe('tool handlers (direct exec)', function directToolExec() {
 
     it('fetches pull request by number (real GitHub)', async function readsPR(t) {
       if (skipWithoutToken(t)) return;
+      if (skipWithoutTestRepo(t)) return;
 
       const hub = createHub();
       const sid = `read-pr-${Date.now()}`;
