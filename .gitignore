@@ -147,3 +147,4 @@ vite.config.ts.timestamp-*
 .loreli-mcp-ready
 .loreli/
 .worktrees
+package-lock.json
