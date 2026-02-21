@@ -363,11 +363,11 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
 
       it('marks pane as dead but capturable after process exits', async function deadButCapturable() {
         const paneId = await tmux.window(SESSION, {
-          command: '/bin/echo DEAD_CAPTURE_TEST'
+          command: '/bin/sh -c "sleep 0.2 && echo DEAD_CAPTURE_TEST"'
         });
         await tmux.set(paneId, 'remain-on-exit', 'on');
 
-        await new Promise(function wait(r) { setTimeout(r, 500); });
+        await new Promise(function wait(r) { setTimeout(r, 800); });
 
         // alive() should report the pane's process is dead
         const isAlive = await tmux.alive(paneId);
