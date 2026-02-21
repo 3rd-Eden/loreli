@@ -1853,6 +1853,7 @@ describe('loreli/workspace', function loreliWorkspace() {
       // Symlink project node_modules so workspace has secretlint available
       await symlink(join(projectRoot, 'node_modules'), join(cwd, 'node_modules'));
 
+      // secretlint-disable-next-line -- fixture includes a fake token to verify leak blocking.
       await writeFile(join(cwd, 'leaked.env'), 'GITHUB_TOKEN=ghp_0123456789abcdef0123456789abcdef01234567\n');
 
       await assert.rejects(
