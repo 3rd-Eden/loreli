@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { logger, bind, reset } from '../src/index.js';
-import { Config } from 'loreli/config';
+import { Config, defaults } from 'loreli/config';
 
 describe('loreli/log', function loreliLog() {
   let tmpDir;
@@ -237,8 +237,9 @@ describe('loreli/log', function loreliLog() {
 
       const log = logger('cfg-env');
       assert.ok(log);
-      // Config should fall through to default 'info'
-      assert.equal(config.get('log.level'), 'info');
+      // Config should resolve through env before built-in defaults.
+      const expected = process.env.LORELI_LOG_LEVEL ?? defaults.log.level;
+      assert.equal(config.get('log.level'), expected);
     });
 
     it('clears config reference on reset', function resetClearsConfig() {

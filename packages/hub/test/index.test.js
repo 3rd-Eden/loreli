@@ -193,10 +193,16 @@ describe('loreli/hub', function loreliHub() {
     });
 
     describe('#read', function readTests() {
-      it('reads a known file (README.md)', async function readFile() {
-        const result = await h.read(TEST_REPO, 'README.md');
-        assert.ok(result.content);
-        assert.equal(result.name, 'README.md');
+      it('reads a known file from repo root', async function readFile() {
+        const entries = await h.tree(TEST_REPO);
+        const file = entries.find(function findFile(entry) { return entry.type === 'file'; });
+
+        assert.ok(file, 'Test repo should have at least one file at repo root');
+
+        const result = await h.read(TEST_REPO, file.path);
+        assert.equal(typeof result.content, 'string');
+        assert.equal(result.name, file.name);
+        assert.equal(result.path, file.path);
         assert.equal(typeof result.sha, 'string');
       });
 
@@ -204,7 +210,13 @@ describe('loreli/hub', function loreliHub() {
         // Read a known directory path (root) — returns file entries
         const entries = await h.tree(TEST_REPO);
         assert.ok(Array.isArray(entries));
-        assert.ok(entries.some(function isReadme(e) { return e.name === 'README.md'; }));
+        assert.ok(entries.length > 0, 'repo root should contain at least one entry');
+        assert.ok(entries.every(function hasShape(entry) {
+          return typeof entry.name === 'string' &&
+            typeof entry.path === 'string' &&
+            typeof entry.type === 'string' &&
+            typeof entry.sha === 'string';
+        }));
       });
 
       it('throws for nonexistent file', async function readNotFound() {

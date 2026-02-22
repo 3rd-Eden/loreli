@@ -624,20 +624,42 @@ const GITIGNORE_MARKER = '.loreli/';
  * @returns {Promise<void>}
  */
 async function ensureGitignore(hub, repo, scaffolded) {
+  const block = await readFile(join(SCAFFOLDING, '.gitignore'), 'utf8');
+
   let existing;
   try {
     existing = await hub.read(repo, '.gitignore');
   } catch { /* file doesn't exist */ }
 
   if (!existing) {
-    const content = await readFile(join(SCAFFOLDING, '.gitignore'), 'utf8');
-    await hub.write(repo, '.gitignore', {
-      content,
-      message: 'chore: scaffold .gitignore with loreli artifact rules'
-    });
-    scaffolded.push('.gitignore');
-    log.info('created .gitignore with loreli artifact rules');
-    return;
+    try {
+      await hub.write(repo, '.gitignore', {
+        content: block,
+        message: 'chore: scaffold .gitignore with loreli artifact rules'
+      });
+      scaffolded.push('.gitignore');
+      log.info('created .gitignore with loreli artifact rules');
+      return;
+    } catch (err) {
+      if (err?.status !== 409) throw err;
+      log.warn('ensureGitignore: create conflict detected, reloading and retrying merge path');
+    }
+  }
+
+  if (!existing) {
+    try {
+      existing = await hub.read(repo, '.gitignore');
+    } catch { /* file may still not exist after conflict */ }
+
+    if (!existing) {
+      await hub.write(repo, '.gitignore', {
+        content: block,
+        message: 'chore: scaffold .gitignore with loreli artifact rules'
+      });
+      scaffolded.push('.gitignore');
+      log.info('created .gitignore with loreli artifact rules');
+      return;
+    }
   }
 
   if (existing.content.includes(GITIGNORE_MARKER)) {
@@ -647,12 +669,31 @@ async function ensureGitignore(hub, repo, scaffolded) {
 
   // Append the Loreli block to the existing .gitignore, separated by
   // a blank line so it's visually distinct from existing entries.
-  const block = await readFile(join(SCAFFOLDING, '.gitignore'), 'utf8');
   const updated = existing.content.trimEnd() + '\n\n' + block;
-  await hub.write(repo, '.gitignore', {
-    content: updated,
-    message: 'chore: add loreli artifact rules to .gitignore'
-  });
-  scaffolded.push('.gitignore (added loreli rules)');
-  log.info('added loreli artifact rules to existing .gitignore');
+  try {
+    await hub.write(repo, '.gitignore', {
+      content: updated,
+      message: 'chore: add loreli artifact rules to .gitignore'
+    });
+    scaffolded.push('.gitignore (added loreli rules)');
+    log.info('added loreli artifact rules to existing .gitignore');
+  } catch (err) {
+    if (err?.status !== 409) throw err;
+
+    // Shared test repos can race with another writer between read and write.
+    // Re-read once: if loreli rules already landed, we're done; otherwise retry.
+    const latest = await hub.read(repo, '.gitignore');
+    if (latest.content.includes(GITIGNORE_MARKER)) {
+      log.info('loreli artifact rules already present after conflict — skipping');
+      return;
+    }
+
+    const retried = latest.content.trimEnd() + '\n\n' + block;
+    await hub.write(repo, '.gitignore', {
+      content: retried,
+      message: 'chore: add loreli artifact rules to .gitignore'
+    });
+    scaffolded.push('.gitignore (added loreli rules)');
+    log.info('added loreli artifact rules to existing .gitignore (after conflict retry)');
+  }
 }

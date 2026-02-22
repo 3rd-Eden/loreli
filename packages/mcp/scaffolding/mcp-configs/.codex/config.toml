@@ -1,0 +1,3 @@
+[mcp_servers.loreli]
+command = "npx"
+args = ["loreli", "mcp"]

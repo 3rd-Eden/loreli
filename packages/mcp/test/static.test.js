@@ -56,6 +56,17 @@ describe('scaffolding templates', function scaffolding() {
     assert.ok(content.includes('command: npm test'), 'Expected default validation command in loreli.yml scaffold');
     assert.ok(content.includes('enabled: true'), 'Expected self-review default enabled in loreli.yml scaffold');
   });
+
+  it('provides MCP config templates for claude/cursor/codex', async function mcpConfigTemplates() {
+    const root = join(__dirname, '..', 'scaffolding', 'mcp-configs');
+    const claude = await readFile(join(root, '.mcp.json'), 'utf8');
+    const cursor = await readFile(join(root, '.cursor', 'mcp.json'), 'utf8');
+    const codex = await readFile(join(root, '.codex', 'config.toml'), 'utf8');
+
+    assert.ok(claude.includes('"loreli"'), 'Expected loreli entry in .mcp.json scaffold');
+    assert.ok(cursor.includes('"loreli"'), 'Expected loreli entry in .cursor/mcp.json scaffold');
+    assert.ok(codex.includes('[mcp_servers.loreli]'), 'Expected loreli section in .codex/config.toml scaffold');
+  });
 });
 
 describe('tool aggregation', function toolAggregation() {
