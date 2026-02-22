@@ -36,6 +36,9 @@
     "e2e:multi": "node --env-file-if-exists=.env scripts/clean-test-repo.js && node --env-file-if-exists=.env --test --test-concurrency=1 e2e/multi/*.test.js",
     "lint:secrets": "npx secretlint \"**/*\"",
     "prepublishOnly": "pnpm lint:secrets",
+    "changeset": "changeset",
+    "changeset:version": "changeset version",
+    "changeset:publish": "changeset publish",
     "prepare": "node node_modules/pre-commit/install.js && node node_modules/pre-push/install.js"
   },
   "pre-commit": [
@@ -77,6 +80,7 @@
   ],
   "license": "MIT",
   "devDependencies": {
+    "@changesets/cli": "^2.29.2",
     "pre-commit": "^1.2.2",
     "pre-push": "^0.1.4"
   }
