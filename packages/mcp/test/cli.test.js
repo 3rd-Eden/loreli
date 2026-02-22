@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI = join(__dirname, '..', '..', '..', 'bin', 'loreli.js');
+const read = createRequire(import.meta.url);
+const { version } = read('../../../package.json');
 
 /**
  * Run the CLI with the given arguments and return { stdout, stderr, code }.
@@ -87,7 +90,7 @@ describe('loreli CLI', function loreliCli() {
     it('prints the version and exits', async function printsVersion() {
       const { stdout, code } = await run(['--version']);
       assert.equal(code, 0);
-      assert.ok(stdout.includes('0.0.0'));
+      assert.ok(stdout.includes(version));
     });
   });
 
