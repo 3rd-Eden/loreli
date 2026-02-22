@@ -16,7 +16,7 @@ PDR-002 is implemented via the `pr/create` quality gates in `packages/mcp/src/to
 - **R3: Self-review prompt injection** — Implemented (optional). `pr.selfReview.enabled` forces a two-step flow; first `pr/create` returns preview, second requires `confirm: true`.
 - **R4: Iteration loop** — Implemented. Failed validation and missing/stale self-review confirmation return actionable errors and allow immediate retry.
 - **R5: Validation output in error messages** — Implemented. Validation failures return captured command output (stdout/stderr, clipped for MCP response safety).
-- **R6: No blocking on unconfigured repos** — Implemented. If `pr.validation.command` is unset and `pr.selfReview.enabled` is `false`, `pr/create` preserves baseline behavior.
+- **R6: No blocking on unconfigured repos** — Superseded by quality-first defaults. The shipped contract now defaults to `pr.validation.command: "npm test"` and `pr.selfReview.enabled: true`; repositories can explicitly opt out.
 - **R7: Relay path compatibility** — Implemented by architecture. PR creation is centralized in `pr/create`; there is no separate relay auto-PR path that can bypass the gate.
 
 Accepted gap:

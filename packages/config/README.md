@@ -128,9 +128,9 @@ merge:
 # --- PR quality gates ---
 pr:
   validation:
-    command: pnpm test       # optional pre-PR validation command; PR creation is blocked on non-zero exit
+    command: npm test        # default pre-PR validation command; PR creation is blocked on non-zero exit
   selfReview:
-    enabled: false           # when true, pr/create requires preview call + confirm=true call
+    enabled: true            # default: pr/create requires preview call + confirm=true call
 
 # --- Agent defaults ---
 model: balanced              # fast | balanced | powerful | exact model string
@@ -273,13 +273,13 @@ Agents branch from `loreli`, open PRs against `loreli`, and their work is auto-m
 ```yaml
 pr:
   validation:
-    command: pnpm test
+    command: npm test
   selfReview:
     enabled: true
 ```
 
-- `pr.validation.command`: runs in the action agent workspace before PR creation. Non-zero exit blocks `pr/create` and returns command output.
-- `pr.selfReview.enabled`: switches `pr/create` into a two-step flow. First call returns a diff/stat preview. Second call must pass `confirm: true` to proceed.
+- `pr.validation.command`: defaults to `npm test` and runs in the action agent workspace before PR creation. Non-zero exit blocks `pr/create` and returns command output.
+- `pr.selfReview.enabled`: defaults to `true` and switches `pr/create` into a two-step flow. First call returns a diff/stat preview. Second call must pass `confirm: true` to proceed.
 
 ## Built-in Defaults
 
@@ -311,8 +311,8 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `merge.method` | `squash` | PR merge method |
 | `merge.hitl` | `false` | HITL mode: `false` = auto-merge, `true` = human reviewers |
 | `merge.base` | `main` | Default PR base branch (scaffolding template sets `loreli` for safety — agents work on a dedicated branch, not main) |
-| `pr.validation.command` | `undefined` | Optional shell command run before `pr/create`; non-zero exit blocks PR creation |
-| `pr.selfReview.enabled` | `false` | Require two-step self-review flow (`create` preview, then `create` with `confirm=true`) before PR creation |
+| `pr.validation.command` | `npm test` | Default shell command run before `pr/create`; non-zero exit blocks PR creation |
+| `pr.selfReview.enabled` | `true` | Require two-step self-review flow (`create` preview, then `create` with `confirm=true`) before PR creation |
 | `timeouts.stall` | `600000` | Agent stall detection (ms) |
 | `timeouts.shutdown` | `60000` | Graceful shutdown timeout (ms) |
 | `timeouts.poll` | `2000` | Poll interval (ms) |

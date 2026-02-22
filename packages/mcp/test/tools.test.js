@@ -1302,7 +1302,12 @@ describe('tool handlers (direct exec)', function directToolExec() {
       });
 
       const config = new Config();
-      config.merge({ pr: { validation: { command: 'exit 7' } } });
+      config.merge({
+        pr: {
+          validation: { command: 'exit 7' },
+          selfReview: { enabled: false }
+        }
+      });
 
       const wsRoot = join(tmpDir, 'workspaces');
       await mkdir(pathFor('opt-0', wsRoot), { recursive: true });
@@ -1345,7 +1350,12 @@ describe('tool handlers (direct exec)', function directToolExec() {
       });
 
       const config = new Config();
-      config.merge({ pr: { selfReview: { enabled: true } } });
+      config.merge({
+        pr: {
+          validation: { command: 'true' },
+          selfReview: { enabled: true }
+        }
+      });
 
       const wsRoot = join(tmpDir, 'workspaces');
       await mkdir(pathFor('opt-0', wsRoot), { recursive: true });
@@ -1400,7 +1410,12 @@ describe('tool handlers (direct exec)', function directToolExec() {
       });
 
       const config = new Config();
-      config.merge({ pr: { selfReview: { enabled: true } } });
+      config.merge({
+        pr: {
+          validation: { command: 'true' },
+          selfReview: { enabled: true }
+        }
+      });
 
       const wsRoot = join(tmpDir, 'workspaces');
       await mkdir(pathFor('opt-0', wsRoot), { recursive: true });
@@ -1532,7 +1547,18 @@ describe('tool handlers (direct exec)', function directToolExec() {
           task: { type: 'work', issue: 99 }
         });
 
-        const ctx = { hub, storage, sessionId: sid, agentName: identity.name };
+        const config = new Config();
+        config.merge({
+          pr: {
+            validation: { command: '' },
+            selfReview: { enabled: false }
+          }
+        });
+
+        const ctx = {
+          hub, storage, sessionId: sid, agentName: identity.name,
+          config
+        };
         const result = await tools.pr.exec({
           action: 'create',
           title: 'Updated title',

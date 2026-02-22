@@ -20,10 +20,10 @@ export default {
   },
   pr: {
     validation: {
-      command: undefined
+      command: 'npm test'
     },
     selfReview: {
-      enabled: false
+      enabled: true
     }
   },
   hitl: {

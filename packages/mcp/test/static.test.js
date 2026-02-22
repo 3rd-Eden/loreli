@@ -52,6 +52,9 @@ describe('scaffolding templates', function scaffolding() {
     assert.ok(content.includes('theme:'));
     assert.ok(content.includes('reviewers:'));
     assert.ok(content.includes('merge:'));
+    assert.ok(content.includes('pr:'), 'Expected PR quality-gate section in loreli.yml scaffold');
+    assert.ok(content.includes('command: npm test'), 'Expected default validation command in loreli.yml scaffold');
+    assert.ok(content.includes('enabled: true'), 'Expected self-review default enabled in loreli.yml scaffold');
   });
 });
 

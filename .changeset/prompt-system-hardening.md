@@ -18,12 +18,13 @@ feat: harden prompt pipeline, cross-role prompt routing, and pre-PR quality gate
   - Reviewer prompt now has hard blocking criteria for missing functional tests and AI-slop patterns.
   - Planner and plan-reviewer prompts now require stronger testability specificity (bugfix regression coverage and feature coverage expectations).
 - `pr` tool (`action: create`) gained quality-gate runtime behavior:
-  - Optional config-driven pre-PR validation command blocks PR creation on failure.
-  - Optional self-review two-step flow: first call returns diff/stat preview, second call requires `confirm: true`.
+  - Config-driven pre-PR validation command blocks PR creation on failure.
+  - Self-review two-step flow: first call returns diff/stat preview, second call requires `confirm: true`.
   - PR schema now includes `confirm` for self-review confirmation.
 - Config contract expanded with documented defaults + validation:
   - `pr.validation.command`
   - `pr.selfReview.enabled`
+  - Default posture is quality-first: `pr.validation.command` defaults to `npm test`, and `pr.selfReview.enabled` defaults to `true` (opt-out required).
 
 ## Modernization Check
 

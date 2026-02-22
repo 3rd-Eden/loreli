@@ -326,9 +326,9 @@ merge:
   base: loreli             # agents PR against this branch, not main
 pr:
   validation:
-    command: pnpm test     # optional pre-PR command; blocks pr/create on failure
+    command: npm test      # default pre-PR command; blocks pr/create on failure
   selfReview:
-    enabled: false         # when true, pr/create requires preview + confirm=true
+    enabled: true          # default: pr/create requires preview + confirm=true
 model: balanced            # fast | balanced | powerful
 labels:
   track: true              # enable provider/model label tracking
@@ -355,10 +355,10 @@ prompts:
   risk: .loreli/risk.md       # custom prompt for risk agents
 ```
 
-`pr.validation.command` and `pr.selfReview.enabled` harden PR creation quality gates:
+`pr.validation.command` and `pr.selfReview.enabled` harden PR creation quality gates and are enabled by default:
 
-- Set `pr.validation.command` (for example `pnpm test`) to block `pr/create` when validation fails.
-- Set `pr.selfReview.enabled: true` to require a two-step `pr/create` flow (preview first, then `confirm: true`).
+- `pr.validation.command` defaults to `npm test`; customize it per repository when needed.
+- `pr.selfReview.enabled` defaults to `true`; set it to `false` only when explicitly opting out.
 
 Config values are resolved through four layers (highest priority first):
 

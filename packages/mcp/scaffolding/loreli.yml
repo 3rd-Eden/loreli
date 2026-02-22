@@ -15,6 +15,13 @@ merge:
   gate: auto                 # auto | human (inferred from reviewers if omitted)
   base: loreli               # agents PR against this branch, not main
 
+# --- PR quality gates ---
+pr:
+  validation:
+    command: npm test        # required pre-PR validation command; blocks pr/create on failure
+  selfReview:
+    enabled: true            # requires two-step pr/create (preview, then confirm=true)
+
 # --- Agent defaults ---
 model: balanced              # fast | balanced | powerful | exact model string
 

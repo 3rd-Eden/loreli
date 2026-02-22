@@ -23,8 +23,8 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.merge.method, 'squash');
       assert.equal(defaults.merge.hitl, false);
       assert.equal(defaults.merge.base, 'main');
-      assert.equal(defaults.pr.validation.command, undefined);
-      assert.equal(defaults.pr.selfReview.enabled, false);
+      assert.equal(defaults.pr.validation.command, 'npm test');
+      assert.equal(defaults.pr.selfReview.enabled, true);
       assert.equal(defaults.timeouts.stall, 600000);
       assert.equal(defaults.timeouts.shutdown, 60000);
       assert.equal(defaults.timeouts.poll, 2000);
@@ -482,8 +482,8 @@ describe('loreli/config', function loreliConfig() {
 
       it('resolves pr quality gate defaults', function prQualityDefaults() {
         const config = new Config();
-        assert.equal(config.get('pr.validation.command'), undefined);
-        assert.equal(config.get('pr.selfReview.enabled'), false);
+        assert.equal(config.get('pr.validation.command'), 'npm test');
+        assert.equal(config.get('pr.selfReview.enabled'), true);
       });
 
       it('returns undefined for completely unknown paths', function unknownPath() {
