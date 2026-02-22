@@ -90,6 +90,9 @@ describe('ReviewWorkflow', { concurrency: 1 }, function feedbackSuite() {
       assert.ok(posted.length > 0, 'feedback marker comment should have been posted');
       const marker = posted.find(function hasFeedback(p) { return has(p.body, 'feedback'); });
       assert.ok(marker, 'posted comment should contain a loreli:feedback marker');
+      const visible = marker.body.replace(/<!--[\s\S]*?-->/g, '').trim();
+      assert.ok(visible.length > 0,
+        'feedback marker comment should contain visible themed text, not marker-only content');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);

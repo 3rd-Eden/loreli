@@ -365,4 +365,58 @@ describe('ActionWorkflow', function actionStaleSuite() {
         'circuit breaker should trip — 3 new releases after the last reset');
     });
   });
+
+  describe('stalled local claim recovery', function stalledLocalSuite() {
+
+    it('treats stalled local working claims as unmet demand and zero effective supply', async function demandStalledLocalClaim() {
+      const staleTs = Date.now() - 700000;
+      const orch = stubOrch([
+        { identity: { name: 'optimus-0', provider: 'openai' }, role: 'action', state: 'working' }
+      ]);
+      orch.stallTimeout = 600000;
+      orch._lastActivity.set('optimus-0', new Date(staleTs).toISOString());
+
+      const hub = stubHub({
+        issues: [{ number: 7, title: 'stalled claim', body: '', labels: ['loreli'] }],
+        comments: {
+          7: [{ body: mark('claim', { agent: 'optimus-0' }) }]
+        }
+      });
+
+      const wf = new ActionWorkflow(orch, hub);
+      const demand = await wf.demand('owner/repo');
+
+      assert.equal(demand.workload, 1,
+        'stalled local claim should count as actionable workload');
+      assert.equal(demand.supply, 0,
+        'stalled local worker should not count as effective supply');
+      assert.equal(demand.deficit, 1,
+        'deficit should reflect stalled worker replacement need');
+    });
+
+    it('releases stalled local claim even when no dormant/spawned workers are available', async function dispatchReleasesStalledLocalClaim() {
+      const staleTs = Date.now() - 700000;
+      const orch = stubOrch([
+        { identity: { name: 'optimus-0', provider: 'openai' }, role: 'action', state: 'working', send() {}, spawn() {} }
+      ]);
+      orch.stallTimeout = 600000;
+      orch._lastActivity.set('optimus-0', new Date(staleTs).toISOString());
+      orch.storage = { home: '/tmp/test' };
+
+      const hub = stubHub({
+        issues: [{ number: 8, title: 'stalled dispatch', body: '', labels: ['loreli'] }],
+        comments: {
+          8: [{ body: mark('claim', { agent: 'optimus-0' }) }]
+        }
+      });
+
+      const wf = new ActionWorkflow(orch, hub);
+      await wf._dispatch('owner/repo');
+
+      const release = hub.posted.find(function isRelease(entry) {
+        return typeof entry.body === 'string' && has(entry.body, 'release');
+      });
+      assert.ok(release, 'dispatch should post a release marker for stalled local claims');
+    });
+  });
 });

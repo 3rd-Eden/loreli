@@ -227,7 +227,7 @@ With everything set up, here's the quickest path to seeing Loreli in action:
 team_status()
 ```
 
-The action agent claims the issue, creates a branch, implements the work, and opens a PR. A reviewer agent is auto-spawned from the opposing AI provider. After dual sign-off, the PR is either auto-merged or handed to human reviewers (depending on your `loreli.yml` configuration).
+The action agent claims the issue, creates a branch, implements the work, and opens a PR. Loreli then auto-spawns a reviewer. In dual-side environments, review is cross-provider (yin vs yang). In single-side environments, Loreli falls back to same-provider review with distinct action/reviewer identities. After approval, the PR is either auto-merged or handed to human reviewers (depending on your `loreli.yml` configuration).
 
 For planning-driven work, use `start_planning` with an objective instead — Loreli will create plan discussions, run adversarial review, and promote approved plans into issues that enter the same reactive loop.
 
@@ -236,6 +236,7 @@ For planning-driven work, use `start_planning` with an objective instead — Lor
 This README is intentionally focused on operating Loreli as a consumer.
 
 For internal architecture, subpackage import docs (`loreli/*`), and contributor/development workflows, see [`packages/README.md`](packages/README.md).
+For topology-aware end-to-end testing (`pnpm e2e`, `pnpm e2e:single`, `pnpm e2e:multi`), see [`e2e/README.md`](e2e/README.md).
 
 ## Agent Workflow
 
@@ -257,7 +258,7 @@ sequenceDiagram
     Note over Orch: Tick detects unclaimed issue
     Orch->>A: Auto-spawn action agent
     A->>GH: Claim issue + create PR
-    Orch->>R: Auto-spawn opposing reviewer
+    Orch->>R: Auto-spawn reviewer (opposing side when available)
     R->>GH: Review PR (adversarial)
     A->>GH: Address feedback
     R->>GH: Approve + sign off
@@ -275,9 +276,9 @@ sequenceDiagram
 1. **Start** — Point Loreli at a GitHub repo. It discovers existing files, scaffolds any missing ones, and starts the reactor loop. This is idempotent — safe to re-run. Starting the MCP means joining the distributed system.
 2. **Reactive dispatch** — The reactor tick (every 60s) checks for unclaimed `loreli`-labeled issues. When work is found and no agents are available, an action agent is auto-spawned. Humans or agents can call `add_agent` for additional capacity.
 3. **Action** — Action agents claim issues (first-comment-wins), create git worktree branches, implement work, and open PRs.
-4. **Review** — Cross-provider reviewers (OpenAI vs Anthropic) are auto-enlisted when PRs appear. Feedback loops iterate until dual sign-off is reached.
+4. **Review** — Reviewers are auto-enlisted when PRs appear. With dual-side capability, Loreli enforces cross-provider review. With single-side capability, Loreli allows same-provider review using a distinct reviewer identity.
 5. **Human In The Loop (HITL)** (optional) — If `reviewers` are configured in `loreli.yml`, PRs are handed off to human reviewers after agent approval. Agents are shut down while awaiting human decision.
-6. **Merge** — Dual sign-off triggers auto-merge, or human merges manually.
+6. **Merge** — Approval from an eligible reviewer triggers auto-merge, or human merges manually.
 7. **Reap** — When no open issues or PRs remain, idle agents are killed. The cycle repeats on the next tick if new work arrives.
 
 **Planning** is an explicit step — call `start_planning(objective)` with planner agents to create plan discussions. Plans are reviewed, revised, and promoted to issues, which then enter the reactive dispatch loop above.
@@ -306,7 +307,10 @@ Loreli supports multiple agent backends. The `BackendRegistry` auto-discovers wh
 | Cursor | `cursor-agent` | Multi-provider | Multi-provider via Cursor's model routing |
 | Codex | `codex` | OpenAI | Interactive CLI agent (--full-auto, --no-alt-screen, file-based prompts) |
 
-When cross-provider review isn't possible (e.g., only `cursor-agent` is available), the system falls back to cross-model or fresh-instance review.
+Loreli derives review strategy from detected side capability at runtime:
+
+- **Dual-side** (yin + yang detected): cross-provider review and merge gating.
+- **Single-side** (only yin or only yang detected): fresh-instance same-provider review with distinct identities.
 
 ## Configuration
 
@@ -509,7 +513,7 @@ Each theme also has a **council** — a central authority that transcends the ya
 
 When `theme` is set to a list of themes in `loreli.yml`, Loreli picks one at random for each work item. All agents within that work item (action + reviewer, planner + reviewer) share the same theme so antagonist pairs remain coherent -- Autobots always face Decepticons, never Team Rocket.
 
-When cross-provider review isn't possible, the system falls back to cross-model, then fresh-instance review.
+When cross-provider review isn't possible, the system falls back to single-side fresh-instance review while keeping action and reviewer identities distinct.
 
 ## Distributed Coordination
 

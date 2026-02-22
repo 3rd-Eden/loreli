@@ -30,6 +30,7 @@ Every proposed solution honors these Loreli principles:
 | [PDR-009](PDR-009-non-blocking-merge.md) | Non-Blocking Merge | P3 | S | Draft |
 | [PDR-010](PDR-010-agent-readable-errors.md) | Agent-Readable Errors | P3 | S | Draft |
 | [PDR-011](PDR-011-workflow-resilience.md) | Workflow Resilience | P1 | L | Draft |
+| [PDR-012](PDR-012-opencode-backend.md) | OpenCode Backend Integration | P1 | M | Draft |
 
 ## Dependency Graph
 
@@ -45,9 +46,11 @@ graph TD
   PDR011["PDR-011: Workflow Resilience"] -.->|"overlaps"| PDR005
   PDR011 -.->|"overlaps"| PDR008
   PDR011 -.->|"overlaps"| PDR009
+  PDR012["PDR-012: OpenCode Backend"] -.->|"enhances"| PDR002
+  PDR012 -.->|"complements"| PDR001
 ```
 
-**PDR-001** (application legibility) unlocks **PDR-002** (self-review) because agents need to be able to run tests and the app locally before the self-review gate is meaningful. **PDR-003** (knowledge architecture) is foundational for both **PDR-004** (entropy management needs quality grades as a destination) and **PDR-007** (knowledge capture needs a structured docs directory to write into). **PDR-011** (workflow resilience) overlaps with **PDR-005** (crash recovery complements stall detection), **PDR-008** (structured events feed into metrics), and **PDR-009** (merge retry is a subset of orchestration retry).
+**PDR-001** (application legibility) unlocks **PDR-002** (self-review) because agents need to be able to run tests and the app locally before the self-review gate is meaningful. **PDR-003** (knowledge architecture) is foundational for both **PDR-004** (entropy management needs quality grades as a destination) and **PDR-007** (knowledge capture needs a structured docs directory to write into). **PDR-011** (workflow resilience) overlaps with **PDR-005** (crash recovery complements stall detection), **PDR-008** (structured events feed into metrics), and **PDR-009** (merge retry is a subset of orchestration retry). **PDR-012** (OpenCode backend) enhances **PDR-002** (adds another backend for self-review validation) and complements **PDR-001** (OpenCode agents can leverage runtime validation).
 
 ## What Loreli Already Does Well
 

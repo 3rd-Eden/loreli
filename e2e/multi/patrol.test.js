@@ -26,10 +26,10 @@ import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { has } from 'loreli/marker';
 import {
-  setup, poll, TEST_REPO,
+  setup, poll, target, TEST_REPO, skipForTopology,
   WORK_TIMEOUT, REVIEW_TIMEOUT, MERGE_TIMEOUT,
   CLOSE_TIMEOUT, CLEANUP_TIMEOUT
-} from './helpers.js';
+} from '../shared/helpers.js';
 
 /**
  * Timeout for the reactor to detect the unclaimed issue and auto-spawn
@@ -40,15 +40,18 @@ import {
  */
 const SPAWN_TIMEOUT = 5 * 60 * 1000;
 
-describe('E2E: reactive auto-spawn (patrol)', function patrol() {
-  /** @type {import('../packages/mcp/src/index.js').Loreli} */
+const TOPOLOGY_SKIP = await skipForTopology('multi');
+if (TOPOLOGY_SKIP) console.log(`[e2e] Skipping multi/patrol.test.js: ${TOPOLOGY_SKIP}`);
+
+describe('E2E: reactive auto-spawn (patrol)', { skip: Boolean(TOPOLOGY_SKIP) }, function patrol() {
+  /** @type {import('../shared/helpers.js').Loreli} */
   let loreli;
 
   /** @type {import('@modelcontextprotocol/sdk/client/index.js').Client} */
   let client;
 
-  /** @type {{ issue: object|null, pr: object|null }} */
-  const state = { issue: null, pr: null };
+  /** @type {{ issue: object|null, pr: object|null, mergeBase: string|null }} */
+  const state = { issue: null, pr: null, mergeBase: null };
 
   before(async function init() {
     const result = await setup();
@@ -66,6 +69,12 @@ describe('E2E: reactive auto-spawn (patrol)', function patrol() {
 
     assert.ok(!result.isError, `start failed: ${result.content?.[0]?.text}`);
     assert.ok(result.content[0].text.includes('Started'));
+  });
+
+  it('resolves merge target from target repo configuration', async function resolveMergeBase() {
+    const info = await target(loreli, TEST_REPO);
+    state.mergeBase = info.mergeBase;
+    assert.ok(state.mergeBase, 'merge base branch should resolve from repo config');
   });
 
   // ── Trigger: create issue (simulating a human on github.com) ──
@@ -90,7 +99,8 @@ describe('E2E: reactive auto-spawn (patrol)', function patrol() {
         'Acceptance criteria:',
         '- The file `patrol-test/hello.js` exists and exports the `greet` function.',
         '- A pull request is created that references this issue.',
-        '- The PR has a clear description of what was added.'
+        '- The PR has a clear description of what was added.',
+        `- The change is merged into the configured \`${state.mergeBase}\` branch.`
       ].join('\n'),
       labels: ['loreli']
     });
@@ -160,6 +170,8 @@ describe('E2E: reactive auto-spawn (patrol)', function patrol() {
 
     await poll(async function checkMerge() {
       const pr = await hub.pull(TEST_REPO, state.pr.number);
+      assert.equal(pr.base, state.mergeBase,
+        `PR #${pr.number} merged into "${pr.base}" instead of configured "${state.mergeBase}"`);
       return pr.merged ? true : null;
     }, MERGE_TIMEOUT);
   });

@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { Factory, Session, output } from 'loreli/agent';
 import { Tmux } from 'loreli/tmux';
 import { prepare } from 'loreli/workspace';
-import { pick, side } from 'loreli/identity';
+import { pick, side, capability } from 'loreli/identity';
 import { logger } from 'loreli/log';
 
 const log = logger('orchestrator');
@@ -20,6 +20,7 @@ const log = logger('orchestrator');
 const FATAL_PATTERNS = [
   /budget[_ ]*(has been )?exceeded/i,
   /rate[_ ]?limit[_ ]*exceeded/i,
+  /hit your usage[_ ]*limit/i,
   /authentication[_ ]*(error|failed)/i,
   /invalid[_ ]*api[_ ]*key/i,
   /quota[_ ]*exceeded/i,
@@ -856,6 +857,7 @@ export class Orchestrator extends EventEmitter {
       for (let i = 0; i < count; i++) {
         try {
           const providers = this.backendRegistry.providers();
+          const info = capability(providers);
           let provider;
 
           // Reviewer and risk agents must oppose the action agents they
@@ -880,8 +882,17 @@ export class Orchestrator extends EventEmitter {
             const opposite = side(actionProvider) === 'yin' ? 'yang' : 'yin';
             provider = providers.find(function isOpp(p) { return side(p) === opposite; });
             if (!provider) {
-              log.warn(`scale: no ${opposite}-side provider available for ${role} — skipping`);
-              break;
+              if (info.mode === 'single') {
+                provider = providers[0] ?? null;
+                if (!provider) {
+                  log.warn(`scale: no providers available for ${role} — skipping`);
+                  break;
+                }
+                log.info(`scale: no ${opposite}-side provider available for ${role} — using single-side fallback (${provider})`);
+              } else {
+                log.warn(`scale: no ${opposite}-side provider available for ${role} — skipping`);
+                break;
+              }
             }
           } else if (role === 'reviewer' || role === 'risk') {
             provider = providers[0];
@@ -898,7 +909,15 @@ export class Orchestrator extends EventEmitter {
               provider = providers.find(function isYang(p) { return side(p) === 'yang'; }) ?? providers[0];
             }
           }
-          if (!provider) provider = 'anthropic';
+          // Final defensive default for non-pairing roles and mixed
+          // provider sets: if discovery returned providers but side
+          // selection yielded none, use the first discovered provider.
+          if (!provider && providers.length) provider = providers[0];
+
+          if (!provider) {
+            log.warn(`scale: no provider resolved for ${role} — skipping`);
+            break;
+          }
 
           // Backend degradation fallback: when the native backend for
           // the selected provider is degraded (repeated rapid failures
@@ -1109,6 +1128,7 @@ export class Orchestrator extends EventEmitter {
     log.info('stall detection monitor started');
 
     const stallTimeout = this.stallTimeout;
+    const nudge = this.cfg?.get?.('timeouts.nudge') ?? true;
     const self = this;
 
     this._monitorHandle = setInterval(async function checkStalls() {
@@ -1173,14 +1193,18 @@ export class Orchestrator extends EventEmitter {
           log.warn(`agent ${name} stalled tier 2 (${Math.round(elapsed / 1000)}s)`);
           self.emit('stall', { name, elapsed, severity: 'warning' });
         } else if (elapsed > stallTimeout) {
-          // Tier 1: Nudge — send a message to the agent
-          log.warn(`agent ${name} stalled tier 1 (${Math.round(elapsed / 1000)}s) — nudging`);
-          try {
-            await agent.send('You appear to be stalled. Please report your current status or continue working.');
-            // Activity resets only when the agent responds (via MCP tool
-            // calls or hub activity), NOT when we nudge it. Resetting
-            // here would trap agents at tier 1 forever.
-          } catch (err) { log.debug(`monitor: nudge failed for ${name}: ${err.message}`); }
+          // Tier 1: Optional nudge
+          if (nudge) {
+            log.warn(`agent ${name} stalled tier 1 (${Math.round(elapsed / 1000)}s) - nudging`);
+            try {
+              await agent.send('You appear to be stalled. Please report your current status or continue working.');
+              // Activity resets only when the agent responds (via MCP tool
+              // calls or hub activity), NOT when we nudge it. Resetting
+              // here would trap agents at tier 1 forever.
+            } catch (err) { log.debug(`monitor: nudge failed for ${name}: ${err.message}`); }
+          } else {
+            log.warn(`agent ${name} stalled tier 1 (${Math.round(elapsed / 1000)}s) - nudge suppressed by config`);
+          }
           self.emit('stall', { name, elapsed, severity: 'nudge' });
         }
       }

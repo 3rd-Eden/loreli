@@ -139,6 +139,65 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
   // ── Scan ────────────────────────────────────────────────
 
   describe('#scan', function scanSuite() {
+    it('falls back to same-side reviewer when only one side is available', async function scanSingleSideFallback() {
+      const hub = claimAware({
+        pulls: async function pulls() {
+          return [{
+            number: 42,
+            head: 'action-0/issue-1',
+            base: 'main',
+            title: 'Single-side PR',
+            body: 'Closes #1',
+            labels: []
+          }];
+        },
+        files: async function files() {
+          return [{ filename: 'test.js', status: 'added', additions: 10, deletions: 0 }];
+        }
+      });
+
+      const cfg = new Config();
+      cfg.merge({ review: { skipRiskAssessment: true } });
+
+      const localBackends = new BackendRegistry();
+      localBackends.backends.set('codex', { cls: null, provider: 'openai', binary: 'codex' });
+      localBackends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+      localBackends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: localBackends,
+        storage,
+        config: cfg
+      });
+
+      const action = {
+        identity: { name: 'action-0', provider: 'openai', labels: function labels() { return ['loreli']; } },
+        role: 'action',
+        state: 'working'
+      };
+
+      const sent = [];
+      const reviewer = {
+        identity: { name: 'reviewer-0', provider: 'openai', faction: 'autobots', model: 'gpt-5.1-codex', labels: function labels() { return ['loreli']; } },
+        role: 'reviewer',
+        state: 'spawned',
+        async send(prompt) { sent.push(prompt); }
+      };
+
+      orch.agents.set(action.identity.name, action);
+      orch.agents.set(reviewer.identity.name, reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      const dispatched = await workflow.scan('owner/repo');
+
+      assert.equal(dispatched.length, 1, 'single-side mode should dispatch an available same-side reviewer');
+      assert.equal(dispatched[0].reviewer, reviewer.identity.name);
+      assert.equal(sent.length, 1, 'reviewer should receive one prompt');
+      assert.ok(workflow._watched.has(42), 'PR should be tracked after dispatch');
+    });
+
     it('dispatches reviewer for new PRs', async function scanDispatches(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
@@ -670,6 +729,98 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
   // ── Land ────────────────────────────────────────────────
 
   describe('#land', function landSuite() {
+    it('blocks same-side approvals in dual-side mode', async function landBlocksSameSideDual() {
+      let merged = false;
+      const hub = {
+        reviews: async function reviews() {
+          return [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }];
+        },
+        merge: async function merge() { merged = true; },
+        issues: async function issues() { return []; },
+        as() { return { async comment() {} }; }
+      };
+
+      const localBackends = new BackendRegistry();
+      localBackends.backends.set('codex', { cls: null, provider: 'openai', binary: 'codex' });
+      localBackends.backends.set('claude', { cls: null, provider: 'anthropic', binary: 'claude' });
+      localBackends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+      localBackends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
+      localBackends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: localBackends,
+        storage,
+        config
+      });
+      orch.kill = async function fakeKill(name) { orch.agents.delete(name); };
+
+      orch.agents.set('action-0', {
+        identity: { name: 'action-0', provider: 'openai' },
+        role: 'action',
+        state: 'working'
+      });
+      orch.agents.set('reviewer-0', {
+        identity: { name: 'reviewer-0', provider: 'openai' },
+        role: 'reviewer',
+        state: 'working'
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[99, { agent: 'action-0', reviewer: 'reviewer-0', rounds: 0 }]]);
+
+      const landed = await workflow.land('owner/repo');
+      assert.deepEqual(landed, [], 'dual-side mode must reject same-side approvals');
+      assert.equal(merged, false, 'hub.merge must not be called');
+      assert.ok(workflow._watched.has(99), 'PR should remain tracked when merge is blocked');
+    });
+
+    it('allows same-side approvals in single-side mode when identities differ', async function landAllowsSingleSide() {
+      let merged = false;
+      const hub = {
+        reviews: async function reviews() {
+          return [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }];
+        },
+        merge: async function merge() { merged = true; },
+        issues: async function issues() { return []; },
+        as() { return { async comment() {} }; }
+      };
+
+      const localBackends = new BackendRegistry();
+      localBackends.backends.set('codex', { cls: null, provider: 'openai', binary: 'codex' });
+      localBackends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+      localBackends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: localBackends,
+        storage,
+        config
+      });
+      orch.kill = async function fakeKill(name) { orch.agents.delete(name); };
+
+      orch.agents.set('action-0', {
+        identity: { name: 'action-0', provider: 'openai' },
+        role: 'action',
+        state: 'working'
+      });
+      orch.agents.set('reviewer-0', {
+        identity: { name: 'reviewer-0', provider: 'openai' },
+        role: 'reviewer',
+        state: 'working'
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[100, { agent: 'action-0', reviewer: 'reviewer-0', rounds: 0 }]]);
+
+      const landed = await workflow.land('owner/repo');
+      assert.equal(landed.length, 1, 'single-side mode should merge with distinct reviewer/action identities');
+      assert.equal(landed[0].merged, true);
+      assert.equal(merged, true, 'hub.merge should be called');
+    });
+
     it('detects approval and merges', async function landMerges(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
@@ -714,6 +865,135 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
         'action agent should already be killed by land()');
       assert.ok(!orch.agents.has(reviewer.identity.name),
         'reviewer should already be killed by land()');
+    });
+
+    it('closes linked open issues after merge when PR base is not default branch', async function landClosesLinkedIssuesOnNonDefaultBase() {
+      let merged = false;
+      const closed = [];
+      const hub = {
+        reviews: async function reviews() {
+          return [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }];
+        },
+        merge: async function merge() { merged = true; },
+        pull: async function pull() {
+          return {
+            number: 280,
+            base: 'loreli',
+            body: 'Closes #279\nFixes #280'
+          };
+        },
+        repo: async function repo() {
+          return { default_branch: 'main' };
+        },
+        issue: async function issue(repo, number) {
+          return { number, state: number === 279 ? 'open' : 'closed' };
+        },
+        update: async function update(repo, number, fields) {
+          closed.push({ number, fields });
+          return { number, state: 'closed' };
+        },
+        as() { return { async comment() {} }; }
+      };
+
+      const localBackends = new BackendRegistry();
+      localBackends.backends.set('codex', { cls: null, provider: 'openai', binary: 'codex' });
+      localBackends.backends.set('claude', { cls: null, provider: 'anthropic', binary: 'claude' });
+      localBackends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+      localBackends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
+      localBackends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: localBackends,
+        storage,
+        config
+      });
+      orch.kill = async function fakeKill(name) { orch.agents.delete(name); };
+
+      orch.agents.set('action-0', {
+        identity: { name: 'action-0', provider: 'openai' },
+        role: 'action',
+        state: 'working'
+      });
+      orch.agents.set('reviewer-0', {
+        identity: { name: 'reviewer-0', provider: 'anthropic' },
+        role: 'reviewer',
+        state: 'working'
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[280, { agent: 'action-0', reviewer: 'reviewer-0', rounds: 0 }]]);
+
+      const landed = await workflow.land('owner/repo');
+      assert.equal(landed.length, 1, 'land should return merged entry');
+      assert.equal(landed[0].merged, true, 'PR should merge');
+      assert.equal(merged, true, 'hub.merge should be called');
+      assert.equal(closed.length, 1, 'only open linked issues should be closed');
+      assert.equal(closed[0].number, 279, 'linked open issue should be closed');
+      assert.equal(closed[0].fields.state, 'closed', 'issue should be closed via issue.update');
+    });
+
+    it('does not force-close linked issues when PR targets default branch', async function landSkipsCloseOnDefaultBase() {
+      const closed = [];
+      const hub = {
+        reviews: async function reviews() {
+          return [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }];
+        },
+        merge: async function merge() {},
+        pull: async function pull() {
+          return {
+            number: 281,
+            base: 'main',
+            body: 'Closes #281'
+          };
+        },
+        repo: async function repo() {
+          return { default_branch: 'main' };
+        },
+        issue: async function issue(repo, number) {
+          return { number, state: 'open' };
+        },
+        update: async function update(repo, number, fields) {
+          closed.push({ number, fields });
+          return { number, state: 'closed' };
+        },
+        as() { return { async comment() {} }; }
+      };
+
+      const localBackends = new BackendRegistry();
+      localBackends.backends.set('codex', { cls: null, provider: 'openai', binary: 'codex' });
+      localBackends.backends.set('claude', { cls: null, provider: 'anthropic', binary: 'claude' });
+      localBackends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+      localBackends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
+      localBackends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: localBackends,
+        storage,
+        config
+      });
+      orch.kill = async function fakeKill(name) { orch.agents.delete(name); };
+
+      orch.agents.set('action-1', {
+        identity: { name: 'action-1', provider: 'openai' },
+        role: 'action',
+        state: 'working'
+      });
+      orch.agents.set('reviewer-1', {
+        identity: { name: 'reviewer-1', provider: 'anthropic' },
+        role: 'reviewer',
+        state: 'working'
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[281, { agent: 'action-1', reviewer: 'reviewer-1', rounds: 0 }]]);
+
+      await workflow.land('owner/repo');
+      assert.equal(closed.length, 0,
+        'default-branch merges should rely on GitHub auto-close and not force-close issues');
     });
 
     it('kills the reviewer immediately when PR is merged', async function landKillsReviewer(t) {

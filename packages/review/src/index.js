@@ -3,13 +3,14 @@ import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
 import { output } from 'loreli/agent';
 import { checkout, pathFor } from 'loreli/workspace';
-import { side } from 'loreli/identity';
+import { side, capability } from 'loreli/identity';
 import { logger } from 'loreli/log';
 import { mark, has, parse, excise } from 'loreli/marker';
 import { classify } from 'loreli/knowledge';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = logger('review');
+const CLOSE_RE = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi;
 
 /**
  * Path to the action prompt template. Used for cross-role rendering
@@ -63,6 +64,77 @@ export class ReviewWorkflow extends Workflow {
   _evictedRounds = new Map();
 
   /**
+   * Extract linked issue numbers from a PR body using GitHub closing
+   * keywords (`Closes #N`, `Fixes #N`, `Resolves #N`).
+   *
+   * @param {string} body - Pull request body text.
+   * @returns {number[]} Unique linked issue numbers.
+   */
+  links(body) {
+    if (!body) return [];
+    const found = new Set();
+    CLOSE_RE.lastIndex = 0;
+
+    let match;
+    while ((match = CLOSE_RE.exec(body)) !== null) {
+      const number = Number.parseInt(match[1], 10);
+      if (Number.isInteger(number)) found.add(number);
+    }
+
+    return [...found];
+  }
+
+  /**
+   * Reconcile linked issue closure for non-default merge targets.
+   *
+   * GitHub only auto-closes linked issues for merges to the default
+   * branch. When Loreli targets a non-default merge base, merged PRs
+   * can leave linked issues open and trigger duplicate work cycles.
+   * This closes still-open linked issues after merge, but only when
+   * base != default branch.
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @param {number} prNum - Pull request number.
+   * @returns {Promise<void>}
+   */
+  async reconcile(repo, prNum) {
+    if (!this.hub?.pull || !this.hub?.repo || !this.hub?.issue || !this.hub?.update) return;
+
+    let pr;
+    try {
+      pr = await this.hub.pull(repo, prNum);
+    } catch (err) {
+      log.warn(`reconcile: failed to read PR #${prNum}: ${err.message}`);
+      return;
+    }
+
+    let info;
+    try {
+      info = await this.hub.repo(repo);
+    } catch (err) {
+      log.warn(`reconcile: failed to read repo metadata for ${repo}: ${err.message}`);
+      return;
+    }
+
+    const base = pr?.base;
+    const main = info?.default_branch ?? 'main';
+    if (!base || base === main) return;
+
+    const linked = this.links(pr?.body);
+    for (const number of linked) {
+      try {
+        const issue = await this.hub.issue(repo, number);
+        if (issue?.state !== 'open') continue;
+
+        await this.hub.update(repo, number, { state: 'closed' });
+        log.info(`reconcile: closed linked issue #${number} after merge of PR #${prNum} (base=${base}, default=${main})`);
+      } catch (err) {
+        log.warn(`reconcile: failed to close linked issue #${number} for PR #${prNum}: ${err.message}`);
+      }
+    }
+  }
+
+  /**
    * Evaluate a foreign reviewer assignment through the proof-of-life protocol.
    *
    * Same logic as ActionWorkflow._checkForeignClaim but operates on PRs.
@@ -111,6 +183,13 @@ export class ReviewWorkflow extends Workflow {
   async demand(repo) {
     const prs = await this.hub.pulls(repo, { state: 'open' });
     const skipRisk = this.orchestrator.cfg?.get?.('review.skipRiskAssessment') ?? false;
+    let allowSameSide = false;
+
+    try {
+      await this.orchestrator.backendRegistry?.discover?.();
+      const providers = this.orchestrator.backendRegistry?.providers?.() ?? [];
+      allowSameSide = capability(providers).mode === 'single';
+    } catch { /* non-fatal: keep strict pairing */ }
 
     let workload = 0;
     const actionProviders = new Set();
@@ -167,6 +246,7 @@ export class ReviewWorkflow extends Workflow {
       .filter(function isPairable(a) {
         if (a.role !== 'reviewer' || a.state === 'dormant') return false;
         if (assigned.has(a.identity?.name)) return false;
+        if (allowSameSide) return true;
         const reviewerSide = side(a.identity?.provider);
         return actionSides.size === 0 || [...actionSides].some(function opposes(s) { return s !== reviewerSide; });
       }).length;
@@ -422,6 +502,13 @@ export class ReviewWorkflow extends Workflow {
       .filter(function isAction(a) { return a.role === 'action'; });
 
     const skipRisk = this.orchestrator.cfg?.get?.('review.skipRiskAssessment') ?? false;
+    let allowSameSide = false;
+
+    try {
+      await this.orchestrator.backendRegistry?.discover?.();
+      const providers = this.orchestrator.backendRegistry?.providers?.() ?? [];
+      allowSameSide = capability(providers).mode === 'single';
+    } catch { /* non-fatal: keep strict pairing */ }
 
     for (const pr of prs) {
       if (this._watched.has(pr.number)) continue;
@@ -539,7 +626,10 @@ export class ReviewWorkflow extends Workflow {
       // sees the review-claim, skips the PR, but no reviewer was
       // dispatched so the PR is stuck forever.
       const pairIdentity = agent?.identity ?? { provider: authorProvider };
-      const reviewer = this.pair(pairIdentity, reviewers);
+      let reviewer = this.pair(pairIdentity, reviewers);
+      if (!reviewer && allowSameSide && reviewers.length) {
+        reviewer = reviewers[0];
+      }
       if (!reviewer) {
         log.debug(`scan: no reviewer available for PR #${pr.number} — waiting for scale()`);
         continue;
@@ -785,8 +875,9 @@ export class ReviewWorkflow extends Workflow {
           const identity = this.orchestrator.clientIdentity;
           const provider = this.orchestrator.agents.get(tracking.reviewer)?.identity?.provider ?? 'unknown';
           const marker = mark('feedback', { category, confidence: confidence.toFixed(2), provider });
+          const visible = `Feedback routing note: classified latest review as **${category}** (${confidence.toFixed(2)} confidence).`;
           try {
-            if (identity) await this.hub.as(identity, 'orchestrator').comment(repo, prNum, marker);
+            if (identity) await this.hub.as(identity, 'orchestrator').comment(repo, prNum, `${marker}\n${visible}`);
             log.debug(`forward: classified feedback on PR #${prNum} as ${category} (${confidence.toFixed(2)})`);
           } catch (err) { log.debug(`forward: feedback marker failed: ${err.message}`); }
         }
@@ -819,6 +910,13 @@ export class ReviewWorkflow extends Workflow {
     const method = this.orchestrator.cfg?.get?.('merge.method') ?? 'squash';
     const hitlEnabled = this.orchestrator.cfg?.get?.('merge.hitl') ?? false;
     const humanReviewers = this.orchestrator.cfg?.get?.('reviewers') ?? [];
+    let dualSide = true;
+
+    try {
+      await this.orchestrator.backendRegistry?.discover?.();
+      const providers = this.orchestrator.backendRegistry?.providers?.() ?? [];
+      dualSide = capability(providers).hasDual;
+    } catch { /* non-fatal: keep strict gate */ }
 
     const landed = [];
 
@@ -833,8 +931,13 @@ export class ReviewWorkflow extends Workflow {
       // Verify cross-provider
       const agent = this.orchestrator.agents.get(tracking.agent);
       const reviewer = this.orchestrator.agents.get(tracking.reviewer);
-      if (agent && reviewer && agent.identity.provider === reviewer.identity.provider) {
-        log.warn(`land: PR #${prNum} approved by same-provider — not sufficient`);
+      if (tracking.agent === tracking.reviewer) {
+        log.warn(`land: PR #${prNum} approved by same identity — not sufficient`);
+        continue;
+      }
+
+      if (dualSide && agent && reviewer && side(agent.identity.provider) === side(reviewer.identity.provider)) {
+        log.warn(`land: PR #${prNum} approved by same-side reviewer in dual-side mode — not sufficient`);
         continue;
       }
 
@@ -853,6 +956,7 @@ export class ReviewWorkflow extends Workflow {
       } else {
         try {
           await this.hub.merge(repo, prNum, { method });
+          await this.reconcile(repo, prNum);
           this._watched.delete(prNum);
           this._completed.add(prNum);
           landed.push({ pr: prNum, merged: true, gated: false });

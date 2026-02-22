@@ -628,6 +628,38 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       await orch.kill(agent.identity.name);
     });
 
+    it('tier 1: suppresses nudge send when timeouts.nudge is false', async function tier1NudgeSuppressed() {
+      const config = new Config();
+      config.merge({ timeouts: { stall: 1000, nudge: false } });
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      let sends = 0;
+      const name = 'nudge-off-0';
+      const agent = {
+        state: 'working',
+        async alive() { return true; },
+        async capture() { return 'steady output'; },
+        async send() { sends++; }
+      };
+
+      orch.agents.set(name, agent);
+      orch._lastActivity.set(name, new Date(Date.now() - 1200).toISOString());
+
+      const events = [];
+      orch.on('stall', function handler(evt) { events.push(evt); });
+
+      orch.monitor();
+      await new Promise(function wait(r) { setTimeout(r, 650); });
+      orch.stopMonitor();
+
+      assert.equal(sends, 0, 'tier 1 should not send nudge when disabled');
+      assert.ok(events.some(function hasNudge(e) { return e.severity === 'nudge'; }),
+        'monitor should still emit tier 1 signal when nudge is suppressed');
+    });
+
     it('tier 3: emits stall event with critical severity and kills agent', async function tier3Critical(t) {
       if (await skipWithoutBackends(t, backends)) return;
 

@@ -115,7 +115,7 @@ Runs SECOND in the tick pipeline. Returns an empty array if no discussions need 
 
 #### `planner.review(repo)` → Promise\<{reviewer, discussions}\>
 
-Dispatch unlabeled discussions (no `loreli:approved`, `loreli:changes-requested`, or `loreli:blocked`) to a yin/yang-paired reviewer. Selects the reviewer template based on revision round count: `plan-reviewer.md` for normal reviews, `tiebreaker-reviewer.md` when `_revisionRounds >= maxRounds`.
+Dispatch unlabeled discussions (no `loreli:approved`, `loreli:changes-requested`, or `loreli:blocked`) to a reviewer. In dual-side mode it prefers yin/yang pairing; in single-side mode it falls back to same-side reviewer enlistment. Selects the reviewer template based on revision round count: `plan-reviewer.md` for normal reviews, `tiebreaker-reviewer.md` when `_revisionRounds >= maxRounds`.
 
 Returns `{ reviewer: null, discussions: 0 }` when no reviewer can be determined.
 

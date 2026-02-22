@@ -120,6 +120,29 @@ export function side(provider) {
 }
 
 /**
+ * Compute side-capability metadata for a discovered provider list.
+ *
+ * Loreli's orchestration policies depend on whether both sides are
+ * present (dual-side adversarial mode) or only one side is available
+ * (single-side fresh-instance mode).
+ *
+ * @param {string[]} providers - Provider names from backend discovery.
+ * @returns {{sides: Array<'yang'|'yin'>, count: number, mode: 'none'|'single'|'dual', hasDual: boolean}}
+ */
+export function capability(providers) {
+  const seen = new Set();
+  for (const provider of providers ?? []) {
+    if (!provider) continue;
+    seen.add(side(provider));
+  }
+
+  const sides = [...seen];
+  const count = sides.length;
+  const mode = count >= 2 ? 'dual' : (count === 1 ? 'single' : 'none');
+  return { sides, count, mode, hasDual: mode === 'dual' };
+}
+
+/**
  * Normalize a provider name to its canonical vendor.
  *
  * Virtual providers like `cursor-anthropic` and `cursor-openai` are

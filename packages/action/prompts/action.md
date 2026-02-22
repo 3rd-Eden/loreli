@@ -56,6 +56,17 @@ Before creating a PR, verify your work passes quality checks. Unverified PRs was
 Only create the PR after verification succeeds.
 Your PR `reasoning` must explicitly list the verification commands you ran and confirm they passed.
 
+### Completion Gate
+
+You are **not done until** exactly one terminal outcome is reached:
+
+1. **PR path**: the **pr** tool with `action: create` succeeds for `head: {{{branch}}}` and returns a PR number.
+2. **Abandon path**: the **comment** tool with `abandon: true` is posted with a concrete reason.
+
+Do **not** end your turn with only a local summary, passing tests, or `git status`.
+Do **not stop** at the Codex idle prompt before one terminal outcome above is complete.
+If PR creation fails, diagnose and retry with corrected arguments instead of stopping.
+
 ### Documentation
 
 When your changes touch these areas, documentation is mandatory:

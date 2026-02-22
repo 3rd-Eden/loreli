@@ -36,9 +36,9 @@ export class ActionWorkflow extends Workflow {
 
   /**
    * Determine if a claim is stale — the claimant agent is dead,
-   * dormant, or unregistered.
+   * dormant, inactive past stall timeout, or unregistered.
    *
-   * Returns `true` for local dead/dormant agents (immediate release),
+   * Returns `true` for local dead/dormant/stalled agents (immediate release),
    * `'foreign'` for agents not in the local map (requires proof-of-life),
    * or `false` if the agent is alive and working.
    *
@@ -52,7 +52,21 @@ export class ActionWorkflow extends Workflow {
       if (this.orchestrator._removed?.has(claimer)) return true;
       return 'foreign';
     }
-    return entry.state === 'dormant';
+    if (entry.state === 'dormant') return true;
+
+    // Claims from agents that exceeded the stall window block the
+    // queue even though they are not making progress; treat them as
+    // stale so dispatch can release and reassign work.
+    const last = this.orchestrator._lastActivity?.get(claimer);
+    if (!last) return false;
+    const elapsed = Date.now() - new Date(last).getTime();
+    if (!Number.isFinite(elapsed)) return false;
+
+    const timeout = this.orchestrator.stallTimeout
+      ?? this.orchestrator.cfg?.get?.('timeouts.stall')
+      ?? 600000;
+
+    return elapsed > timeout;
   }
 
   /**
@@ -90,8 +104,8 @@ export class ActionWorkflow extends Workflow {
     }
 
     const supply = this.agents().filter(function active(a) {
-      return a.state !== 'dormant';
-    }).length;
+      return a.state !== 'dormant' && this._stale(a.identity?.name) !== true;
+    }, this).length;
 
     return { workload, supply, deficit: Math.max(0, workload - supply) };
   }
@@ -151,13 +165,6 @@ export class ActionWorkflow extends Workflow {
     this._dispatching = true;
 
     try {
-      // scale() is the sole spawn authority — dispatch only assigns
-      // work to agents that already exist (dormant or spawned).
-      const available = this.agents().filter(function ready(a) {
-        return a.state === 'dormant' || a.state === 'spawned';
-      });
-      if (!available.length) return;
-
       const openIssues = await this.hub.issues(repo, { state: 'open', labels: ['loreli'] });
       const maxClaims = this.orchestrator.cfg?.get?.('watch.maxClaims') ?? 3;
       const unclaimed = [];
@@ -192,12 +199,19 @@ export class ActionWorkflow extends Workflow {
           try {
             const releaseMarker = mark('release', { agent: claimer });
             await this.hub.as(this.orchestrator.clientIdentity, 'orchestrator')
-              .comment(repo, issue.number, `${releaseMarker}\nClaim released — agent \`${claimer}\` is no longer active.`);
+              .comment(repo, issue.number, `${releaseMarker}\nClaim released — agent \`${claimer}\` is no longer active or is stalled.`);
           } catch (err) { log.warn(`dispatch: stale release failed for #${issue.number}: ${err.message}`); }
           unclaimed.push(issue);
         }
       }
       if (!unclaimed.length) return;
+
+      // scale() is the sole spawn authority — dispatch only assigns
+      // work to agents that already exist (dormant or spawned).
+      const available = this.agents().filter(function ready(a) {
+        return a.state === 'dormant' || a.state === 'spawned';
+      });
+      if (!available.length) return;
 
       for (let i = 0; i < Math.min(unclaimed.length, available.length); i++) {
         const issue = unclaimed[i];
@@ -422,7 +436,9 @@ export class ActionWorkflow extends Workflow {
    */
   async work(repo) {
     log.info(`work cycle: ${repo}`);
-    const actions = this.agents();
+    const actions = this.agents().filter(function active(a) {
+      return a.state !== 'dormant' && this._stale(a.identity?.name) !== true;
+    }, this);
     if (!actions.length) {
       log.debug('work: no action agents available — scale() will fill demand');
       return [];
@@ -443,12 +459,26 @@ export class ActionWorkflow extends Workflow {
         unclaimed.push(issue);
         continue;
       }
-      if (this._stale(claimer)) {
+      const stale = this._stale(claimer);
+      if (stale === 'foreign') {
+        try {
+          const verdict = await this._checkForeignClaim(repo, issue.number, claimer);
+          if (verdict === 'release') {
+            log.info(`work: proof-of-life expired for ${claimer} on #${issue.number} — releasing`);
+            const releaseMarker = mark('release', { agent: claimer });
+            await this.hub.as(this.orchestrator.clientIdentity, 'orchestrator')
+              .comment(repo, issue.number, `${releaseMarker}\nClaim released — no proof of life from \`${claimer}\`.`);
+            unclaimed.push(issue);
+          } else {
+            log.debug(`work: foreign claim by ${claimer} on #${issue.number} — ${verdict}`);
+          }
+        } catch (err) { log.warn(`work: foreign claim check failed for #${issue.number}: ${err.message}`); }
+      } else if (stale === true) {
         log.info(`work: releasing stale claim from ${claimer} on #${issue.number}`);
         try {
           const releaseMarker = mark('release', { agent: claimer });
           await this.hub.as(this.orchestrator.clientIdentity, 'orchestrator')
-            .comment(repo, issue.number, `${releaseMarker}\nClaim released — agent \`${claimer}\` is no longer active.`);
+            .comment(repo, issue.number, `${releaseMarker}\nClaim released — agent \`${claimer}\` is no longer active or is stalled.`);
         } catch (err) { log.warn(`work: stale release failed for #${issue.number}: ${err.message}`); }
         unclaimed.push(issue);
       }

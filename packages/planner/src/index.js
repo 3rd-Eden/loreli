@@ -1,7 +1,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Workflow } from 'loreli/workflow';
-import { Identity } from 'loreli/identity';
+import { Identity, capability } from 'loreli/identity';
 import { mark, has, parse } from 'loreli/marker';
 import { classifyRefs, extractRefs } from 'loreli/knowledge';
 import { logger } from 'loreli/log';
@@ -704,6 +704,14 @@ export class PlannerWorkflow extends Workflow {
 
     // Find the first planner to determine opposing provider
     const planner = this.agents()[0];
+    let providers = [];
+    let mode = 'none';
+
+    try {
+      await this.orchestrator.backendRegistry?.discover?.();
+      providers = this.orchestrator.backendRegistry?.providers?.() ?? [];
+      mode = capability(providers).mode;
+    } catch { /* non-fatal: enlist fallback uses planner provider */ }
 
     // Cross-provider pairing: find a reviewer from the opposing provider.
     // Reuses the `reviewers` list computed above for stale in-flight detection.
@@ -711,10 +719,16 @@ export class PlannerWorkflow extends Workflow {
     if (planner) {
       reviewer = this.pair(planner.identity, reviewers);
 
-      // Cross-provider review is mandatory — auto-spawn the opposing side
+      // Prefer cross-provider review in dual-side environments.
+      // In single-side environments, fall back to any available provider.
       if (!reviewer) {
-        const opposing = this.orchestrator.identityRegistry.opposite(planner.identity);
-        reviewer = await this.enlist(opposing.provider, 'reviewer');
+        if (mode === 'dual') {
+          const opposing = this.orchestrator.identityRegistry.opposite(planner.identity);
+          reviewer = await this.enlist(opposing.provider, 'reviewer');
+        } else {
+          const fallbackProvider = providers[0] ?? planner.identity.provider;
+          reviewer = await this.enlist(fallbackProvider, 'reviewer');
+        }
       }
     } else {
       // Planner died (budget, crash) — infer the planner's side from
@@ -792,8 +806,8 @@ export class PlannerWorkflow extends Workflow {
     this.orchestrator.activity(reviewer.identity.name);
     this._discussionReviewer = reviewer.identity.name;
 
-    const mode = rounds >= maxRounds ? 'TIEBREAKER' : 'normal';
-    log.info(`review: dispatched ${reviewer.identity.name} for 1 discussion (#${disc.number}, ${mode})`);
+    const reviewMode = rounds >= maxRounds ? 'TIEBREAKER' : 'normal';
+    log.info(`review: dispatched ${reviewer.identity.name} for 1 discussion (#${disc.number}, ${reviewMode})`);
     return { reviewer: reviewer.identity.name, discussions: 1 };
   }
 

@@ -100,7 +100,7 @@ Runs after all workflow handlers in the reactor chain so demand signals reflect 
 
 **Priority order**: reviewer > risk > action > planner. Reviewers unblock merges, risk unblocks reviewers, so they are filled first when at the global cap.
 
-**Cross-provider enforcement**: Reviewer and risk agents are always spawned on the opposite side (yin/yang) of the action agents they will pair with. If no opposing-side provider is available, `scale()` skips the spawn entirely rather than falling back to a same-side provider. A same-side agent would create phantom supply — `demand()` reports "fully staffed" while `scan()`/`assess()` can never dispatch the agent, causing permanent deadlock.
+**Cross-provider preference with topology fallback**: Reviewer and risk agents are spawned on the opposite side (yin/yang) of the action agents they will pair with when dual-side capability exists. In single-side environments, `scale()` falls back to same-side spawning so review/risk coverage remains functional.
 
 **Provider alternation**: When spawning multiple agents for a role, providers are alternated (yin/yang) to maintain adversarial diversity.
 

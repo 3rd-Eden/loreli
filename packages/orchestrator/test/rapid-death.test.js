@@ -276,6 +276,38 @@ describe('Orchestrator', function rapidDeathSuite() {
         'should record failure for rate-limited agent');
     });
 
+    it('detects stuck-alive codex usage-limit prompt as fatal', async function stuckUsageLimitPrompt() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: null, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const pane = [
+        "You've hit your usage limit. Upgrade to Pro",
+        'Approaching rate limits',
+        '1. Switch to gpt-5.1-codex-mini'
+      ].join('\n');
+      const agent = stuckAgent('jazz-0', 'codex', pane);
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      assert.equal(backends._failures.get('codex')?.count, 1,
+        'should record failure for codex usage-limit prompts');
+      assert.equal(agent.state, 'dormant',
+        'usage-limited agent should be transitioned to dormant');
+    });
+
     it('does not trigger stuck-alive for normal working agent', async function noFalseStuck() {
       const config = new Config();
       config.merge({ timeouts: { rapidDeath: 50 } });

@@ -683,6 +683,72 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       for (const a of orch.agents.values()) await orch.kill(a.identity.name);
     });
+
+    it('falls back to same-side reviewer enlistment in single-side environments', async function singleSideReviewerFallback() {
+      const hub = discussionClaimAware({
+        discussions: async function discussions() {
+          return [{ number: 9, closed: false, labels: [] }];
+        },
+        discussion: async function discussion() {
+          return { id: 'D_9', number: 9, title: 'Single-side plan', body: 'Body', comments: [] };
+        }
+      });
+
+      const localBackends = new BackendRegistry();
+      localBackends.backends.set('codex', { cls: null, provider: 'openai', binary: 'codex' });
+      localBackends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+      localBackends.discover = async function noop() {};
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: localBackends,
+        storage
+      });
+
+      const planner = {
+        identity: {
+          name: 'planner-0',
+          provider: 'openai',
+          faction: 'autobots',
+          model: 'gpt-5.1-codex',
+          labels: function labels() { return ['loreli']; }
+        },
+        role: 'planner',
+        state: 'working'
+      };
+      orch.agents.set(planner.identity.name, planner);
+
+      const sent = [];
+      const enlisted = [];
+      orch.enlist = async function fakeEnlist(provider, role) {
+        enlisted.push({ provider, role });
+        const reviewer = {
+          identity: {
+            name: 'reviewer-0',
+            provider,
+            faction: 'autobots',
+            model: 'gpt-5.1-codex',
+            labels: function labels() { return ['loreli']; }
+          },
+          role,
+          state: 'spawned',
+          async send(prompt) { sent.push(prompt); }
+        };
+        orch.agents.set(reviewer.identity.name, reviewer);
+        return reviewer;
+      };
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      const result = await workflow.review('owner/repo');
+      assert.equal(result.discussions, 1, 'single-side topology should still dispatch plan review');
+      assert.equal(enlisted.length, 1, 'review() should enlist a reviewer when none exists');
+      assert.equal(enlisted[0].provider, 'openai',
+        'fallback enlistment should use the available single-side provider');
+      assert.equal(sent.length, 1, 'enlisted reviewer should receive one prompt');
+    });
   });
 
   // ── Revise ────────────────────────────────────────────

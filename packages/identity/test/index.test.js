@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { Identity, Registry, side, display, infer, vendor, pick, council } from '../src/index.js';
+import { Identity, Registry, side, capability, display, infer, vendor, pick, council } from '../src/index.js';
 import { mark } from 'loreli/marker';
 import transformers from '../src/themes/transformers.js';
 
@@ -698,6 +698,40 @@ describe('loreli/identity', function loreliIdentity() {
       const result = side('');
       // Empty string: sum = 0, 0 % 2 === 0 → yang
       assert.strictEqual(result, 'yang');
+    });
+  });
+
+  describe('capability()', function capabilitySuite() {
+    it('returns dual mode when both sides are present', function dualMode() {
+      const result = capability(['openai', 'anthropic']);
+      assert.equal(result.mode, 'dual');
+      assert.equal(result.count, 2);
+      assert.equal(result.hasDual, true);
+      assert.ok(result.sides.includes('yang'));
+      assert.ok(result.sides.includes('yin'));
+    });
+
+    it('returns single mode when only one side is present', function singleMode() {
+      const result = capability(['openai']);
+      assert.equal(result.mode, 'single');
+      assert.equal(result.count, 1);
+      assert.equal(result.hasDual, false);
+      assert.deepEqual(result.sides, ['yang']);
+    });
+
+    it('deduplicates equivalent providers on the same side', function deduplicatesSameSide() {
+      const result = capability(['openai', 'cursor-openai']);
+      assert.equal(result.mode, 'single');
+      assert.equal(result.count, 1);
+      assert.deepEqual(result.sides, ['yang']);
+    });
+
+    it('returns none mode when no providers are given', function noneMode() {
+      const result = capability([]);
+      assert.equal(result.mode, 'none');
+      assert.equal(result.count, 0);
+      assert.equal(result.hasDual, false);
+      assert.deepEqual(result.sides, []);
     });
   });
 

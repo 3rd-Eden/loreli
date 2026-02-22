@@ -403,7 +403,7 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
         'risk agent must be on the opposite side of the action agent');
     });
 
-    it('skips reviewer spawn when no opposing-side provider exists', async function noOppositeProvider() {
+    it('falls back to same-side reviewer spawn when no opposing-side provider exists', async function noOppositeProvider() {
       // Only register a yang (openai) backend — no yin backend available.
       // Stub discover() to prevent real system backends from being added.
       const config = new Config();
@@ -440,11 +440,14 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       orch.workflows.set('reviewer', stubWorkflow('reviewer', { workload: 1, supply: 0, deficit: 1 }));
 
       const result = await orch.scale('owner/repo');
-      assert.deepEqual(result, [], 'should not spawn a same-side reviewer');
-      assert.equal(enlisted.length, 0, 'enlist should never be called');
+      assert.equal(result.length, 1, 'should spawn one fallback reviewer');
+      assert.equal(enlisted.length, 1, 'enlist should be called once');
+      assert.equal(enlisted[0].provider, 'openai',
+        'fallback reviewer should use the only available provider');
+      assert.equal(enlisted[0].role, 'reviewer');
     });
 
-    it('skips risk spawn when no opposing-side provider exists', async function noOppositeProviderRisk() {
+    it('falls back to same-side risk spawn when no opposing-side provider exists', async function noOppositeProviderRisk() {
       const config = new Config();
       config.merge({ scaling: { maxAgents: 10, maxPerTick: 5, cooldown: 0 } });
       const registry = new Registry();
@@ -479,8 +482,11 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       orch.workflows.set('risk', stubWorkflow('risk', { workload: 1, supply: 0, deficit: 1 }));
 
       const result = await orch.scale('owner/repo');
-      assert.deepEqual(result, [], 'should not spawn a same-side risk agent');
-      assert.equal(enlisted.length, 0, 'enlist should never be called');
+      assert.equal(result.length, 1, 'should spawn one fallback risk agent');
+      assert.equal(enlisted.length, 1, 'enlist should be called once');
+      assert.equal(enlisted[0].provider, 'anthropic',
+        'fallback risk agent should use the only available provider');
+      assert.equal(enlisted[0].role, 'risk');
     });
 
     it('falls back to cursor-openai when codex is degraded', async function degradedFallback() {

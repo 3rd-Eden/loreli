@@ -48,6 +48,22 @@ describe('start (real GitHub)', { skip: (!process.env.GITHUB_TOKEN && 'GITHUB_TO
     assert.ok(loreli.ctx.repo);
   });
 
+  it('ensures configured merge base branch exists after start', async function mergeBaseExists() {
+    const base = loreli.ctx.config.get('merge.base');
+    assert.ok(base, 'merge.base should be present in loaded config');
+
+    const branch = await loreli.ctx.hub.branch(TEST_REPO, base);
+    assert.equal(branch.name, base,
+      `start should guarantee configured merge.base branch exists: ${base}`);
+  });
+
+  it('ensures package.json includes a default npm test script', async function testScriptPresent() {
+    const pkgFile = await loreli.ctx.hub.read(TEST_REPO, 'package.json');
+    const pkg = JSON.parse(pkgFile.content);
+    assert.equal(pkg.scripts?.test, 'node --test',
+      'start should ensure npm test is runnable without requiring issue-level packaging edits');
+  });
+
   it('creates base labels in the real repository', async function createsLabels() {
     const labels = await loreli.ctx.hub.labels(TEST_REPO);
     const names = labels.map(function n(l) { return l.name; });

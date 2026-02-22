@@ -1,129 +1,113 @@
 # E2E Acceptance Tests
 
-End-to-end acceptance tests that validate the full autonomous Loreli workflow — from planning through merge — using real AI agents, real GitHub, and the real reactor loop.
+End-to-end acceptance tests validate the full autonomous Loreli workflow using real AI agents, real GitHub, and the real reactor loop.
 
-**Every failure is a bug in the system — not in the test.**
+Every failure is treated as a system bug, not a test bug.
 
 ## Prerequisites
 
-- `GITHUB_TOKEN` — a personal access token with repo and discussion scope
-- `claude` on PATH (Anthropic CLI) — used for planner agents
-- `codex` on PATH (OpenAI CLI) — used for action agents
-- `tmux` installed — agent panes run inside tmux sessions
-- `LORELI_TEST_REPO` — a dedicated test repository in `owner/name` format
-- GitHub Discussions enabled on the test repo with a "Loreli" category
+- `GITHUB_TOKEN` with repo + discussion scope.
+- `tmux` installed.
+- `LORELI_TEST_REPO` set to a dedicated test repository (`owner/name`).
+- GitHub Discussions enabled on the test repo with a `Loreli` category.
+- At least one agent backend CLI on `PATH` (`claude`, `codex`, or `cursor-agent`).
 
-Override the test repository via `LORELI_TEST_REPO` environment variable.
+## Topology Guards
 
-## How to Run
+Suite topology compatibility is enforced inside `e2e/shared/helpers.js` via `skipForTopology(expected)`.
+
+Each suite performs runtime detection through `BackendRegistry.discover()`, maps providers to yin/yang sides, and skips itself when the current environment does not match:
+
+- single suite expects exactly one detected side
+- multi suites expect two or more detected sides
+- if no backends are detected, suites are skipped with a clear prerequisites reason
+
+## Commands
+
+The standard command runs cleanup, then executes both directories. Topology guards skip incompatible suites automatically:
 
 ```sh
 pnpm e2e
 ```
 
-This runs `scripts/clean-test-repo.js` first to ensure a clean GitHub state (closes stale issues/PRs, deletes leftover branches, clears discussions), then executes the E2E test suite.
+Use this command to run only the single-provider suite file. If topology is not single-side, the suite self-skips:
 
-The test suite is **completely isolated** from the unit/integration tests (`pnpm test`). It is never run as part of the normal test pipeline.
+```sh
+pnpm e2e:single
+```
+
+Use this command to run only multi-provider suite files. If topology is not multi-side, suites self-skip:
+
+```sh
+pnpm e2e:multi
+```
+
+## Folder Layout
+
+```text
+e2e/
+  monitor.js
+  shared/
+    helpers.js
+  single/
+    full-workflow.test.js
+  multi/
+    workflow.test.js
+    patrol.test.js
+```
 
 ## Scenarios
 
-### Test 1: Full Autonomous Workflow
+### Single Suite: `single/full-workflow.test.js`
 
-A hexadecimal code-golf challenge is submitted as a planning objective:
+Validates a full autonomous loop (plan -> review -> promote -> claim -> PR -> approval -> merge -> close) in a single-side environment. This ensures Loreli can operate end-to-end when only one provider side is available.
 
-1. **Start** — initialize the test repo with default config
-2. **Plan** — planner agent creates a discussion in the Loreli category
-3. **Review** — antagonist reviewer applies `loreli:approved` or `loreli:changes-requested` label
-4. **Revise** (if needed) — planner addresses feedback, reviewer re-reviews
-5. **Promote** — reactor converts approved discussion to a GitHub issue, closes discussion
-6. **Claim** — action agent claims the issue via comment
-7. **Work** — action agent implements the solution, opens a PR
-8. **PR Review** — antagonist reviewer provides feedback or approves the PR
-9. **Merge** — reactor detects approval and merges the PR automatically
-10. **Close** — GitHub auto-closes the linked issue after merge
-11. **Cleanup** — stall detection shuts down idle agents
+### Multi Suite: `multi/workflow.test.js`
 
-### Test 2: Human-Created Issue
+Validates the full autonomous multi-side workflow with adversarial behavior preserved.
 
-Simulates a human creating an issue directly (bypassing the planner). The issue instructs the agent to remove the `code-golf/` folder created by Test 1:
+### Multi Suite: `multi/patrol.test.js`
 
-1. **Create issue** — the test creates an issue via the hub (simulating a human)
-2. **Claim** through **Cleanup** — same autonomous cycle as Test 1
-
-### Patrol Test: Reactive Auto-Spawn
-
-Validates that start alone is sufficient to start the full work cycle — no `add_agent` or `start_work` calls. A `loreli`-labeled issue is created (simulating a human on github.com), and the reactor auto-spawns an agent to claim it:
-
-1. **Start** — initialize the test repo (reactor starts automatically)
-2. **Create issue** — a `loreli`-labeled issue is created via the hub
-3. **Auto-spawn** — reactor detects unclaimed issue, spawns an action agent
-4. **Claim** through **Cleanup** — same autonomous cycle as the workflow tests
-
-```sh
-node --test e2e/patrol.test.js
-```
+Validates reactive auto-spawn behavior. `start` plus a new `loreli`-labeled issue is enough for the reactor to spawn, claim, review, merge, and close.
 
 ## Architecture
 
-The tests exercise the full MCP tool chain via `InMemoryTransport`. The test acts as an MCP client, calling tools exactly as Cursor or Claude Code would. After initiating workflows, the test **only observes** via GitHub polling — it never makes API calls that simulate agent behavior.
+The tests use MCP `InMemoryTransport` so tool calls match real client behavior. After initiating workflow through tools, tests only observe state via GitHub polling.
 
-```
-┌──────────┐     MCP tools      ┌──────────┐
-│  E2E     │ ──────────────────> │  Loreli  │
-│  Test    │ <── results ─────── │  Server  │
-└──────────┘                     └────┬─────┘
-     │                                │
-     │ poll (observe only)            │ dispatch / reactor
-     │                                │
-     ▼                                ▼
-┌──────────┐                     ┌──────────┐
-│  GitHub  │ <── real agents ──> │  tmux    │
-│  API     │                     │  panes   │
-└──────────┘                     └──────────┘
+```text
+E2E test client -> MCP tools -> Loreli server -> reactor/orchestrator -> tmux agents -> GitHub
 ```
 
-## Configuration
+## Configuration Contract
 
-The system runs on **default configuration only** (`packages/config/src/defaults.js`):
+E2E uses default runtime behavior. It does not use test-only product toggles.
 
-- `watch.interval`: 60s (reactor tick)
-- `timeouts.stall`: 10min (idle agent detection)
-- `merge.hitl`: false (no HITL)
-
-No config tuning is applied. If the defaults cannot sustain the workflow, that is a bug.
-
-## Expected Duration
-
-~60–90 minutes total, driven by:
-
-- 60s reactor tick interval (promote, scan, forward, land cycles)
-- Real AI agent execution time (planning, coding, reviewing)
-- Discussion review cycle (revise/review iterations before approval)
-- 10min stall timeout (agent cleanup after work completion)
+- `watch.interval`: 60s
+- `timeouts.stall`: 10min
+- `merge.hitl`: false
+- `merge.base`: read from the target repo's `loreli.yml` at runtime; assertions and issue acceptance text use that resolved branch (not a hardcoded `main`)
 
 ## Live Monitor
 
-A real-time event-driven monitor that surfaces lifecycle events and test results as they happen — no blind polling.
+The monitor streams lifecycle events from `~/.loreli/loreli.log` and node:test output from Cursor terminal files.
+
+Run auto-detection:
 
 ```sh
-# Auto-detect a running E2E test
 node e2e/monitor.js
+```
 
-# Watch a specific terminal file
+Run against a specific terminal file:
+
+```sh
 node e2e/monitor.js /path/to/terminal.txt
 ```
 
-The monitor watches two sources concurrently:
-
-- **`~/.loreli/loreli.log`** — filters for lifecycle events (spawns, kills, tick starts, dispatches, merges, errors) and formats them with timestamps and color-coded severity.
-- **Terminal output** — captures test pass/fail lines and summary statistics. Exits automatically when the `exit_code` footer appears.
-
-Auto-detection scans the Cursor terminals directory for a running `e2e/workflow.test.js` process. If multiple E2E runs exist, pass the terminal file path explicitly.
+Auto-detection matches active runs containing `e2e/single/full-workflow.test.js`, `e2e/multi/workflow.test.js`, or `e2e/multi/patrol.test.js`.
 
 ## Troubleshooting
 
-- **Live monitor**: `node e2e/monitor.js` — event-driven test and log watcher (recommended)
-- **Loreli log**: `~/.loreli/loreli.log` — structured logs for all orchestration events
-- **tmux panes**: `tmux list-panes -a -F '#{session_name} #{pane_id} #{pane_current_command}'` — check agent pane status
-- **Launcher scripts**: each backend writes a `.loreli-launch-*.sh` script in its cwd — verify env exports and command flags
-- **GitHub API**: check the test repo's issues, PRs, and discussions directly for agent activity
+- Loreli log: `~/.loreli/loreli.log`
+- tmux panes: `tmux list-panes -a -F '#{session_name} #{pane_id} #{pane_current_command}'`
+- Launcher scripts: `.loreli-launch-*.sh` in backend cwd
+- GitHub repo state: verify issues, PRs, and discussions directly

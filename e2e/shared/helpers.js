@@ -23,7 +23,11 @@
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { Loreli } from '../packages/mcp/src/index.js';
+import { Loreli } from '../../packages/mcp/src/index.js';
+import { BackendRegistry } from '../../packages/agent/src/index.js';
+import { side } from '../../packages/identity/src/index.js';
+import { Config } from '../../packages/config/src/index.js';
+import { hub as createHub } from '../../packages/hub/src/index.js';
 
 // ── Timeouts ────────────────────────────────────────────
 // All values account for the 60s default reactor tick interval
@@ -56,6 +60,55 @@ export const POLL_INTERVAL = 30 * 1000;
 
 /** Test repository — overridable via LORELI_TEST_REPO env var. */
 export const TEST_REPO = process.env.LORELI_TEST_REPO;
+
+// ── Topology ────────────────────────────────────────────
+
+/**
+ * Detect provider-side topology from discovered backends.
+ *
+ * @returns {Promise<{providers: string[], sides: Array<'yin'|'yang'>, sideCount: number}>}
+ */
+export async function topology() {
+  const backends = new BackendRegistry();
+  await backends.discover();
+
+  const providers = backends.providers();
+  const seen = new Set();
+  for (const provider of providers) {
+    if (!provider) continue;
+    seen.add(side(provider));
+  }
+
+  return {
+    providers,
+    sides: [...seen],
+    sideCount: seen.size
+  };
+}
+
+/**
+ * Return a skip reason when the current backend topology does not match
+ * the expected suite topology.
+ *
+ * @param {'single'|'multi'} expected - Expected suite topology.
+ * @returns {Promise<string|null>} Skip reason, or null when runnable.
+ */
+export async function skipForTopology(expected) {
+  const info = await topology();
+  if (!info.providers.length) {
+    return 'No Loreli backends detected (install claude, codex, or cursor-agent).';
+  }
+
+  if (expected === 'single' && info.sideCount !== 1) {
+    return `single suite requires exactly one side; found ${info.sideCount} (${info.sides.join(', ') || 'none'})`;
+  }
+
+  if (expected === 'multi' && info.sideCount < 2) {
+    return `multi suite requires two or more sides; found ${info.sideCount} (${info.sides.join(', ') || 'none'})`;
+  }
+
+  return null;
+}
 
 // ── Poll ────────────────────────────────────────────────
 
@@ -102,4 +155,38 @@ export async function setup() {
   await client.connect(clientTransport);
 
   return { loreli, client };
+}
+
+/**
+ * Resolve repository merge targeting details using the same layered config
+ * model as production runtime.
+ *
+ * Data sources:
+ * 1. Runtime config already loaded by `start` (if present)
+ * 2. `loreli.yml` read directly from the target repo
+ * 3. Repository default branch (final fallback)
+ *
+ * @param {Loreli} loreli - Active Loreli instance.
+ * @param {string} repo - Repository in "owner/name" format.
+ * @returns {Promise<{mergeBase: string, runtimeBase: string|null, fileBase: string|null, defaultBranch: string}>}
+ */
+export async function target(loreli, repo) {
+  const hub = loreli?.ctx?.hub ?? createHub({ config: loreli?.ctx?.config });
+
+  const info = await hub.repo(repo);
+  const defaultBranch = info?.default_branch ?? 'main';
+
+  const file = new Config();
+  await file.load(hub, repo);
+
+  const runtimeBase = loreli?.ctx?.config?.get?.('merge.base');
+  const fileBase = file.file?.merge?.base;
+  const mergeBase = runtimeBase ?? fileBase ?? defaultBranch;
+
+  return {
+    mergeBase,
+    runtimeBase: runtimeBase ?? null,
+    fileBase: fileBase ?? null,
+    defaultBranch
+  };
 }

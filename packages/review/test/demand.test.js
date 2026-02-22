@@ -14,18 +14,25 @@ import { Config } from 'loreli/config';
  *
  * @param {Array<{role: string, state: string}>} [agents] - Agent stubs.
  * @param {object} [cfgOverrides] - Config overrides.
+ * @param {string[]} [providers] - Discovered providers for side-capability checks.
  * @returns {object} Orchestrator stub.
  */
-function stubOrch(agents = [], cfgOverrides = {}) {
+function stubOrch(agents = [], cfgOverrides = {}, providers = ['openai', 'anthropic']) {
   const agentMap = new Map();
   for (const a of agents) agentMap.set(a.identity?.name ?? a.name, a);
 
   const config = new Config();
   config.merge(cfgOverrides);
 
+  const backendRegistry = {
+    async discover() {},
+    providers: function providersList() { return providers; }
+  };
+
   return {
     agents: agentMap,
     cfg: config,
+    backendRegistry,
     identityRegistry: { pair() { return null; }, opposite() { return { provider: 'openai' }; } },
     takenNames: new Set()
   };
@@ -133,6 +140,25 @@ describe('ReviewWorkflow', function reviewDemandSuite() {
       const wf = new ReviewWorkflow(stubOrch(agents), stubHub(prs));
       const signal = await wf.demand('owner/repo');
       assert.equal(signal.supply, 1, 'opposing-side reviewer counts as supply');
+      assert.equal(signal.deficit, 0);
+    });
+
+    it('counts same-side reviewer as supply in single-side environments', async function sameSideSingleMode() {
+      const agents = [
+        { identity: { name: 'rev-1', provider: 'openai' }, role: 'reviewer', state: 'working' },
+        { identity: { name: 'act-1', provider: 'openai' }, role: 'action', state: 'working' }
+      ];
+      const prs = [
+        { number: 1, labels: [{ name: 'loreli:low-risk' }], head: 'act-1/issue-1' }
+      ];
+
+      const wf = new ReviewWorkflow(
+        stubOrch(agents, {}, ['openai']),
+        stubHub(prs)
+      );
+      const signal = await wf.demand('owner/repo');
+
+      assert.equal(signal.supply, 1, 'single-side topology should allow same-side reviewer supply');
       assert.equal(signal.deficit, 0);
     });
 

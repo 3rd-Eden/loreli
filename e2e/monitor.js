@@ -43,6 +43,13 @@ const LIFECYCLE_PATTERNS = [
   /error|Error|ERR/
 ];
 
+/** Terminal markers that indicate an E2E run is active. */
+const E2E_MARKERS = [
+  'e2e/single/full-workflow.test.js',
+  'e2e/multi/workflow.test.js',
+  'e2e/multi/patrol.test.js'
+];
+
 /** ANSI color codes for terminal output. */
 const COLORS = {
   reset: '\x1b[0m',
@@ -78,6 +85,18 @@ function format(raw) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Detect whether terminal content belongs to a running E2E session.
+ *
+ * @param {string} content - Full terminal file content.
+ * @returns {boolean} True when known E2E command markers are present.
+ */
+function hasE2eMarker(content) {
+  return E2E_MARKERS.some(function includesMarker(marker) {
+    return content.includes(marker);
+  });
 }
 
 /**
@@ -150,7 +169,7 @@ async function detect() {
     if (!file.endsWith('.txt')) continue;
     const full = join(base, file);
     const content = await readFile(full, 'utf8');
-    if (content.includes('e2e/workflow.test.js') && !content.includes('exit_code:')) {
+    if (hasE2eMarker(content) && !content.includes('exit_code:')) {
       return full;
     }
   }

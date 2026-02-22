@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Orchestrator } from 'loreli/orchestrator';
 import { PlannerWorkflow } from 'loreli/planner';
 import { ActionWorkflow } from 'loreli/action';
@@ -24,6 +26,36 @@ import {
   Cleanup, TEST_REPO, skipWithoutToken, skipWithoutTestRepo,
   testIdentity, ensureTestLabels
 } from './helpers.js';
+
+const run = promisify(execFile);
+
+/**
+ * Run a git command in a repository directory.
+ *
+ * @param {string} cwd - Repository path.
+ * @param {string[]} args - Git args.
+ * @returns {Promise<void>}
+ */
+async function git(cwd, args) {
+  await run('git', ['-C', cwd, ...args]);
+}
+
+/**
+ * Create a minimal git repository with one commit and a named branch.
+ *
+ * @param {string} cwd - Repository path.
+ * @param {string} branch - Branch name to check out.
+ * @returns {Promise<void>}
+ */
+async function initRepo(cwd, branch) {
+  await git(cwd, ['init', '-b', 'main']);
+  await git(cwd, ['config', 'user.name', 'Loreli Test']);
+  await git(cwd, ['config', 'user.email', 'loreli-test@example.com']);
+  await run('sh', ['-lc', 'echo test > README.md'], { cwd });
+  await git(cwd, ['add', 'README.md']);
+  await git(cwd, ['commit', '-m', 'test: seed repo']);
+  await git(cwd, ['checkout', '-B', branch]);
+}
 
 describe('tool handlers (direct exec)', function directToolExec() {
   let tools;
@@ -1507,6 +1539,93 @@ describe('tool handlers (direct exec)', function directToolExec() {
         'confirmed flow should report validation failure');
       assert.equal(proposed, false,
         'PR propose must not run when validation fails after self-review confirm');
+    });
+
+    it('creates configured PR base branch from repo default branch when missing', async function createProvisionConfiguredBase() {
+      const sid = `pr-base-provision-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action',
+        repo: TEST_REPO,
+        task: { type: 'work_issue', issue: 11 }
+      });
+
+      const config = new Config();
+      config.merge({
+        merge: { base: 'loreli' },
+        pr: {
+          validation: { command: '' },
+          selfReview: { enabled: false }
+        }
+      });
+
+      const wsRoot = join(tmpDir, 'workspaces');
+      await mkdir(pathFor('opt-0', wsRoot), { recursive: true });
+
+      const calls = [];
+      const forks = [];
+      let hasLoreliBranch = false;
+
+      function invalidBaseError() {
+        const err = new Error('Validation Failed');
+        err.status = 422;
+        err.response = {
+          data: {
+            errors: [
+              { resource: 'PullRequest', field: 'base', code: 'invalid' }
+            ]
+          }
+        };
+        return err;
+      }
+
+      const hub = {
+        repo: async function repo() { return { default_branch: 'main' }; },
+        branch: async function branch(_repo, name) {
+          if (name === 'main') return { name: 'main', sha: 'main-sha' };
+          if (name === 'loreli' && hasLoreliBranch) return { name: 'loreli', sha: 'loreli-sha' };
+          const err = new Error('Not Found');
+          err.status = 404;
+          throw err;
+        },
+        fork: async function fork(_repo, opts) {
+          forks.push(opts);
+          hasLoreliBranch = true;
+          return { name: opts.name, sha: 'loreli-sha' };
+        },
+        pulls: async function pulls() { return []; },
+        update: async function update() {},
+        as: function as() {
+          return {
+            async propose(_repo, opts) {
+              calls.push({ head: opts.head, base: opts.base });
+              if (opts.base === 'loreli' && !hasLoreliBranch) throw invalidBaseError();
+              if (opts.base !== 'loreli') throw new Error(`unexpected base fallback: ${opts.base}`);
+              return { number: 11, url: 'https://example.test/pr/11' };
+            }
+          };
+        }
+      };
+
+      const ctx = {
+        hub, storage, sessionId: sid, agentName: 'opt-0',
+        config, home: tmpDir
+      };
+
+      const result = await tools.pr.exec({
+        action: 'create',
+        title: 'Provision configured base',
+        body: 'Body',
+        head: 'opt-0/issue-11'
+      }, ctx);
+
+      assert.ok(!result.isError, `create with configured base provisioning failed: ${result.content?.[0]?.text}`);
+      assert.deepEqual(forks, [{ name: 'loreli', from: 'main' }],
+        'create should provision configured base branch from default branch once');
+      assert.deepEqual(calls, [{ head: 'opt-0/issue-11', base: 'loreli' }],
+        'create should target configured base branch without falling back to default base');
+      assert.ok(result.content[0].text.includes('Created PR #11'));
     });
 
     it('create falls back to update when PR already exists (real GitHub)', async function createFallback(t) {

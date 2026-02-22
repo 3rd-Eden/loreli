@@ -160,6 +160,12 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
         'action prompt must block PR creation until verification completes');
       assert.ok(lower.includes('verification commands'),
         'action prompt must require explicit verification evidence in PR reasoning');
+      assert.ok(lower.includes('not done until') || lower.includes('do not stop until'),
+        'action prompt must enforce a terminal completion gate');
+      assert.ok(lower.includes('pr') && lower.includes('abandon'),
+        'action prompt terminal gate must require either PR creation or explicit abandon');
+      assert.ok(lower.includes('idle prompt') || lower.includes('idle summary'),
+        'action prompt must explicitly forbid ending at an idle summary');
     });
   });
 

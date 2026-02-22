@@ -38,9 +38,9 @@ const review = new ReviewWorkflow(orchestrator, hub);
 
 #### `review.scan(repo)` → Promise\<Array\<{pr, reviewer}\>\>
 
-Scan for new PRs created by action agents and dispatch opposing-provider reviewers. Uses branch naming convention (`{agentName}/issue-{number}`) to match PRs to agents. Requires a risk label on the PR unless `skipRiskAssessment` is true.
+Scan for new PRs created by action agents and dispatch reviewers. Uses branch naming convention (`{agentName}/issue-{number}`) to match PRs to agents. Defaults to opposing-provider reviewers when available, and only falls back to same-side reviewers in single-side environments. Requires a risk label on the PR unless `skipRiskAssessment` is true.
 
-The `demand()` signal only counts reviewers that can be paired with an existing action agent (opposing side). A same-side reviewer does not count as supply, ensuring `scale()` continues to signal deficit until a correctly-sided reviewer is available.
+The `demand()` signal is topology-aware. In dual-side environments, it only counts opposing-side reviewers as supply. In single-side environments, same-side reviewers count as valid supply.
 
 #### `review.forward(repo)` → Promise\<Array\<{pr, action}\>\>
 
@@ -48,7 +48,9 @@ Poll for `REQUEST_CHANGES` reviews on tracked PRs and relay feedback to the acti
 
 #### `review.land(repo)` → Promise\<Array\<{pr, merged, gated}\>\>
 
-Detect approved reviews and auto-merge or trigger HITL. Requires cross-provider approval — same-provider approval is not sufficient.
+Detect approved reviews and auto-merge or trigger HITL. In dual-side mode, approval must come from the opposite side. In single-side mode, same-provider approval is allowed when reviewer and action identities are distinct.
+
+When a PR merges into a non-default base branch (for example `loreli` while the repo default branch is `main`), GitHub does not auto-close linked issues from `Closes #N` keywords. `review.land()` performs a post-merge reconciliation step in this topology and closes any still-open linked issues to prevent duplicate re-dispatch loops.
 
 #### `review.hitl(repo, pr)` → Promise\<{hitlAt, reviewers}\>
 

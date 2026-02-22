@@ -8,11 +8,15 @@ import { models } from 'loreli/agent';
 import { ENTRY, CODEX_TOML, prune as pruneWorkspaces } from 'loreli/workspace';
 import { Tmux } from 'loreli/tmux';
 import { responder } from 'loreli/workflow';
+import { capability } from 'loreli/identity';
 
 const log = logger('start');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCAFFOLDING = join(__dirname, '..', '..', 'scaffolding');
+const MERGE_BASE_RETRIES = 5;
+const MERGE_BASE_MIN_DELAY = 200;
+const MERGE_BASE_MAX_DELAY = 2000;
 
 /**
  * Manifest of required files that start discovers and repairs.
@@ -93,11 +97,12 @@ export default {
       await backendRegistry.discover();
       const backends = backendRegistry.available();
       const providers = backendRegistry.providers();
+      const sideInfo = capability(providers);
 
       // Determine review strategy
       let strategy = 'error';
-      if (providers.length >= 2) strategy = 'yin-yang';
-      else if (providers.length === 1) strategy = 'fresh-instance';
+      if (sideInfo.mode === 'dual') strategy = 'yin-yang';
+      else if (sideInfo.mode === 'single') strategy = 'fresh-instance';
 
       log.info(`backends: ${backends.map(function name(b) { return b.name; }).join(', ') || 'none'}, strategy: ${strategy}`);
 
@@ -182,6 +187,8 @@ export default {
       config.merge(overrides);
 
       const theme = config.get('theme');
+      const mergeBase = config.get('merge.base') ?? 'main';
+      const baseProvision = await ensureMergeBase(ctx.hub, repo, mergeBase);
 
       // 6. Ensure agent labels exist in the repo
       let ensuredLabels = [];
@@ -437,6 +444,7 @@ export default {
             `Backends: ${backends.map(function name(b) { return `${b.name} (${b.provider})`; }).join(', ') || 'none detected'}`,
             `Review strategy: ${strategy}`,
             `Merge HITL: ${config.get('merge.hitl')}`,
+            baseProvision.created ? `Merge base provisioned: ${mergeBase} (from ${baseProvision.from})` : '',
             found.length ? `Found: ${found.join(', ')}` : '',
             scaffolded.length ? `Scaffolded: ${scaffolded.join(', ')}` : '',
             ensuredLabels.length ? `Labels ensured: ${ensuredLabels.join(', ')}` : ''
@@ -466,6 +474,7 @@ export default {
             text: JSON.stringify({
               backends: backendRegistry.available(),
               providers: backendRegistry.providers(),
+              capability: capability(backendRegistry.providers()),
               tmux: (await import('loreli/tmux')).Tmux.available()
             }, null, 2)
           }]
@@ -479,6 +488,124 @@ export default {
     }
   }
 };
+
+/**
+ * Determine whether an API error indicates a missing resource.
+ *
+ * @param {any} err - Error object from hub calls.
+ * @returns {boolean} True when the response status is 404.
+ */
+function isNotFound(err) {
+  return err?.status === 404;
+}
+
+/**
+ * Determine whether branch creation raced with another caller.
+ *
+ * @param {any} err - Error object from hub.fork().
+ * @returns {boolean} True when the remote branch already exists.
+ */
+function isBranchExists(err) {
+  if (err?.status !== 422) return false;
+  const body = JSON.stringify(err?.response?.data ?? '').toLowerCase();
+  if (body.includes('reference already exists')) return true;
+
+  const errors = err?.response?.data?.errors;
+  if (!Array.isArray(errors)) return false;
+
+  return errors.some(function alreadyExists(item) {
+    return item?.code === 'already_exists' || item?.message?.toLowerCase?.().includes('already exists');
+  });
+}
+
+/**
+ * Ensure the configured merge base branch exists in the remote repository.
+ * When missing, create it from the repository default branch.
+ *
+ * @param {object} hub - Hub instance.
+ * @param {string} repo - "owner/name" repository.
+ * @param {string} base - Configured merge base branch.
+ * @returns {Promise<{created: boolean, from: string|null}>}
+ */
+async function ensureMergeBase(hub, repo, base, options = {}) {
+  if (!base) return { created: false, from: null };
+  if (typeof hub?.branch !== 'function') return { created: false, from: null };
+  if (typeof hub?.repo !== 'function') return { created: false, from: null };
+  if (typeof hub?.fork !== 'function') return { created: false, from: null };
+
+  try {
+    await hub.branch(repo, base);
+    return { created: false, from: null };
+  } catch (err) {
+    if (!isNotFound(err)) throw err;
+  }
+
+  const info = await hub.repo(repo);
+  const from = info?.default_branch ?? 'main';
+
+  try {
+    await hub.fork(repo, { name: base, from });
+    log.info(`start: provisioned merge base "${base}" from "${from}"`);
+  } catch (err) {
+    if (!isBranchExists(err)) throw err;
+    log.info(`start: merge base "${base}" already exists (race), continuing`);
+  }
+
+  await waitForBranch(hub, repo, base, options);
+  return { created: true, from };
+}
+
+/**
+ * Wait until a branch becomes visible through the branch endpoint.
+ * This absorbs short post-create consistency gaps from the GitHub API.
+ *
+ * @param {object} hub - Hub instance.
+ * @param {string} repo - "owner/name" repository.
+ * @param {string} base - Branch name to verify.
+ * @param {object} [options] - Retry options.
+ * @param {number} [options.retries=5] - Maximum branch-read attempts.
+ * @param {number} [options.minDelay=200] - Initial delay in milliseconds.
+ * @param {number} [options.maxDelay=2000] - Maximum backoff delay in milliseconds.
+ * @param {(ms: number) => Promise<void>} [options.wait] - Delay function override for tests.
+ * @returns {Promise<void>}
+ */
+async function waitForBranch(hub, repo, base, options = {}) {
+  const retries = options.retries ?? MERGE_BASE_RETRIES;
+  const minDelay = options.minDelay ?? MERGE_BASE_MIN_DELAY;
+  const maxDelay = options.maxDelay ?? MERGE_BASE_MAX_DELAY;
+
+  for (let attempt = 0; attempt < retries; attempt += 1) {
+    try {
+      await hub.branch(repo, base);
+      return;
+    } catch (err) {
+      if (!isNotFound(err) || attempt === retries - 1) throw err;
+      const wait = Math.min(minDelay * (2 ** attempt), maxDelay);
+      log.debug(`start: merge base "${base}" not yet visible (${attempt + 1}/${retries}) — waiting ${wait}ms`);
+      await pause(wait, options.wait);
+    }
+  }
+}
+
+/**
+ * Wait for a number of milliseconds.
+ *
+ * @param {number} ms - Delay duration.
+ * @param {(ms: number) => Promise<void>} [wait] - Optional delay override.
+ * @returns {Promise<void>}
+ */
+async function pause(ms, wait) {
+  if (typeof wait === 'function') {
+    await wait(ms);
+    return;
+  }
+
+  await new Promise(function onTimeout(resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
+export { ensureMergeBase };
 
 /**
  * Ensure `loreli` exists in the target repo's devDependencies.
@@ -570,33 +697,42 @@ async function ensureDependency(hub, repo, scaffolded) {
     existing = await hub.read(repo, 'package.json');
   } catch { /* file doesn't exist */ }
 
-  if (!existing) {
-    // No package.json at all — create a minimal one
-    const content = JSON.stringify({ devDependencies: { loreli: '*' } }, null, 2) + '\n';
-    await hub.write(repo, 'package.json', {
-      content,
-      message: 'chore: scaffold package.json with loreli devDependency'
-    });
-    scaffolded.push('package.json (created with loreli)');
-    log.info('created package.json with loreli devDependency');
+  const pkg = existing ? JSON.parse(existing.content) : {};
+  let changed = false;
+  const changes = [];
+
+  if (!pkg.devDependencies?.loreli) {
+    pkg.devDependencies = { ...pkg.devDependencies, loreli: '*' };
+    changed = true;
+    changes.push('devDependency:loreli');
+  }
+
+  if (!pkg.scripts?.test) {
+    pkg.scripts = { ...pkg.scripts, test: 'node --test' };
+    changed = true;
+    changes.push('script:test');
+  }
+
+  if (!changed) {
+    log.info('package.json already has loreli devDependency and npm test script — skipping');
     return;
   }
 
-  // package.json exists — check if loreli is already listed
-  const pkg = JSON.parse(existing.content);
-  if (pkg.devDependencies?.loreli) {
-    log.info('loreli already in devDependencies — skipping');
-    return;
-  }
-
-  // Merge loreli into existing devDependencies
-  pkg.devDependencies = { ...pkg.devDependencies, loreli: '*' };
   await hub.write(repo, 'package.json', {
     content: JSON.stringify(pkg, null, 2) + '\n',
-    message: 'chore: add loreli to devDependencies'
+    message: existing
+      ? `chore: update package.json (${changes.join(', ')})`
+      : 'chore: scaffold package.json with loreli and npm test script'
   });
-  scaffolded.push('package.json (added loreli to devDependencies)');
-  log.info('added loreli to existing package.json devDependencies');
+
+  if (existing) {
+    scaffolded.push(`package.json (updated ${changes.join(', ')})`);
+    log.info(`updated package.json (${changes.join(', ')})`);
+    return;
+  }
+
+  scaffolded.push('package.json (created with loreli and npm test script)');
+  log.info('created package.json with loreli devDependency and npm test script');
 }
 
 /**

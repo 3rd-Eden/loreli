@@ -169,6 +169,104 @@ function clip(text, max = 4000) {
 }
 
 /**
+ * Determine whether a GitHub API error indicates an existing PR for head/base.
+ *
+ * @param {any} err - Error object from hub.propose().
+ * @returns {boolean} True when the API reports an already-existing PR.
+ */
+function isDuplicatePrError(err) {
+  return err?.status === 422 &&
+    JSON.stringify(err?.response?.data ?? '').includes('already exists');
+}
+
+/**
+ * Determine whether a GitHub API error indicates invalid PR head/base refs.
+ *
+ * @param {any} err - Error object from hub.propose().
+ * @returns {boolean} True when pull request head/base refs are invalid.
+ */
+function isInvalidRefError(err) {
+  if (err?.status !== 422) return false;
+  const errors = err?.response?.data?.errors;
+  if (!Array.isArray(errors)) return false;
+
+  return errors.some(function invalidRef(e) {
+    return e?.resource === 'PullRequest' &&
+      e?.code === 'invalid' &&
+      (e?.field === 'head' || e?.field === 'base');
+  });
+}
+
+/**
+ * Determine whether an API error indicates a missing resource.
+ *
+ * @param {any} err - Error object from hub calls.
+ * @returns {boolean} True when the API response is 404/not found.
+ */
+function isNotFoundError(err) {
+  return err?.status === 404;
+}
+
+/**
+ * Determine whether a branch creation request raced with another creator.
+ *
+ * @param {any} err - Error object from hub.fork().
+ * @returns {boolean} True when the branch already exists remotely.
+ */
+function isBranchExistsError(err) {
+  if (err?.status !== 422) return false;
+  const body = JSON.stringify(err?.response?.data ?? '').toLowerCase();
+  if (body.includes('reference already exists')) return true;
+
+  const errors = err?.response?.data?.errors;
+  if (!Array.isArray(errors)) return false;
+
+  return errors.some(function alreadyExists(e) {
+    return e?.code === 'already_exists' || e?.message?.toLowerCase?.().includes('already exists');
+  });
+}
+
+/**
+ * Ensure the requested PR base branch exists remotely.
+ * When missing, create it from the repository default branch.
+ *
+ * @param {object} ctx - Execution context with hub.
+ * @param {string} repo - Repository in "owner/name" format.
+ * @param {string} base - Target base branch name.
+ * @returns {Promise<void>}
+ */
+async function ensureBase(ctx, repo, base) {
+  if (typeof ctx?.hub?.branch !== 'function') return;
+  if (typeof ctx?.hub?.repo !== 'function') return;
+
+  try {
+    await ctx.hub.branch(repo, base);
+    return;
+  } catch (err) {
+    if (!isNotFoundError(err)) throw err;
+  }
+
+  if (typeof ctx?.hub?.fork !== 'function') {
+    throw new Error(
+      `Configured merge base "${base}" does not exist and this hub cannot create branches.`
+    );
+  }
+
+  const info = await ctx.hub.repo(repo);
+  const from = info?.default_branch ?? 'main';
+
+  try {
+    await ctx.hub.fork(repo, { name: base, from });
+    log.info(`pr/create: provisioned missing base branch "${base}" from "${from}"`);
+  } catch (err) {
+    if (!isBranchExistsError(err)) throw err;
+    log.info(`pr/create: base branch "${base}" already exists (race), continuing`);
+  }
+
+  await ctx.hub.branch(repo, base);
+}
+
+/**
  * Run a git command in a workspace and return stdout.
  * Returns an empty string on failure so preview generation degrades safely.
  *
@@ -420,10 +518,8 @@ export default {
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
         let comment = args.comment;
-        const traceBlock = await captureTrace(agent, { reasoning: args.reasoning, prefix: 'plan/verdict' });
-        if (traceBlock) comment = `${comment}\n\n${traceBlock}`;
-        await scoped.discussionComment(discussionId, comment);
-        await ctx.hub.applyDiscussionLabels(agent.repo, discussionId, [`loreli:${args.decision}`]);
+        let feedbackTag = '';
+        let feedbackLabel = '';
 
         if (args.decision === 'changes-requested') {
           try {
@@ -431,19 +527,26 @@ export default {
             const { category, confidence } = classify(args.comment);
             if (confidence > 0) {
               const provider = agent.identity?.provider ?? 'unknown';
-              const fbMarker = mark('feedback', {
+              feedbackTag = mark('feedback', {
                 category,
                 confidence: confidence.toFixed(2),
                 provider,
                 source: 'plan'
               });
-              await scoped.discussionComment(discussionId, fbMarker);
-              log.debug(`plan/verdict: classified feedback as ${category} (${confidence.toFixed(2)})`);
+              feedbackLabel = `${category} (${confidence.toFixed(2)})`;
             }
           } catch (err) {
             log.debug(`plan/verdict: feedback classification failed: ${err.message}`);
           }
         }
+
+        if (feedbackTag) comment = `${comment}\n\n${feedbackTag}`;
+        const traceBlock = await captureTrace(agent, { reasoning: args.reasoning, prefix: 'plan/verdict' });
+        if (traceBlock) comment = `${comment}\n\n${traceBlock}`;
+
+        await scoped.discussionComment(discussionId, comment);
+        await ctx.hub.applyDiscussionLabels(agent.repo, discussionId, [`loreli:${args.decision}`]);
+        if (feedbackLabel) log.debug(`plan/verdict: classified feedback as ${feedbackLabel}`);
 
         // Rejected discussions are terminal — close immediately so
         // revise() and promote() skip them without further processing.
@@ -670,27 +773,83 @@ export default {
 
         let pr;
         let updated = false;
-        try {
-          pr = await scoped.propose(agent.repo, {
+        let head = args.head;
+        let targetBase = base;
+
+        await ensureBase(ctx, agent.repo, targetBase);
+
+        /**
+         * Build PR propose payload for the current target refs.
+         *
+         * @param {string} nextHead - Head branch.
+         * @param {string} nextBase - Base branch.
+         * @returns {{title: string, body: string, head: string, base: string, labels: string[]}}
+         */
+        function payload(nextHead, nextBase) {
+          return {
             title: args.title,
             body,
-            head: args.head,
-            base,
+            head: nextHead,
+            base: nextBase,
             labels
-          });
+          };
+        }
+
+        try {
+          pr = await scoped.propose(agent.repo, payload(head, targetBase));
         } catch (err) {
-          const duplicate = err.status === 422 &&
-            JSON.stringify(err.response?.data ?? '').includes('already exists');
-          if (!duplicate) throw err;
+          let failure = err;
 
-          log.info(`pr/create: PR already exists for ${args.head}, updating`);
-          const open = await ctx.hub.pulls(agent.repo);
-          const existing = open.find(function match(p) { return p.head === args.head; });
-          if (!existing) throw err;
+          if (isInvalidRefError(failure)) {
+            const errors = failure?.response?.data?.errors ?? [];
+            let retryHead = head;
+            let retry = false;
 
-          await ctx.hub.update(agent.repo, existing.number, { title: args.title, body });
-          pr = existing;
-          updated = true;
+            const headInvalid = Array.isArray(errors) &&
+              errors.some(function invalidHead(e) { return e?.field === 'head' && e?.code === 'invalid'; });
+            const baseInvalid = Array.isArray(errors) &&
+              errors.some(function invalidBase(e) { return e?.field === 'base' && e?.code === 'invalid'; });
+
+            if (headInvalid) {
+              const current = await gitOut(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
+              if (current && current !== head) {
+                retryHead = current;
+                retry = true;
+              }
+            }
+
+            if (baseInvalid) {
+              await ensureBase(ctx, agent.repo, targetBase);
+              retry = true;
+            }
+
+            if (retry) {
+              log.warn(
+                `pr/create: retrying with recovered refs (head: ${head} -> ${retryHead}, base: ${targetBase})`
+              );
+              head = retryHead;
+              try {
+                pr = await scoped.propose(agent.repo, payload(head, targetBase));
+              } catch (retryErr) {
+                failure = retryErr;
+              }
+            }
+          }
+
+          if (!pr) {
+            const duplicate = isDuplicatePrError(failure);
+            if (!duplicate) throw failure;
+
+            const heads = [...new Set([head, args.head])];
+            log.info(`pr/create: PR already exists for ${heads.join(' | ')}, updating`);
+            const open = await ctx.hub.pulls(agent.repo);
+            const existing = open.find(function match(p) { return heads.includes(p.head); });
+            if (!existing) throw failure;
+
+            await ctx.hub.update(agent.repo, existing.number, { title: args.title, body });
+            pr = existing;
+            updated = true;
+          }
         }
 
         // Persist the PR number in the agent's task so subsequent

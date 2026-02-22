@@ -31,7 +31,7 @@ describe('plan verdict feedback classification', function verdictFeedback() {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('posts loreli:feedback marker when verdict is changes-requested', async function feedbackMarker() {
+  it('embeds loreli:feedback marker in the verdict comment for changes-requested', async function feedbackMarker() {
     const posted = [];
     const hub = {
       discussion: async () => ({
@@ -67,8 +67,13 @@ describe('plan verdict feedback classification', function verdictFeedback() {
 
     assert.ok(!result.isError, `verdict should succeed: ${result.content?.[0]?.text}`);
 
+    assert.equal(posted.length, 1,
+      'changes-requested should not post a second marker-only discussion comment');
+
     const marker = posted.find(function hasFeedback(p) { return has(p.body, 'feedback'); });
-    assert.ok(marker, 'a loreli:feedback marker should have been posted as a discussion comment');
+    assert.ok(marker, 'a loreli:feedback marker should be embedded in the verdict discussion comment');
+    assert.ok(marker.body.includes('camelCase'),
+      'verdict discussion comment should still include visible reviewer feedback text');
 
     const data = parse(marker.body, 'feedback');
     assert.ok(data.category, 'marker should have a category');

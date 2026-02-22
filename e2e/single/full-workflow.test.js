@@ -25,27 +25,27 @@ import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { has } from 'loreli/marker';
 import {
-  setup, poll, TEST_REPO,
+  setup, poll, target, TEST_REPO, skipForTopology,
   PLAN_TIMEOUT, PROMOTE_TIMEOUT, WORK_TIMEOUT,
   REVIEW_TIMEOUT, MERGE_TIMEOUT, CLOSE_TIMEOUT,
   CLEANUP_TIMEOUT
-} from './helpers.js';
+} from '../shared/helpers.js';
 
 /**
- * The code-golf hexadecimal challenge objective — the plan that the
+ * The single-provider decimal-to-binary challenge objective — the plan that the
  * planner agent receives, reviews, promotes, and action agents implement.
  *
  * @type {string}
  */
 const OBJECTIVE = [
   'Write a program in JavaScript that takes in a number greater than or equal to 0',
-  'and outputs its representation in hexadecimal (base 16).',
-  'This should be added to a folder called "code-golf".',
+  'and outputs its representation in binary (base 2).',
+  'This should be added to a folder called "solo-golf".',
   'Your submission should be named after your agent name, and the issue number of your task.',
-  'Include a README.md in the code-golf folder describing the work.',
+  'Include a README.md in the solo-golf folder describing the work.',
   '',
   'Requirements:',
-  '- No built-in hexadecimal functions.',
+  '- No built-in binary conversion functions.',
   '- More generally, any base conversion function is considered to be disallowed.',
   '- Letters can be uppercase or lowercase.',
   '- It should work at least for all inputs greater than 0 up to the language\'s default type limit.',
@@ -53,8 +53,30 @@ const OBJECTIVE = [
   '- This is code-golf, so shortest code wins.'
 ].join('\n');
 
-describe('E2E: autonomous workflow', function autonomousWorkflow() {
-  /** @type {import('./helpers.js').Loreli} */
+/**
+ * Build the human-issued cleanup task body using the runtime-configured
+ * merge target branch.
+ *
+ * @param {string} branch - Effective merge target branch.
+ * @returns {string} Issue body.
+ */
+function cleanupBody(branch) {
+  return [
+    'The `solo-golf/` folder was created as part of a previous coding challenge.',
+    'Please remove the entire `solo-golf/` directory from the repository.',
+    '',
+    'Acceptance criteria:',
+    `- The \`solo-golf/\` folder and all its contents are deleted from the \`${branch}\` branch.`,
+    '- A pull request is created that references this issue.',
+    '- The PR should have a clear description of what was removed and why.'
+  ].join('\n');
+}
+
+const TOPOLOGY_SKIP = await skipForTopology('single');
+if (TOPOLOGY_SKIP) console.log(`[e2e] Skipping single/full-workflow.test.js: ${TOPOLOGY_SKIP}`);
+
+describe('E2E: autonomous workflow (single-side)', { skip: Boolean(TOPOLOGY_SKIP) }, function autonomousWorkflow() {
+  /** @type {import('../shared/helpers.js').Loreli} */
   let loreli;
 
   /** @type {import('@modelcontextprotocol/sdk/client/index.js').Client} */
@@ -62,13 +84,14 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
 
   /**
    * Shared state that flows from Test 1 to Test 2.
-   * Test 2 depends on Test 1's merged result (the code-golf/ folder).
+   * Test 2 depends on Test 1's merged result (the solo-golf/ folder).
    *
    * The planner may decompose the objective into multiple discussions.
    * All arrays track the N items flowing through the pipeline.
    */
   const state = {
     categoryId: null,
+    mergeBase: null,
     test1Discussions: [],
     test1Issues: [],
     test1PRs: [],
@@ -95,6 +118,12 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
       assert.ok(result.content[0].text.includes('Started'));
     });
 
+    it('resolves merge target from target repo configuration', async function resolveMergeBase() {
+      const info = await target(loreli, TEST_REPO);
+      state.mergeBase = info.mergeBase;
+      assert.ok(state.mergeBase, 'merge base branch should resolve from repo config');
+    });
+
     it('adds a planner agent', async function addPlanner() {
       // Provider omitted — system picks randomly from available backends.
       // This ensures different models get planning exposure across runs.
@@ -106,7 +135,7 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
       assert.ok(!result.isError, `add_agent planner failed: ${result.content?.[0]?.text}`);
     });
 
-    it('starts planning with the code-golf objective', async function startPlanning() {
+    it('starts planning with the solo-golf objective', async function startPlanning() {
       const result = await client.callTool({
         name: 'start_planning',
         arguments: { repo: TEST_REPO, objective: OBJECTIVE }
@@ -310,6 +339,8 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
       await poll(async function checkMerges() {
         for (const pr of state.test1PRs) {
           const full = await hub.pull(TEST_REPO, pr.number);
+          assert.equal(full.base, state.mergeBase,
+            `PR #${pr.number} merged into "${full.base}" instead of configured "${state.mergeBase}"`);
           if (!full.merged) return null;
         }
         return true;
@@ -352,18 +383,10 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
       const hub = loreli.ctx.hub;
       const identity = loreli.ctx.clientIdentity;
 
-      // The issue instructs the agent to remove the code-golf folder
+      // The issue instructs the agent to remove the solo-golf folder
       const issue = await hub.as(identity, 'action').open(TEST_REPO, {
-        title: 'Remove the code-golf folder',
-        body: [
-          'The `code-golf/` folder was created as part of a previous coding challenge.',
-          'Please remove the entire `code-golf/` directory from the repository.',
-          '',
-          'Acceptance criteria:',
-          '- The `code-golf/` folder and all its contents are deleted from the main branch.',
-          '- A pull request is created that references this issue.',
-          '- The PR should have a clear description of what was removed and why.'
-        ].join('\n'),
+        title: 'Remove the solo-golf folder',
+        body: cleanupBody(state.mergeBase),
         labels: ['loreli']
       });
 
@@ -430,6 +453,8 @@ describe('E2E: autonomous workflow', function autonomousWorkflow() {
 
       await poll(async function checkMerge() {
         const pr = await hub.pull(TEST_REPO, state.test2PR.number);
+        assert.equal(pr.base, state.mergeBase,
+          `PR #${pr.number} merged into "${pr.base}" instead of configured "${state.mergeBase}"`);
         return pr.merged ? true : null;
       }, MERGE_TIMEOUT);
     });
