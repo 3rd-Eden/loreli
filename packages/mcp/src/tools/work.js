@@ -1,5 +1,5 @@
 import { logger } from 'loreli/log';
-import { check } from 'loreli/config';
+import { select } from './repo.js';
 
 const log = logger('work');
 
@@ -21,7 +21,7 @@ export default {
         repo: { type: 'string', description: 'Target repository (owner/name).' },
         objective: { type: 'string', description: 'What should the planner analyze and plan for?' }
       },
-      required: ['repo', 'objective']
+      required: ['objective']
     },
 
     /**
@@ -30,8 +30,14 @@ export default {
      * @returns {Promise<object>} Planning initiation result.
      */
     async exec(args, ctx) {
-      check.repo(args.repo);
-      const { repo, objective } = args;
+      const repo = select(args.repo, ctx);
+      const objective = args.objective;
+      if (!repo) {
+        return {
+          content: [{ type: 'text', text: 'No repository configured. Pass --repo, run start, set LORELI_REPO, or set repo in loreli.yml.' }],
+          isError: true
+        };
+      }
 
       if (!ctx.hub) {
         return { content: [{ type: 'text', text: 'Run start first to initialize the hub.' }], isError: true };
@@ -72,8 +78,7 @@ export default {
       type: 'object',
       properties: {
         repo: { type: 'string', description: 'Target repository (owner/name).' }
-      },
-      required: ['repo']
+      }
     },
 
     /**
@@ -82,8 +87,13 @@ export default {
      * @returns {Promise<object>} Work cycle initiation result.
      */
     async exec(args, ctx) {
-      check.repo(args.repo);
-      const { repo } = args;
+      const repo = select(args.repo, ctx);
+      if (!repo) {
+        return {
+          content: [{ type: 'text', text: 'No repository configured. Pass --repo, run start, set LORELI_REPO, or set repo in loreli.yml.' }],
+          isError: true
+        };
+      }
 
       if (!ctx.hub) {
         return { content: [{ type: 'text', text: 'Run start first to initialize the hub.' }], isError: true };

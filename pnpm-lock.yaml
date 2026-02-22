@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@mcp-layer/cli':
-        specifier: ^1.0.0
-        version: 1.2.0(zod@3.25.76)
+        specifier: ^1.3.0
+        version: 1.3.0(zod@3.25.76)
       '@modelcontextprotocol/sdk':
         specifier: ^1.26.0
         version: 1.26.0(zod@3.25.76)
@@ -413,11 +413,18 @@ packages:
     resolution: {integrity: sha512-S1XnL34u/t276/X7JSEkKCz6SxIMwQ1OCLjfeoLQTwiywq3nAuqtTE9bqsCJuXBwRZIdtrtO797U4r7uIhjTqg==}
     hasBin: true
 
+  '@mcp-layer/cli@1.3.0':
+    resolution: {integrity: sha512-7V7cGyr+zQBAhCsbQfgvCfqr1j9OdSJcpzFHxrUPI971npzJhSPF1EiI3OmxGmWI/0Q++z82K2bH3bMMU8ZszQ==}
+    hasBin: true
+
   '@mcp-layer/config@1.0.1':
     resolution: {integrity: sha512-ZwaHm09OtaX22hePAHIWooFB06dUvTny8CfXdra506TieolBNFAtMjpkUS1Ux1AdnnhXYhA/T+P2QCNva4nQEw==}
 
   '@mcp-layer/connect@1.1.0':
     resolution: {integrity: sha512-SQY+WMa5MVDFnirV/7XfrCduVQUaSRjTeBrPZLkDt41l6cHQJClJfEU0ppK8AtaKKwwLv/u/fvm3dsTOB+BAFg==}
+
+  '@mcp-layer/connect@1.2.0':
+    resolution: {integrity: sha512-xZ/T8/ls7AAnCVp7PEFKI6xTzivVhuM/2cJvDaoEZ1Died58r3tFJ/arzlxZN6/JkN9eF+XYNXtrcOXREKjaSQ==}
 
   '@mcp-layer/error@0.2.0':
     resolution: {integrity: sha512-7FYArTYxYqon7SSVucS2PW/9BLstW3X5FZJ+HNpAim5WjZgrJSe83Xvax920jR7k6dMX0tF/s7DwBw+mq+d1eQ==}
@@ -610,6 +617,9 @@ packages:
 
   ajv@8.17.1:
     resolution: {integrity: sha512-B/gBuNg5SiMTrPkC+A2+cW0RszwxYmn6VYxB/inlBStS5nx6xHIt/ehKRhIMhqusl7a8LjQoZnjCs5vhwxOQ1g==}
+
+  ajv@8.18.0:
+    resolution: {integrity: sha512-PlXPeEWMXMZ7sPYOHqmDyCJzcfNrUr3fGNKtezX14ykXOEIvyK81d+qydx89KY5O71FKMPaQ2vBfBFI5NHR63A==}
 
   ansi-escapes@7.3.0:
     resolution: {integrity: sha512-BvU8nYgGQBxcmMuEeUEmNTvrMVjJNSH7RgW24vXexN4Ven6qCvy4TntnvlnwnMLTVlcRQQdbRY8NKnaIoeWDNg==}
@@ -978,8 +988,8 @@ packages:
     resolution: {integrity: sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg==}
     engines: {node: 6.* || 8.* || >= 10.*}
 
-  get-east-asian-width@1.4.0:
-    resolution: {integrity: sha512-QZjmEOC+IT1uk6Rx0sX22V6uHWVwbdbxf1faPqJ1QhLdGgsRGCZoyaQBm/piRdJy/D2um6hM1UP7ZEeQ4EkP+Q==}
+  get-east-asian-width@1.5.0:
+    resolution: {integrity: sha512-CQ+bEO+Tva/qlmw24dCejulK5pMzVnUOFOijVogd3KQs07HnRIgp8TGipvCCRT06xeYEbpbgwaCxglFyiuIcmA==}
     engines: {node: '>=18'}
 
   get-intrinsic@1.3.0:
@@ -2347,6 +2357,24 @@ snapshots:
       - supports-color
       - zod
 
+  '@mcp-layer/cli@1.3.0(zod@3.25.76)':
+    dependencies:
+      '@mcp-layer/config': 1.0.1
+      '@mcp-layer/connect': 1.2.0(zod@3.25.76)
+      '@mcp-layer/error': 0.2.0
+      '@mcp-layer/schema': 1.0.2
+      '@socketregistry/yocto-spinner': 1.0.25
+      argh: 1.0.0
+      cli-table3: 0.6.5
+      marked: 15.0.12
+      marked-terminal: 7.3.0(marked@15.0.12)
+      terminal-image: 3.1.1
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - debug
+      - supports-color
+      - zod
+
   '@mcp-layer/config@1.0.1':
     dependencies:
       '@iarna/toml': 2.2.5
@@ -2363,12 +2391,22 @@ snapshots:
       - supports-color
       - zod
 
+  '@mcp-layer/connect@1.2.0(zod@3.25.76)':
+    dependencies:
+      '@mcp-layer/error': 0.2.0
+      '@mcp-layer/session': 1.0.0
+      '@modelcontextprotocol/sdk': 1.26.0(zod@3.25.76)
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - supports-color
+      - zod
+
   '@mcp-layer/error@0.2.0': {}
 
   '@mcp-layer/schema@1.0.2':
     dependencies:
       '@mcp-layer/error': 0.2.0
-      ajv: 8.17.1
+      ajv: 8.18.0
       zod: 3.25.76
 
   '@mcp-layer/session@1.0.0': {}
@@ -2607,6 +2645,13 @@ snapshots:
       ajv: 8.17.1
 
   ajv@8.17.1:
+    dependencies:
+      fast-deep-equal: 3.1.3
+      fast-uri: 3.1.0
+      json-schema-traverse: 1.0.0
+      require-from-string: 2.0.2
+
+  ajv@8.18.0:
     dependencies:
       fast-deep-equal: 3.1.3
       fast-uri: 3.1.0
@@ -2972,7 +3017,7 @@ snapshots:
 
   get-caller-file@2.0.5: {}
 
-  get-east-asian-width@1.4.0: {}
+  get-east-asian-width@1.5.0: {}
 
   get-intrinsic@1.3.0:
     dependencies:
@@ -3078,7 +3123,7 @@ snapshots:
 
   is-fullwidth-code-point@5.1.0:
     dependencies:
-      get-east-asian-width: 1.4.0
+      get-east-asian-width: 1.5.0
 
   is-function@1.0.2: {}
 
@@ -3658,7 +3703,7 @@ snapshots:
   string-width@7.2.0:
     dependencies:
       emoji-regex: 10.6.0
-      get-east-asian-width: 1.4.0
+      get-east-asian-width: 1.5.0
       strip-ansi: 7.1.2
 
   string_decoder@1.1.1:

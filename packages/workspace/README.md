@@ -22,7 +22,7 @@ Generate Codex TOML config content with `env_vars = ["GITHUB_TOKEN"]` forwarding
 
 #### `mcpJson(context?, opts?)` → `string`
 
-Generate JSON MCP config content with optional agent context, token reference (`tokenRef`), and env file path (`envFile`).
+Generate JSON MCP config content with optional agent context, token reference (`tokenRef`), and env file path (`envFile`). Cursor scaffolding keeps both interpolation and envFile fallback for token propagation.
 
 ### Security/Hook Generators
 

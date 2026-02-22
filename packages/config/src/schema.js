@@ -15,6 +15,8 @@ export function validate(raw) {
 
   const out = {};
 
+  if (typeof raw.repo === 'string') out.repo = raw.repo;
+
   if (typeof raw.theme === 'string') {
     out.theme = raw.theme;
   } else if (Array.isArray(raw.theme)) {

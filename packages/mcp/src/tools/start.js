@@ -9,6 +9,7 @@ import { ENTRY, CODEX_TOML, prune as pruneWorkspaces } from 'loreli/workspace';
 import { Tmux } from 'loreli/tmux';
 import { responder } from 'loreli/workflow';
 import { capability } from 'loreli/identity';
+import { select } from './repo.js';
 
 const log = logger('start');
 
@@ -53,8 +54,7 @@ export default {
           type: 'array', items: { type: 'string' },
           description: 'GitHub usernames for Human In The Loop. Empty = auto-merge.'
         }
-      },
-      required: ['repo']
+      }
     },
     /**
      * @param {object} args - Tool arguments.
@@ -62,9 +62,14 @@ export default {
      * @returns {Promise<object>} Start result with environment info and templates.
      */
     async exec(args, ctx) {
-      check.repo(args.repo);
       if (args.theme) check.theme(args.theme);
-      const { repo } = args;
+      const repo = select(args.repo, ctx);
+      if (!repo) {
+        return {
+          content: [{ type: 'text', text: 'No repository configured. Pass --repo, set LORELI_REPO, or set repo in loreli.yml.' }],
+          isError: true
+        };
+      }
 
       // Agent MCP servers (spawned from .mcp.json by Claude Code, Codex, etc.)
       // are hydrated from env vars during _hydrate(). If a session ID is

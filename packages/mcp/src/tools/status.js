@@ -1,5 +1,5 @@
-import { check } from 'loreli/config';
 import { has } from 'loreli/marker';
+import { select } from './repo.js';
 
 export default {
   team_status: {
@@ -18,8 +18,6 @@ export default {
      * @returns {Promise<object>} Status dashboard.
      */
     async exec(args, ctx) {
-      if (args.repo) check.repo(args.repo);
-
       // When the user explicitly requests a repo but hub is not initialized,
       // tell them to run start. This matches the pattern in start_work
       // and start_planning. We only guard on args.repo (explicit request),
@@ -29,7 +27,7 @@ export default {
         return { content: [{ type: 'text', text: 'Run start first to initialize the hub.' }], isError: true };
       }
 
-      const repo = args.repo ?? ctx.repo;
+      const repo = select(args.repo, ctx);
       const lines = [`Team Status for ${repo ?? 'unknown repo'}`];
 
       // --- Agent States ---

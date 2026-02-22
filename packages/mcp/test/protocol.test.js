@@ -15,6 +15,7 @@ import { Storage } from 'loreli/session';
 import { Registry } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
 import { Orchestrator } from 'loreli/orchestrator';
+import { Config } from 'loreli/config';
 import { createTmpDir, TEST_REPO, skipWithoutToken } from './helpers.js';
 
 describe('MCP protocol integration', function mcpProtocol() {
@@ -59,7 +60,7 @@ describe('MCP protocol integration', function mcpProtocol() {
     assert.ok(loreli.ctx.backendRegistry instanceof BackendRegistry);
     assert.ok(loreli.ctx.orchestrator instanceof Orchestrator);
     assert.equal(loreli.ctx.hub, null, 'hub starts null before start');
-    assert.equal(loreli.ctx.config, null, 'config starts null before start');
+    assert.ok(loreli.ctx.config instanceof Config, 'config should be initialized before start');
   });
 
   it('accepts configuration in constructor', function configConstructor() {

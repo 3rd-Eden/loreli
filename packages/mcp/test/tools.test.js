@@ -434,6 +434,29 @@ describe('tool handlers (direct exec)', function directToolExec() {
       await rm(tmpDir, { recursive: true, force: true });
     });
 
+    it('resolves repo from config fallback when repo arg is omitted', async function gateConfigRepoFallback() {
+      const config = {
+        get(path) {
+          if (path === 'repo') return 'owner/repo';
+          if (path === 'reviewers') return [];
+          return undefined;
+        }
+      };
+
+      const ctx = {
+        config,
+        hub: null,
+        review: null,
+        storage,
+        sessionId: null
+      };
+
+      const result = await tools.hitl.exec({ pr: 1 }, ctx);
+      assert.equal(result.isError, undefined);
+      assert.ok(result.content[0].text.includes('No reviewers'));
+      assert.equal(ctx.repo, 'owner/repo');
+    });
+
     it('returns no-op for auto merge when no reviewers (real GitHub)', async function gateAutoMerge(t) {
       if (skipWithoutToken(t)) return;
       if (skipWithoutTestRepo(t)) return;
@@ -541,6 +564,24 @@ describe('tool handlers (direct exec)', function directToolExec() {
       assert.ok(result.content[0].text.includes('start'));
     });
 
+    it('resolves repo from config fallback when repo arg is omitted', async function planningConfigRepoFallback() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const ctx = {
+        hub: null,
+        orchestrator: orch,
+        planner: new PlannerWorkflow(orch, null),
+        config: { get(path) { return path === 'repo' ? 'owner/repo' : undefined; } }
+      };
+
+      const result = await tools.start_planning.exec({ objective: 'test' }, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('start'));
+      assert.equal(ctx.repo, 'owner/repo');
+    });
+
     it('throws when no planners available (real GitHub)', async function noPlanners(t) {
       if (skipWithoutToken(t)) return;
       if (skipWithoutTestRepo(t)) return;
@@ -605,6 +646,24 @@ describe('tool handlers (direct exec)', function directToolExec() {
       assert.ok(result.content[0].text.includes('start'));
     });
 
+    it('resolves repo from config fallback when repo arg is omitted', async function workConfigRepoFallback() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const ctx = {
+        hub: null,
+        orchestrator: orch,
+        action: new ActionWorkflow(orch, null),
+        config: { get(path) { return path === 'repo' ? 'owner/repo' : undefined; } }
+      };
+
+      const result = await tools.start_work.exec({}, ctx);
+      assert.ok(result.isError);
+      assert.ok(result.content[0].text.includes('start'));
+      assert.equal(ctx.repo, 'owner/repo');
+    });
+
     it('throws when no action agents (real GitHub)', async function noActions(t) {
       if (skipWithoutToken(t)) return;
       if (skipWithoutTestRepo(t)) return;
@@ -628,6 +687,42 @@ describe('tool handlers (direct exec)', function directToolExec() {
   // ── Watch tool ─────────────────────────────────────────
 
   describe('#watch', function watchTool() {
+    it('resolves repo from config fallback when repo arg is omitted', async function watchConfigRepoFallback() {
+      const ctx = {
+        hub: { async comments() { return []; } },
+        config: { get(path) { return path === 'repo' ? 'owner/repo' : undefined; } },
+        identityRegistry: { active() { return []; } },
+        action: null
+      };
+
+      const result = await tools.watch.exec(
+        { pr: 1, since: new Date().toISOString() },
+        ctx
+      );
+
+      assert.equal(result.isError, undefined);
+      assert.equal(ctx.repo, 'owner/repo');
+      const parsed = JSON.parse(result.content[0].text);
+      assert.equal(parsed.status, 'waiting');
+    });
+
+    it('returns an explicit error when no repo arg and no repo fallback exist', async function watchMissingRepo() {
+      const ctx = {
+        hub: { async comments() { return []; } },
+        config: { get() { return undefined; } },
+        identityRegistry: { active() { return []; } },
+        action: null
+      };
+
+      const result = await tools.watch.exec(
+        { pr: 1, since: new Date().toISOString() },
+        ctx
+      );
+
+      assert.equal(result.isError, true);
+      assert.ok(result.content[0].text.includes('No repository configured'));
+    });
+
     it('returns feedback when human comments exist (real GitHub)', async function watchFeedback(t) {
       if (skipWithoutToken(t)) return;
       if (skipWithoutTestRepo(t)) return;
@@ -2466,6 +2561,12 @@ describe('tool handlers (direct exec)', function directToolExec() {
         () => tools.start.exec({ repo: 'owner/repo', theme: 'naruto' }, {}),
         { message: /Invalid theme/ }
       );
+    });
+
+    it('start returns explicit error when repo arg and fallback are both missing', async function startMissingRepo() {
+      const result = await tools.start.exec({}, { config: { get() { return undefined; } } });
+      assert.equal(result.isError, true);
+      assert.ok(result.content[0].text.includes('No repository configured'));
     });
   });
 

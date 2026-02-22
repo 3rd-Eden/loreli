@@ -1,7 +1,8 @@
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Config, defaults, validate, loadEnv } from '../src/index.js';
 import { GitHubHub } from 'loreli/hub';
@@ -17,6 +18,7 @@ describe('loreli/config', function loreliConfig() {
   describe('defaults', function defaultsModule() {
     it('exports a plain object with all known keys', function hasKeys() {
       assert.equal(typeof defaults, 'object');
+      assert.equal(defaults.repo, undefined);
       assert.equal(defaults.theme, 'transformers');
       assert.deepEqual(defaults.reviewers, []);
       assert.equal(defaults.model, 'balanced');
@@ -97,7 +99,8 @@ describe('loreli/config', function loreliConfig() {
     });
 
     it('validates string fields', function validatesStrings() {
-      const result = validate({ theme: 123, model: 'fast' });
+      const result = validate({ repo: 'owner/repo', theme: 123, model: 'fast' });
+      assert.equal(result.repo, 'owner/repo');
       assert.equal(result.theme, undefined);
       assert.equal(result.model, 'fast');
     });
@@ -546,10 +549,12 @@ describe('loreli/config', function loreliConfig() {
     describe('#get (env layer)', function getEnv() {
       let savedLogLevel;
       let savedToken;
+      let savedRepo;
 
       beforeEach(function saveEnv() {
         savedLogLevel = process.env.LORELI_LOG_LEVEL;
         savedToken = process.env.GITHUB_TOKEN;
+        savedRepo = process.env.LORELI_REPO;
       });
 
       afterEach(function restoreEnv() {
@@ -557,6 +562,8 @@ describe('loreli/config', function loreliConfig() {
         else delete process.env.LORELI_LOG_LEVEL;
         if (savedToken !== undefined) process.env.GITHUB_TOKEN = savedToken;
         else delete process.env.GITHUB_TOKEN;
+        if (savedRepo !== undefined) process.env.LORELI_REPO = savedRepo;
+        else delete process.env.LORELI_REPO;
       });
 
       it('resolves LORELI_LOG_LEVEL from env over defaults', function envOverDefaults() {
@@ -596,6 +603,12 @@ describe('loreli/config', function loreliConfig() {
         const config = new Config();
         config.overrides = { github: { token: 'ghp_override' } };
         assert.equal(config.get('github.token'), 'ghp_override');
+      });
+
+      it('resolves LORELI_REPO from env via repo path', function repoEnv() {
+        process.env.LORELI_REPO = 'owner/repo';
+        const config = new Config();
+        assert.equal(config.get('repo'), 'owner/repo');
       });
     });
 
@@ -711,6 +724,34 @@ describe('loreli/config', function loreliConfig() {
       it('defaults workspace.cleanup to false', function workspaceCleanupDefault() {
         const config = new Config();
         assert.equal(config.get('workspace.cleanup'), false);
+      });
+    });
+
+    describe('#loadLocal', function loadLocalFn() {
+      it('loads local loreli.yml from disk', async function loadsLocal() {
+        const dir = await mkdtemp(join(tmpdir(), 'loreli-config-local-'));
+        const file = join(dir, 'loreli.yml');
+
+        try {
+          await writeFile(file, 'repo: owner/repo\ntheme: pokemon\n', 'utf8');
+          const config = new Config();
+          const found = config.loadLocal(file);
+
+          assert.equal(found, true);
+          assert.equal(config.found, true);
+          assert.equal(config.get('repo'), 'owner/repo');
+          assert.equal(config.get('theme'), 'pokemon');
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      });
+
+      it('returns false when local file is missing', function missingLocal() {
+        const config = new Config();
+        const found = config.loadLocal('does-not-exist-loreli.yml');
+
+        assert.equal(found, false);
+        assert.equal(config.found, false);
       });
     });
 

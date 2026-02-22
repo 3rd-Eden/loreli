@@ -24,6 +24,13 @@ theme: transformers          # string or list: transformers | pokemon | marvel |
 # Change when: You want a global quality/cost baseline shift for all agents.
 model: balanced              # fast | balanced | powerful | exact model string
 
+# repo
+# What: Optional repository slug fallback for standalone tool contexts before start runs.
+# Impact: Enables tools like `loreli tools context`, `start_work`, and `hitl` to resolve repository scope without session hydration.
+# Signal: CLI tools report "No repository configured" outside agent/start sessions.
+# Change when: You regularly run Loreli tools directly from a shell and want a persistent repo default.
+# repo: owner/repo
+
 # --- Merge gate ---
 # reviewers
 # What: GitHub usernames for HITL review requests.

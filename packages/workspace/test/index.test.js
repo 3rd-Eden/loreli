@@ -1816,13 +1816,22 @@ describe('loreli/workspace', function loreliWorkspace() {
         'env_vars must be declared before [mcp_servers.loreli.env] so it stays in server scope');
     });
 
-    it('.cursor/mcp.json uses envFile pointing to .git/loreli.env, no literal token', async function cursorEnvFile() {
+    it('.cursor/mcp.json keeps interpolation plus envFile fallback, no literal token', async function cursorEnvFallbacks() {
+      /**
+       * TTD regression guard:
+       * Cursor token propagation previously depended on envFile only.
+       * We now intentionally keep both `${env:GITHUB_TOKEN}` and
+       * `.git/loreli.env` so either startup path can authenticate MCP
+       * calls without writing secrets into committed config files.
+       */
       const cwd = join(root, 'no-token-cursor');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
 
       const parsed = JSON.parse(await readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8'));
       assert.equal(parsed.mcpServers?.loreli?.envFile, '.git/loreli.env',
         '.cursor/mcp.json should reference .git/loreli.env via envFile');
+      assert.equal(parsed.mcpServers?.loreli?.env?.GITHUB_TOKEN, '${env:GITHUB_TOKEN}',
+        '.cursor/mcp.json should keep interpolation fallback for GITHUB_TOKEN');
       assert.ok(!JSON.stringify(parsed).includes('ghp_FAKE_TOKEN_1234567890ab'),
         '.cursor/mcp.json must not contain the literal token value');
     });

@@ -20,6 +20,7 @@ import { PlannerWorkflow } from 'loreli/planner';
 import { ActionWorkflow } from 'loreli/action';
 import { RiskWorkflow } from 'loreli/risk';
 import { ReviewWorkflow } from 'loreli/review';
+import { Config } from 'loreli/config';
 import { logger } from 'loreli/log';
 
 const log = logger('mcp');
@@ -283,11 +284,16 @@ export class Loreli {
    */
   async _prepare() {
     const home = this.config.home ?? process.env.LORELI_HOME ?? join(homedir(), '.loreli');
+    const config = new Config();
+    config.loadLocal('loreli.yml');
+    config.merge(this.config);
+
     const identityRegistry = new Registry();
     const backendRegistry = new BackendRegistry();
     const storage = new Storage({ home });
 
     const orchestrator = new Orchestrator({ hub: null, identityRegistry, backendRegistry, storage });
+    orchestrator.cfg = config;
 
     this.ctx = {
       hub: null,
@@ -302,8 +308,8 @@ export class Loreli {
       clientIdentity: null,
       clientName: null,
       clientVersion: null,
-      config: null,
-      repo: null,
+      config,
+      repo: config.get('repo') ?? null,
       categoryId: null,
       sessionId: null,
       server: this
@@ -354,7 +360,7 @@ export class Loreli {
 
     const data = await storage.load(sessionId, agentName);
     if (data) {
-      this.ctx.repo = data.repo ?? process.env.LORELI_REPO ?? null;
+      this.ctx.repo = data.repo ?? process.env.LORELI_REPO ?? this.ctx.repo ?? null;
       if (data.identity) {
         // Identity.toJSON() stores `name` as full name and `character`
         // as the raw character. The constructor expects `name` = character.
@@ -371,7 +377,7 @@ export class Loreli {
       log.info(`agent context hydrated: ${agentName} (session: ${sessionId}, repo: ${this.ctx.repo})`);
     } else {
       // Fallback to env var when storage has no data yet (first startup)
-      this.ctx.repo = process.env.LORELI_REPO ?? null;
+      this.ctx.repo = process.env.LORELI_REPO ?? this.ctx.repo ?? null;
       log.warn(`agent session data not found for ${agentName} in ${sessionId}, using env fallback`);
     }
 
@@ -397,9 +403,9 @@ export class Loreli {
   async _hydrateHub() {
     let token = process.env.GITHUB_TOKEN;
 
-    // cursor-agent CLI does not support ${env:NAME} interpolation or
-    // reliable envFile loading. Fall back to .git/loreli.env which
-    // create() writes inside .git/ (inherently unstageable by git).
+    // Keep a file-based fallback for startup paths where the host did
+    // not provide GITHUB_TOKEN to this process. create() writes
+    // .git/loreli.env inside .git/ (inherently unstageable by git).
     if (!token) {
       try {
         const { readFileSync } = await import('node:fs');
@@ -434,9 +440,10 @@ export class Loreli {
     // Load config from loreli.yml when repo is known
     if (this.ctx.repo && this.ctx.hub) {
       try {
-        const { Config } = await import('loreli/config');
         const config = new Config();
+        config.merge(this.config);
         await config.load(this.ctx.hub, this.ctx.repo);
+        config.merge(this.config);
         this.ctx.config = config;
         this.ctx.orchestrator.cfg = config;
         log.info(`agent config loaded from ${this.ctx.repo}/loreli.yml`);

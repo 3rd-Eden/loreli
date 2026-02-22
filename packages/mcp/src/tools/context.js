@@ -15,6 +15,7 @@ import { hub as createHub } from 'loreli/hub';
 import { blame, history, search, resolve } from 'loreli/context';
 import * as workspace from 'loreli/workspace';
 import { logger } from 'loreli/log';
+import { repoOf } from './repo.js';
 
 const log = logger('context');
 
@@ -56,10 +57,10 @@ export default {
         }
       }
 
-      const repo = ctx.repo;
+      const repo = repoOf(ctx);
       if (!repo) {
         return {
-          content: [{ type: 'text', text: 'No repository configured. Run start first or set LORELI_REPO.' }],
+          content: [{ type: 'text', text: 'No repository configured. Pass --repo, run start, set LORELI_REPO, or set repo in loreli.yml.' }],
           isError: true
         };
       }

@@ -44,6 +44,20 @@ const found = await config.load(hub, 'owner/repo');
 // found === true if loreli.yml exists
 ```
 
+### `config.loadLocal(path?)` -> `boolean`
+
+Read local `loreli.yml` from disk (default `./loreli.yml`) using the same parser and schema validation as `load()`. Returns `true` when the file exists and parses, `false` otherwise.
+
+The following example demonstrates loading config in standalone CLI contexts where no Hub instance is available yet:
+
+```js
+import { Config } from 'loreli/config';
+
+const config = new Config();
+const found = config.loadLocal('loreli.yml');
+// found === true when local loreli.yml exists
+```
+
 ### `config.merge(overrides)`
 
 Apply a plain object on top of all other layers. Nested objects are shallow-merged one level deep. Values are validated through the schema -- invalid types are silently discarded.
@@ -63,6 +77,7 @@ The following example demonstrates accessing nested and top-level values:
 
 ```js
 config.get('theme');           // 'transformers'
+config.get('repo');            // 'owner/repo' (when configured)
 config.get('merge.method');    // 'squash'
 config.get('timeouts.stall');  // 600000
 config.get('reviewers');       // []
@@ -134,6 +149,13 @@ theme: transformers          # string or list: transformers | pokemon | marvel |
 # Signal: Repeated low-quality outputs at current tier, or cost/latency pressure from higher tiers.
 # Change when: You want a global quality/cost baseline shift for all agents.
 model: balanced              # fast | balanced | powerful | exact model string
+
+# repo
+# What: Optional repository slug fallback for standalone tool contexts before start runs.
+# Impact: Enables tools like `loreli tools context`, `start_work`, and `hitl` to resolve repository scope without session hydration.
+# Signal: CLI tools report "No repository configured" outside agent/start sessions.
+# Change when: You regularly run Loreli tools directly from a shell and want a persistent repo default.
+# repo: owner/repo
 
 # --- Merge gate ---
 # reviewers
@@ -642,6 +664,7 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 
 | Key | Default | Description |
 |-----|---------|-------------|
+| `repo` | `undefined` | Optional repository slug fallback (`owner/name`) for standalone tool contexts |
 | `theme` | `transformers` | Agent naming theme (`string` or `string[]` for random per work item) |
 | `reviewers` | `[]` | Human reviewers (empty = auto-merge) |
 | `model` | `balanced` | Default model alias |
@@ -692,6 +715,7 @@ Only a subset of config values can be overridden via environment variables. Thes
 
 | Config Path | Environment Variable | Purpose |
 |-------------|---------------------|---------|
+| `repo` | `LORELI_REPO` | Repository fallback (`owner/name`) for tool contexts before `start` |
 | `log.level` | `LORELI_LOG_LEVEL` | Override default log level |
 | `github.token` | `GITHUB_TOKEN` | GitHub API token for hub |
 

@@ -10,6 +10,7 @@ import ms from 'ms';
  * @type {object}
  */
 export default {
+  repo: undefined,
   theme: 'transformers',
   reviewers: [],
   model: 'balanced',

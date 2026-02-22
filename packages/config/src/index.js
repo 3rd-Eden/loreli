@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import defaults from './defaults.js';
 import { validate } from './schema.js';
@@ -75,6 +76,27 @@ export class Config {
       this.file = {};
       this.found = false;
     }
+    return this.found;
+  }
+
+  /**
+   * Load config from a local loreli.yml path.
+   * Returns gracefully if the file does not exist or is unparseable.
+   *
+   * @param {string} [path='loreli.yml'] - Absolute or relative file path.
+   * @returns {boolean} True if config was found and parsed, false otherwise.
+   */
+  loadLocal(path = 'loreli.yml') {
+    try {
+      const content = readFileSync(resolve(path), 'utf8');
+      const raw = parse(content);
+      this.file = validate(raw);
+      this.found = true;
+    } catch {
+      this.file = {};
+      this.found = false;
+    }
+
     return this.found;
   }
 
@@ -178,6 +200,7 @@ function dig(obj, parts) {
  */
 function env(path) {
   const mapping = {
+    repo: 'LORELI_REPO',
     'log.level': 'LORELI_LOG_LEVEL',
     'github.token': 'GITHUB_TOKEN'
   };

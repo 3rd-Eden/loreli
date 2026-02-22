@@ -362,10 +362,10 @@ export function pathFor(name, root = DEFAULT_ROOT) {
  *   - Cursor IDE:  `${env:GITHUB_TOKEN}`
  *   The file only contains a reference — never the literal secret.
  * @param {string} [opts.envFile] - Path to a `.env` file that the
- *   MCP host loads at spawn time. Used for cursor-agent which does
- *   not support `${env:NAME}` interpolation. The secret lives in
- *   the referenced file (inside `.git/`, unstageable), not in the
- *   JSON config itself.
+ *   MCP host loads at spawn time. Used as a fallback for Cursor
+ *   startup paths where interpolation may not be available. The
+ *   secret lives in the referenced file (inside `.git/`,
+ *   unstageable), not in the JSON config itself.
  * @returns {string} JSON string for .mcp.json files.
  */
 export function mcpJson(context, { tokenRef, envFile } = {}) {
@@ -435,7 +435,10 @@ function legacyDescriptors(context) {
     {
       configs: [{
         path: '.cursor/mcp.json',
-        content: mcpJson(context, context ? { envFile: '.git/loreli.env' } : {}),
+        content: mcpJson(context, context ? {
+          tokenRef: '${env:GITHUB_TOKEN}',
+          envFile: '.git/loreli.env'
+        } : {}),
         marker: 'loreli',
         format: 'json'
       }],

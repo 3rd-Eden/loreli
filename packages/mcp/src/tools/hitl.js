@@ -1,6 +1,7 @@
 import { logger } from 'loreli/log';
 import { check } from 'loreli/config';
 import { has, parse } from 'loreli/marker';
+import { select } from './repo.js';
 
 const log = logger('hitl');
 
@@ -20,7 +21,7 @@ export default {
         repo: { type: 'string', description: 'Target repository (owner/name).' },
         pr: { type: 'number', description: 'Pull request number.' }
       },
-      required: ['repo', 'pr']
+      required: ['pr']
     },
     /**
      * @param {object} args - Tool arguments.
@@ -28,9 +29,15 @@ export default {
      * @returns {Promise<object>} HITL result with reviewer list.
      */
     async exec(args, ctx) {
-      check.repo(args.repo);
       check.positive(args.pr, 'PR number');
-      const { repo, pr } = args;
+      const repo = select(args.repo, ctx);
+      const pr = args.pr;
+      if (!repo) {
+        return {
+          content: [{ type: 'text', text: 'No repository configured. Pass --repo, run start, set LORELI_REPO, or set repo in loreli.yml.' }],
+          isError: true
+        };
+      }
       const reviewers = ctx.config?.get?.('reviewers') ?? [];
 
       if (!reviewers.length) {
@@ -87,7 +94,7 @@ export default {
         pr: { type: 'number', description: 'Pull request number.' },
         since: { type: 'string', description: 'ISO timestamp to filter comments after (hitlAt).' }
       },
-      required: ['repo', 'pr', 'since']
+      required: ['pr', 'since']
     },
     /**
      * @param {object} args - Tool arguments.
@@ -95,9 +102,15 @@ export default {
      * @returns {Promise<object>} Watch result with status and optional feedback.
      */
     async exec(args, ctx) {
-      check.repo(args.repo);
       check.positive(args.pr, 'PR number');
-      const { repo, pr, since } = args;
+      const repo = select(args.repo, ctx);
+      const { pr, since } = args;
+      if (!repo) {
+        return {
+          content: [{ type: 'text', text: 'No repository configured. Pass --repo, run start, set LORELI_REPO, or set repo in loreli.yml.' }],
+          isError: true
+        };
+      }
 
       // Inline: pending() was a 3-line hub method — timestamp filter on comments()
       const allComments = await ctx.hub.comments(repo, pr);

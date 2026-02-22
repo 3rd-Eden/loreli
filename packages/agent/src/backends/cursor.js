@@ -54,9 +54,10 @@ export class CursorBackend extends CliAgent {
   /**
    * Return the scaffold descriptor for Cursor Agent workspaces.
    *
-   * cursor-agent CLI does not support `${env:NAME}` interpolation,
-   * so token propagation uses `envFile` pointing to `.git/loreli.env`
-   * (inherently unstageable). Hooks use beforeShellExecution.
+   * Keep both env interpolation and envFile fallback for token
+   * propagation. Cursor supports `${env:NAME}` in config, while
+   * envFile covers startup paths that previously missed interpolation.
+   * Hooks use beforeShellExecution.
    *
    * @param {object} [context] - Agent context for env/token injection.
    * @returns {object} Scaffold descriptor.
@@ -81,7 +82,10 @@ export class CursorBackend extends CliAgent {
         },
         {
           path: '.cursor/mcp.json',
-          content: mcpJson(context, context ? { envFile: '.git/loreli.env' } : {}),
+          content: mcpJson(context, context ? {
+            tokenRef: '${env:GITHUB_TOKEN}',
+            envFile: '.git/loreli.env'
+          } : {}),
           marker: 'loreli',
           format: 'json'
         }
