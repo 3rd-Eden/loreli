@@ -18,6 +18,11 @@ describe('config', function config() {
       assert.equal(out.timeouts.poll, 2000);
     });
 
+    it('accepts boolean timeouts.nudge', function timeoutNudge() {
+      const out = validate({ timeouts: { nudge: false } });
+      assert.equal(out.timeouts.nudge, false);
+    });
+
     it('normalizes string duration in watch.interval', function watchInterval() {
       const out = validate({ watch: { interval: '2m' } });
       assert.equal(out.watch.interval, 120000);

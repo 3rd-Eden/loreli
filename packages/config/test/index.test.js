@@ -28,6 +28,8 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.timeouts.stall, 600000);
       assert.equal(defaults.timeouts.shutdown, 60000);
       assert.equal(defaults.timeouts.poll, 2000);
+      assert.equal(defaults.timeouts.rapidDeath, 15000);
+      assert.equal(defaults.timeouts.nudge, true);
       assert.equal(defaults.log.level, 'info');
       assert.equal(defaults.log.maxSize, 10 * 1024 * 1024);
       assert.equal(defaults.log.maxFiles, 3);

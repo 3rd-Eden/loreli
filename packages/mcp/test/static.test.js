@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaults } from 'loreli/config';
 import { Storage } from 'loreli/session';
 import { createTmpDir } from './helpers.js';
 
@@ -55,6 +56,27 @@ describe('scaffolding templates', function scaffolding() {
     assert.ok(content.includes('pr:'), 'Expected PR quality-gate section in loreli.yml scaffold');
     assert.ok(content.includes('command: npm test'), 'Expected default validation command in loreli.yml scaffold');
     assert.ok(content.includes('enabled: true'), 'Expected self-review default enabled in loreli.yml scaffold');
+  });
+
+  it('lists every top-level config section from loreli/config defaults', async function fullTopLevelSurface() {
+    const content = await readFile(join(__dirname, '..', 'scaffolding', 'loreli.yml'), 'utf8');
+    for (const key of Object.keys(defaults)) {
+      const pattern = new RegExp(`^\\s*#?\\s*${key}:`, 'm');
+      assert.ok(pattern.test(content), `Expected loreli.yml scaffold to include top-level key "${key}"`);
+    }
+  });
+
+  it('uses human-readable duration literals in scaffold timeout fields', async function readableDurations() {
+    const content = await readFile(join(__dirname, '..', 'scaffolding', 'loreli.yml'), 'utf8');
+    assert.ok(content.includes('timeout: 3d'), 'Expected hitl timeout to use a readable duration');
+    assert.ok(content.includes('stall: 10m'), 'Expected stall timeout to use a readable duration');
+    assert.ok(content.includes('shutdown: 1m'), 'Expected shutdown timeout to use a readable duration');
+    assert.ok(content.includes('poll: 2s'), 'Expected poll timeout to use a readable duration');
+    assert.ok(content.includes('rapidDeath: 15s'), 'Expected rapidDeath timeout to use a readable duration');
+    assert.ok(content.includes('interval: 1m'), 'Expected watch interval to use a readable duration');
+    assert.ok(content.includes('cooldown: 30s'), 'Expected scaling cooldown to use a readable duration');
+    assert.ok(content.includes('timeout: 5m'), 'Expected proofOfLife timeout to use a readable duration');
+    assert.ok(content.includes('retention: 12h'), 'Expected cleanup retention to use a readable duration');
   });
 
   it('provides MCP config templates for claude/cursor/codex', async function mcpConfigTemplates() {

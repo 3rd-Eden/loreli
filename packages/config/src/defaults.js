@@ -33,7 +33,8 @@ export default {
     stall: ms('10m'),
     shutdown: ms('1m'),
     poll: ms('2s'),
-    rapidDeath: ms('15s')
+    rapidDeath: ms('15s'),
+    nudge: true
   },
   log: {
     level: 'info',

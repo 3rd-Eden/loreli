@@ -83,6 +83,7 @@ export function validate(raw) {
       if (v == null) continue;
       try { out.timeouts[key] = typeof v === 'number' ? v : ms(v); } catch { /* invalid — falls to default */ }
     }
+    if (typeof raw.timeouts.nudge === 'boolean') out.timeouts.nudge = raw.timeouts.nudge;
   }
 
   if (raw.log && typeof raw.log === 'object') {
