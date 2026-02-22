@@ -66,7 +66,7 @@
   },
   "files": [
     "bin/",
-    "packages/*/src/",
+    "packages/*/src/**",
     "packages/*/README.md",
     "packages/README.md",
     "packages/*/prompts/",
