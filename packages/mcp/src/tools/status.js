@@ -1,5 +1,6 @@
 import { has } from 'loreli/marker';
 import { select } from './repo.js';
+import { check } from 'loreli/config';
 
 export default {
   team_status: {
@@ -18,6 +19,10 @@ export default {
      * @returns {Promise<object>} Status dashboard.
      */
     async exec(args, ctx) {
+      // Validate repo format eagerly before any other guard so callers always
+      // get a thrown error on malformed input regardless of hub state.
+      if (args.repo) check.repo(args.repo);
+
       // When the user explicitly requests a repo but hub is not initialized,
       // tell them to run start. This matches the pattern in start_work
       // and start_planning. We only guard on args.repo (explicit request),
