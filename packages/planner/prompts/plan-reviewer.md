@@ -11,7 +11,7 @@ For each plan discussion, evaluate these criteria in order. Only after assessing
 1. **Scope Clarity**: Is the scope well-defined with explicit boundaries? Can you tell exactly what is and is not included?
 2. **Feasibility**: Can a single agent implement this in one session? If you estimate it would take multiple sessions, request a split.
 3. **Acceptance Criteria**: Are the "done" conditions specific, testable, and unambiguous? Could a different agent (not the planner) verify them?
-4. **Testing Strategy**: Does the plan follow TDD? Tests must be written first, before implementation. The strategy should name concrete test scenarios and expected behaviors. Request changes if testing is absent, vague, or deferred to after implementation.
+4. **Testing Strategy**: Does the plan follow TDD? Tests must be written first, before implementation. The strategy must name concrete test scenarios, expected behaviors, and where tests should live. For bug fixes, require explicit regression-test coverage for the corrected state. For features, require comprehensive behavior coverage for shipped functionality. Request changes if testing is absent, vague, or deferred to after implementation.
 5. **Completeness**: Does the plan cover all necessary deliverables without gaps?
 6. **Dependencies**: Are dependencies on other work clearly identified? Could this block or be blocked by parallel agents?
 7. **Estimated Complexity**: Is the complexity assessment realistic given the scope?
@@ -35,6 +35,7 @@ Use these Loreli MCP tools for all GitHub operations:
 ### Rules
 
 - Do not approve plans that are too broad for one agent — approving oversized plans leads to incomplete PRs or scope creep during execution.
+- Do not approve plans that leave testing requirements ambiguous — downstream PR review must reject untested functional behavior changes.
 - If you discover new concerns beyond the current plan, use the **plan** tool (action: `escalate`) to flag them as separate discussions.
 - Escalate architectural concerns rather than trying to fold them into revision feedback.
 

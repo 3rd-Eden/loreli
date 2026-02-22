@@ -44,6 +44,28 @@ export function validate(raw) {
     }
   }
 
+  if (raw.pr && typeof raw.pr === 'object') {
+    const pr = {};
+
+    if (raw.pr.validation && typeof raw.pr.validation === 'object') {
+      const validation = {};
+      if (typeof raw.pr.validation.command === 'string') {
+        validation.command = raw.pr.validation.command;
+      }
+      if (Object.keys(validation).length) pr.validation = validation;
+    }
+
+    if (raw.pr.selfReview && typeof raw.pr.selfReview === 'object') {
+      const selfReview = {};
+      if (typeof raw.pr.selfReview.enabled === 'boolean') {
+        selfReview.enabled = raw.pr.selfReview.enabled;
+      }
+      if (Object.keys(selfReview).length) pr.selfReview = selfReview;
+    }
+
+    if (Object.keys(pr).length) out.pr = pr;
+  }
+
   if (raw.hitl && typeof raw.hitl === 'object') {
     out.hitl = {};
     if (raw.hitl.timeout === null) {

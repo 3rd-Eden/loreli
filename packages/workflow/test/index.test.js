@@ -136,6 +136,8 @@ describe('loreli/workflow', function loreliWorkflow() {
           'preamble must prohibit asking clarifying questions');
         assert.ok(lower.includes('headless') || lower.includes('non-interactive') || lower.includes('no human'),
           'preamble must explain there is no human to respond');
+        assert.ok(lower.includes('agents.md'),
+          'preamble must explicitly require AGENTS.md policy preflight');
       });
 
       it('places the preamble before the role-specific template content', async function preambleFirst() {
@@ -285,7 +287,7 @@ describe('loreli/workflow', function loreliWorkflow() {
           'renderFrom must also include the preamble');
       });
 
-      it('injects per-role custom prompt in renderFrom', async function customPromptRenderFrom() {
+      it('injects workflow-role custom prompt in renderFrom when role override is omitted', async function customPromptRenderFrom() {
         const otherPath = join(tmpDir, 'cross.md');
         await writeFile(otherPath, 'Cross-role: {{name}}.');
 
@@ -305,6 +307,78 @@ describe('loreli/workflow', function loreliWorkflow() {
           'renderFrom must include custom prompt content');
         assert.ok(result.includes('Cross-role: jazz-0'),
           'renderFrom must still render the template');
+      });
+
+      it('uses role override for cross-role custom prompt resolution', async function customPromptRenderFromOverride() {
+        const otherPath = join(tmpDir, 'cross-role.md');
+        await writeFile(otherPath, 'Cross-role: {{name}}.');
+
+        const cfg = new Config();
+        cfg.merge({
+          prompts: {
+            action: 'action-rules.md',
+            reviewer: 'reviewer-rules.md'
+          }
+        });
+        const orch = createOrchestrator(null, null, cfg);
+        orch.repo = 'owner/repo';
+
+        const hub = {
+          async read(repo, path) {
+            if (path === 'reviewer-rules.md') return { content: 'Reviewer rules: block regressions.' };
+            if (path === 'action-rules.md') return { content: 'Action rules: ship quickly.' };
+            return null;
+          }
+        };
+
+        const wf = new TestWorkflow(orch, hub);
+        const result = await wf.renderFrom(otherPath, { name: 'soundwave-0' }, { role: 'reviewer' });
+
+        assert.ok(result.includes('Reviewer rules: block regressions.'),
+          'renderFrom with role override must resolve prompts.reviewer');
+        assert.ok(!result.includes('Action rules: ship quickly.'),
+          'renderFrom with role override must not use prompts.action');
+      });
+
+      it('isolates custom prompt cache per role', async function customPromptRoleCacheIsolation() {
+        const otherPath = join(tmpDir, 'cache-cross-role.md');
+        await writeFile(otherPath, 'Cross-role: {{name}}.');
+
+        const cfg = new Config();
+        cfg.merge({
+          prompts: {
+            action: 'action-cache.md',
+            reviewer: 'reviewer-cache.md'
+          }
+        });
+        const orch = createOrchestrator(null, null, cfg);
+        orch.repo = 'owner/repo';
+
+        const calls = { action: 0, reviewer: 0 };
+        const hub = {
+          async read(repo, path) {
+            if (path === 'action-cache.md') {
+              calls.action++;
+              return { content: 'Action cache content.' };
+            }
+            if (path === 'reviewer-cache.md') {
+              calls.reviewer++;
+              return { content: 'Reviewer cache content.' };
+            }
+            return null;
+          }
+        };
+
+        const wf = new TestWorkflow(orch, hub);
+        await wf.renderFrom(otherPath, { name: 'first' }, { role: 'reviewer' });
+        await wf.renderFrom(otherPath, { name: 'second' }, { role: 'reviewer' });
+        await wf.render({ name: 'optimus-0', repo: 'owner/repo' });
+        await wf.render({ name: 'jazz-0', repo: 'owner/repo' });
+
+        assert.equal(calls.reviewer, 1,
+          'reviewer custom prompt should be loaded once');
+        assert.equal(calls.action, 1,
+          'action custom prompt should be loaded once');
       });
     });
 

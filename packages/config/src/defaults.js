@@ -18,6 +18,14 @@ export default {
     hitl: false,
     base: 'main'
   },
+  pr: {
+    validation: {
+      command: undefined
+    },
+    selfReview: {
+      enabled: false
+    }
+  },
   hitl: {
     timeout: ms('3d')
   },

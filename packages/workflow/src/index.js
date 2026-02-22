@@ -59,8 +59,8 @@ export class Workflow {
     /** @type {object} GitHub hub for API calls. */
     this.hub = hub;
 
-    /** @type {string|null|undefined} Cached custom prompt content (undefined = not yet loaded). */
-    this._custom = undefined;
+    /** @type {Map<string, string|null>} Per-role cached custom prompt content. */
+    this._custom = new Map();
   }
 
   /**
@@ -145,26 +145,28 @@ export class Workflow {
    * the hub is unavailable, or the file cannot be read — prompt
    * rendering never fails due to a missing custom prompt.
    *
+   * @param {object} [opts] - Options.
+   * @param {string} [opts.role] - Role to resolve `prompts.{role}` for.
    * @returns {Promise<string>} Custom prompt text, or empty string.
    */
-  async custom() {
-    if (this._custom !== undefined) return this._custom ?? '';
+  async custom(opts = {}) {
+    const role = opts.role ?? this.constructor.role;
+    if (this._custom.has(role)) return this._custom.get(role) ?? '';
 
-    const role = this.constructor.role;
     const path = this.orchestrator.cfg?.get?.(`prompts.${role}`);
     if (!path || !this.hub?.read || !this.orchestrator.repo) {
-      this._custom = null;
+      this._custom.set(role, null);
       return '';
     }
 
     try {
       const result = await this.hub.read(this.orchestrator.repo, path);
-      this._custom = result?.content ?? null;
+      this._custom.set(role, result?.content ?? null);
     } catch {
-      this._custom = null;
+      this._custom.set(role, null);
     }
 
-    return this._custom ?? '';
+    return this._custom.get(role) ?? '';
   }
 
   /**
@@ -182,7 +184,7 @@ export class Workflow {
   async render(vars) {
     const [pre, ext, template] = await Promise.all([
       preamble(),
-      this.custom(),
+      this.custom({ role: this.constructor.role }),
       readFile(this.constructor.template, 'utf8')
     ]);
     const body = Mustache.render(template, { ...vars, role: this.constructor.role });
@@ -200,12 +202,15 @@ export class Workflow {
    *
    * @param {string} path - Absolute path to a .md template file.
    * @param {object} vars - Mustache template variables.
+   * @param {object} [opts] - Options.
+   * @param {string} [opts.role] - Role to resolve `prompts.{role}` for.
    * @returns {Promise<string>} Rendered prompt text.
    */
-  async renderFrom(path, vars) {
+  async renderFrom(path, vars, opts = {}) {
+    const role = opts.role ?? this.constructor.role;
     const [pre, ext, template] = await Promise.all([
       preamble(),
-      this.custom(),
+      this.custom({ role }),
       readFile(path, 'utf8')
     ]);
     const body = Mustache.render(template, vars);

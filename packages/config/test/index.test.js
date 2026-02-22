@@ -23,6 +23,8 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.merge.method, 'squash');
       assert.equal(defaults.merge.hitl, false);
       assert.equal(defaults.merge.base, 'main');
+      assert.equal(defaults.pr.validation.command, undefined);
+      assert.equal(defaults.pr.selfReview.enabled, false);
       assert.equal(defaults.timeouts.stall, 600000);
       assert.equal(defaults.timeouts.shutdown, 60000);
       assert.equal(defaults.timeouts.poll, 2000);
@@ -133,6 +135,27 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(result.merge.method, 'rebase');
       assert.equal(result.merge.hitl, true);
       assert.equal(result.merge.base, 'develop');
+    });
+
+    it('validates pr quality gate config', function validatesPrQualityGate() {
+      const result = validate({
+        pr: {
+          validation: { command: 'pnpm test' },
+          selfReview: { enabled: true }
+        }
+      });
+      assert.equal(result.pr.validation.command, 'pnpm test');
+      assert.equal(result.pr.selfReview.enabled, true);
+    });
+
+    it('strips invalid pr quality gate values', function stripsInvalidPrQualityGate() {
+      const result = validate({
+        pr: {
+          validation: { command: 42 },
+          selfReview: { enabled: 'yes' }
+        }
+      });
+      assert.equal(result.pr, undefined);
     });
 
     it('validates nested timeout numbers', function validatesTimeouts() {
@@ -457,6 +480,12 @@ describe('loreli/config', function loreliConfig() {
         assert.equal(config.get('merge.hitl'), false);
       });
 
+      it('resolves pr quality gate defaults', function prQualityDefaults() {
+        const config = new Config();
+        assert.equal(config.get('pr.validation.command'), undefined);
+        assert.equal(config.get('pr.selfReview.enabled'), false);
+      });
+
       it('returns undefined for completely unknown paths', function unknownPath() {
         const config = new Config();
         assert.equal(config.get('nonexistent.deep.path'), undefined);
@@ -502,6 +531,13 @@ describe('loreli/config', function loreliConfig() {
           backends: { claude: { models: { fast: { anthropic: 'from-override' } } } }
         };
         assert.equal(config.get('backends.claude.models.fast.anthropic'), 'from-override');
+      });
+
+      it('resolves pr quality gate overrides over file layer', function prQualityOverridesOverFile() {
+        const config = new Config();
+        config.file = { pr: { selfReview: { enabled: false } } };
+        config.overrides = { pr: { selfReview: { enabled: true } } };
+        assert.equal(config.get('pr.selfReview.enabled'), true);
       });
     });
 
@@ -677,7 +713,14 @@ describe('loreli/config', function loreliConfig() {
     });
 
     describe('#toJSON', function toJsonFn() {
-      it('returns a fully resolved config object', function fullyResolved() {
+      it('returns a fully resolved config object', function fullyResolved(t) {
+        const saved = process.env.LORELI_LOG_LEVEL;
+        delete process.env.LORELI_LOG_LEVEL;
+        t.after(function restoreLogLevel() {
+          if (saved !== undefined) process.env.LORELI_LOG_LEVEL = saved;
+          else delete process.env.LORELI_LOG_LEVEL;
+        });
+
         const config = new Config();
         config.file = { theme: 'pokemon' };
         config.merge({ model: 'fast' });

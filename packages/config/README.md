@@ -125,6 +125,13 @@ merge:
   hitl: false                # false = auto-merge, true = human reviewers (inferred from reviewers if omitted)
   base: loreli               # agents PR against this branch, not main
 
+# --- PR quality gates ---
+pr:
+  validation:
+    command: pnpm test       # optional pre-PR validation command; PR creation is blocked on non-zero exit
+  selfReview:
+    enabled: false           # when true, pr/create requires preview call + confirm=true call
+
 # --- Agent defaults ---
 model: balanced              # fast | balanced | powerful | exact model string
 
@@ -259,6 +266,21 @@ main ─────────────────────────
 
 Agents branch from `loreli`, open PRs against `loreli`, and their work is auto-merged (or HITL-reviewed) into `loreli`. A separate human-created PR from `loreli → main` rolls up all agent work for final review.
 
+## PR Quality Gates
+
+`pr` config controls pre-PR quality enforcement in the `pr` MCP tool (`action: create`).
+
+```yaml
+pr:
+  validation:
+    command: pnpm test
+  selfReview:
+    enabled: true
+```
+
+- `pr.validation.command`: runs in the action agent workspace before PR creation. Non-zero exit blocks `pr/create` and returns command output.
+- `pr.selfReview.enabled`: switches `pr/create` into a two-step flow. First call returns a diff/stat preview. Second call must pass `confirm: true` to proceed.
+
 ## Built-in Defaults
 
 Every configurable value has a default in `defaults.js`. These are the lowest-priority layer and apply when no other layer provides a value:
@@ -289,6 +311,8 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `merge.method` | `squash` | PR merge method |
 | `merge.hitl` | `false` | HITL mode: `false` = auto-merge, `true` = human reviewers |
 | `merge.base` | `main` | Default PR base branch (scaffolding template sets `loreli` for safety — agents work on a dedicated branch, not main) |
+| `pr.validation.command` | `undefined` | Optional shell command run before `pr/create`; non-zero exit blocks PR creation |
+| `pr.selfReview.enabled` | `false` | Require two-step self-review flow (`create` preview, then `create` with `confirm=true`) before PR creation |
 | `timeouts.stall` | `600000` | Agent stall detection (ms) |
 | `timeouts.shutdown` | `60000` | Graceful shutdown timeout (ms) |
 | `timeouts.poll` | `2000` | Poll interval (ms) |

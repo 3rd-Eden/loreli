@@ -3,8 +3,19 @@ import { commitAndPush, pathFor } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 import { mark, excise, has, parse } from 'loreli/marker';
 import { trace, output } from 'loreli/agent';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const log = logger('github-tools');
+const run = promisify(execFile);
+
+/**
+ * In-memory self-review checkpoints keyed by session/agent.
+ * Requires an explicit preview call before confirm=true can proceed.
+ *
+ * @type {Map<string, {head: string, base: string, at: string}>}
+ */
+const SELF_REVIEW_PENDING = new Map();
 
 /**
  * Valid actions for the plan tool.
@@ -131,6 +142,115 @@ async function captureTrace(agent, opts = {}) {
     usage,
     model: agent.identity.model
   });
+}
+
+/**
+ * Build a stable key for per-agent pending state.
+ *
+ * @param {object} ctx - Execution context.
+ * @returns {string|null} Pending-state key, or null when unavailable.
+ */
+function pendingKey(ctx) {
+  if (!ctx.sessionId || !ctx.agentName) return null;
+  return `${ctx.sessionId}:${ctx.agentName}`;
+}
+
+/**
+ * Truncate long command output for MCP responses.
+ *
+ * @param {string} text - Raw output.
+ * @param {number} [max=4000] - Max output characters.
+ * @returns {string} Truncated output.
+ */
+function clip(text, max = 4000) {
+  if (!text) return '';
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n...[truncated]`;
+}
+
+/**
+ * Run a git command in a workspace and return stdout.
+ * Returns an empty string on failure so preview generation degrades safely.
+ *
+ * @param {string} cwd - Workspace path.
+ * @param {string[]} args - Git args (without `-C`).
+ * @returns {Promise<string>} Trimmed stdout, or empty string on error.
+ */
+async function gitOut(cwd, args) {
+  try {
+    const { stdout } = await run('git', ['-C', cwd, ...args], {
+      maxBuffer: 1024 * 1024 * 4,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    });
+    return stdout.trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Build a self-review summary for the current workspace.
+ *
+ * @param {string} cwd - Workspace path.
+ * @param {string} base - Base branch for comparison.
+ * @returns {Promise<string>} Human-readable diff/stat preview.
+ */
+async function preview(cwd, base) {
+  const [status, staged, unstaged, committed] = await Promise.all([
+    gitOut(cwd, ['status', '--short']),
+    gitOut(cwd, ['diff', '--cached', '--stat']),
+    gitOut(cwd, ['diff', '--stat']),
+    gitOut(cwd, ['diff', '--stat', `origin/${base}...HEAD`])
+  ]);
+
+  const lines = ['Self-review preview before PR creation', `Workspace: ${cwd}`, `Base: ${base}`, ''];
+
+  lines.push('## Working tree status');
+  lines.push(status ? `\`\`\`\n${clip(status)}\n\`\`\`` : '_clean_');
+  lines.push('');
+
+  lines.push('## Staged diff stat');
+  lines.push(staged ? `\`\`\`\n${clip(staged)}\n\`\`\`` : '_none_');
+  lines.push('');
+
+  lines.push('## Unstaged diff stat');
+  lines.push(unstaged ? `\`\`\`\n${clip(unstaged)}\n\`\`\`` : '_none_');
+  lines.push('');
+
+  lines.push(`## Branch diff stat (origin/${base}...HEAD)`);
+  lines.push(committed ? `\`\`\`\n${clip(committed)}\n\`\`\`` : '_unavailable_');
+
+  return lines.join('\n');
+}
+
+/**
+ * Run configured pre-PR validation command.
+ *
+ * @param {string} cwd - Workspace path.
+ * @param {string} command - Validation shell command.
+ * @returns {Promise<{ok: boolean, code: number, stdout: string, stderr: string}>}
+ */
+async function validateBeforePr(cwd, command) {
+  try {
+    const { stdout, stderr } = await run('sh', ['-lc', command], {
+      cwd,
+      maxBuffer: 1024 * 1024 * 8,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    });
+    return {
+      ok: true,
+      code: 0,
+      stdout: stdout?.trim() ?? '',
+      stderr: stderr?.trim() ?? ''
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: Number(err?.code ?? 1),
+      stdout: err?.stdout?.trim?.() ?? '',
+      stderr: err?.stderr?.trim?.() ?? ''
+    };
+  }
 }
 
 /**
@@ -403,7 +523,7 @@ export default {
       'are resolved automatically from your session.',
       '',
       'Actions:',
-      '- "create": Open a pull request for your work. Provide title, body, head branch, and optionally base branch (defaults to merge.base from config). Include reasoning to document your approach and decisions. Your claimed issue is auto-referenced with "Closes #N". Your agent stamp and identity labels are applied automatically. (Action only)',
+      '- "create": Open a pull request for your work. Provide title, body, head branch, and optionally base branch (defaults to merge.base from config). Include reasoning to document your approach and decisions. When pr.selfReview.enabled is true, call create once to review diff/stat output, then call again with confirm=true to proceed. When pr.validation.command is configured, Loreli runs it and blocks PR creation on failure. Your claimed issue is auto-referenced with "Closes #N". Your agent stamp and identity labels are applied automatically. (Action only)',
       '- "review": Submit your review on the assigned PR. Provide event ("APPROVE" or "REQUEST_CHANGES") and body with your assessment. Include reasoning to document how you evaluated the code. Your agent stamp is applied automatically. (Reviewer only)'
     ].join('\n'),
     schema: {
@@ -418,6 +538,7 @@ export default {
         body: { type: 'string', description: 'PR body or review body (required for both).' },
         head: { type: 'string', description: 'Head branch name (required for create).' },
         base: { type: 'string', description: 'Base branch name (optional for create, defaults to merge.base from config).' },
+        confirm: { type: 'boolean', description: 'Self-review confirmation flag for create when pr.selfReview.enabled is true.' },
         event: { type: 'string', description: 'Review event: "APPROVE" or "REQUEST_CHANGES" (required for review).' },
         reasoning: { type: 'string', description: 'Summary of your approach, key decisions, and trade-offs. Included as a collapsible trace in the PR body or review for human review.' }
       },
@@ -458,15 +579,77 @@ export default {
           return { content: [{ type: 'text', text: 'create requires title, body, and head.' }], isError: true };
         }
 
+        const base = args.base ?? ctx.config?.get?.('merge.base') ?? 'main';
+        const validationRaw = ctx.config?.get?.('pr.validation.command');
+        const validation = typeof validationRaw === 'string' ? validationRaw.trim() : '';
+        const selfReviewEnabled = ctx.config?.get?.('pr.selfReview.enabled') ?? false;
+
+        const home = ctx.home ?? process.env.LORELI_HOME;
+        const wsRoot = home ? `${home}/workspaces` : undefined;
+        const cwd = pathFor(ctx.agentName, wsRoot);
+        const key = pendingKey(ctx);
+
+        if (selfReviewEnabled) {
+          if (!args.confirm) {
+            if (key) {
+              SELF_REVIEW_PENDING.set(key, {
+                head: args.head,
+                base,
+                at: new Date().toISOString()
+              });
+            }
+            const summary = await preview(cwd, base);
+            return {
+              content: [{
+                type: 'text',
+                text: [
+                  summary,
+                  '',
+                  'Self-review is required before PR creation.',
+                  'Re-run pr/create with confirm=true after reviewing this summary.'
+                ].join('\n')
+              }]
+            };
+          }
+
+          const pending = key ? SELF_REVIEW_PENDING.get(key) : null;
+          if (!pending || pending.head !== args.head || pending.base !== base) {
+            return {
+              content: [{
+                type: 'text',
+                text: 'Self-review confirmation missing or stale. Call pr/create once without confirm, review the diff/stat output, then call again with confirm=true.'
+              }],
+              isError: true
+            };
+          }
+        }
+
+        if (validation) {
+          const check = await validateBeforePr(cwd, validation);
+          if (!check.ok) {
+            if (key) SELF_REVIEW_PENDING.delete(key);
+            const details = [check.stdout, check.stderr].filter(Boolean).join('\n');
+            return {
+              content: [{
+                type: 'text',
+                text: [
+                  `PR creation blocked: pre-PR validation failed.`,
+                  `Command: ${validation}`,
+                  `Exit code: ${check.code}`,
+                  details ? `Output:\n\`\`\`\n${clip(details)}\n\`\`\`` : 'Output: (none)'
+                ].join('\n')
+              }],
+              isError: true
+            };
+          }
+        }
+
         // Auto-commit and push workspace changes before creating the PR.
         // Codex agents on macOS see `@` xattr flags in `ls -la` output
         // and hallucinate a permission error — they never run `git add`,
         // wasting their token budget investigating .git/ internals.
         // By handling git operations server-side, the agent only needs
         // to create files and call this tool.
-        const home = ctx.home ?? process.env.LORELI_HOME;
-        const wsRoot = home ? `${home}/workspaces` : undefined;
-        const cwd = pathFor(ctx.agentName, wsRoot);
         try {
           const result = await commitAndPush(cwd, args.title);
           log.info(`pr/create: auto-committed ${result.sha?.slice(0, 7)} and pushed=${result.pushed}`);
@@ -484,7 +667,6 @@ export default {
 
         const scoped = ctx.hub.as(agent.identity, agent.role);
         const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
-        const base = args.base ?? ctx.config?.get?.('merge.base') ?? 'main';
 
         let pr;
         let updated = false;
@@ -522,6 +704,8 @@ export default {
             }
           } catch (err) { log.debug(`pr/create: task update failed: ${err.message}`); }
         }
+
+        if (key) SELF_REVIEW_PENDING.delete(key);
 
         const verb = updated ? 'Updated' : 'Created';
         log.info(`pr/${verb.toLowerCase()}: "${args.title}" → PR #${pr.number}`);

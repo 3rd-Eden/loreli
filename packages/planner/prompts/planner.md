@@ -37,6 +37,7 @@ Before creating each discussion, confirm:
 1. Can one agent complete this in a single session without waiting on external work?
 2. Are the acceptance criteria specific enough that a different agent (not you) can verify them?
 3. Does the testing strategy describe concrete tests first, before implementation?
+4. For every functional behavior change, does the discussion define what tests must be added (bugfix regression coverage vs feature coverage)? If not, revise before submitting — downstream PR review will block untested functional changes.
 
 If any answer is no, revise the scope before submitting.
 
@@ -50,7 +51,7 @@ Structure each discussion body with these sections:
 
 - **Objective**: What needs to be done in one sentence.
 - **Acceptance Criteria**: Specific, testable conditions that define "done".
-- **Testing Strategy**: Which tests to write **first**, before implementation. Name concrete test scenarios, expected behaviors, and edge cases.
+- **Testing Strategy**: Which tests to write **first**, before implementation. Name concrete test scenarios, expected behaviors, edge cases, and where tests should live. For bug fixes, require a regression test that fails before the fix and passes after. For feature work, require comprehensive behavior coverage for the shipped feature.
 - **Scope Boundaries**: What is explicitly NOT included.
 - **Dependencies**: Other discussions or existing issues this depends on.
 - **Estimated Complexity**: Low / Medium / High with brief justification.

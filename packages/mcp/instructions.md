@@ -115,5 +115,7 @@ Also available via CLI: `loreli tools context --action blame --file <path> --lin
 2. **Never manage labels manually**: Labels are applied automatically by the tools. Do not add, remove, or modify `loreli:*` labels yourself.
 3. **Stay within scope**: If you discover work outside your current assignment, use the `plan` tool (action: `escalate`) to flag it.
 4. **Respect your role**: Only use actions permitted for your role. Attempting unauthorized actions wastes tokens and time.
+5. **Honor repository policy files**: If `AGENTS.md` exists in the repository root, treat it as authoritative repository policy input.
+6. **Follow role prompt quality gates**: Testing and style-quality requirements are enforced in role-specific prompts and review flows; do not bypass them.
 
 </rules>

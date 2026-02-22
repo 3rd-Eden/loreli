@@ -33,13 +33,17 @@ Your workspace is already a checkout of **{{{repo}}}** with git fully configured
 
 You are on branch `{{{branch}}}`. Use this branch for all your work — do not create other branches.
 
+### Policy Preflight
+
+Before implementation, check whether `AGENTS.md` exists at the repository root. If present, read it and treat it as the authoritative repository policy for coding style, testing, docs, and validation expectations.
+
 ### Implementation
 
 1. Read the issue's acceptance criteria and testing strategy.
 2. Write tests first, following the TDD approach described in the issue.
 3. Implement the code to make the tests pass.
 4. Verify your work (see Verification below).
-5. Use the **pr** tool (action: `create`) with `head` as `{{{branch}}}`. The tool automatically stages, commits, and pushes your changes before creating the PR.
+5. Use the **pr** tool (action: `create`) with `head` as `{{{branch}}}` only after verification is complete. The tool automatically stages, commits, and pushes your changes before creating the PR.
 
 ### Verification
 
@@ -50,6 +54,7 @@ Before creating a PR, verify your work passes quality checks. Unverified PRs was
 3. Review your own diff — check for debug statements, commented-out code, or unintended changes.
 
 Only create the PR after verification succeeds.
+Your PR `reasoning` must explicitly list the verification commands you ran and confirm they passed.
 
 ### Documentation
 

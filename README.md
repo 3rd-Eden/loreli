@@ -324,6 +324,11 @@ merge:
   method: squash           # squash | merge | rebase
   hitl: false              # false = auto-merge, true = human reviewers
   base: loreli             # agents PR against this branch, not main
+pr:
+  validation:
+    command: pnpm test     # optional pre-PR command; blocks pr/create on failure
+  selfReview:
+    enabled: false         # when true, pr/create requires preview + confirm=true
 model: balanced            # fast | balanced | powerful
 labels:
   track: true              # enable provider/model label tracking
@@ -349,6 +354,11 @@ prompts:
   planner: .loreli/planner.md # custom prompt for planner agents
   risk: .loreli/risk.md       # custom prompt for risk agents
 ```
+
+`pr.validation.command` and `pr.selfReview.enabled` harden PR creation quality gates:
+
+- Set `pr.validation.command` (for example `pnpm test`) to block `pr/create` when validation fails.
+- Set `pr.selfReview.enabled: true` to require a two-step `pr/create` flow (preview first, then `confirm: true`).
 
 Config values are resolved through four layers (highest priority first):
 

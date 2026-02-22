@@ -6,7 +6,7 @@
  */
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Orchestrator } from 'loreli/orchestrator';
@@ -16,6 +16,7 @@ import { ReviewWorkflow } from 'loreli/review';
 import { Registry } from 'loreli/identity';
 import { BackendRegistry } from 'loreli/agent';
 import { Storage } from 'loreli/session';
+import { pathFor } from 'loreli/workspace';
 import { Config } from 'loreli/config';
 import { has as hasMarker } from 'loreli/marker';
 import {
@@ -1290,6 +1291,207 @@ describe('tool handlers (direct exec)', function directToolExec() {
       const result = await tools.pr.exec({ action: 'review', event: 'APPROVE', body: 'LGTM' }, ctx);
       assert.ok(result.isError);
       assert.ok(result.content[0].text.includes('Task context missing'));
+    });
+
+    it('create blocks when configured pre-PR validation command fails', async function createValidationBlock() {
+      const sid = `pr-val-block-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO, task: { type: 'work_issue', issue: 7 }
+      });
+
+      const config = new Config();
+      config.merge({ pr: { validation: { command: 'exit 7' } } });
+
+      const wsRoot = join(tmpDir, 'workspaces');
+      await mkdir(pathFor('opt-0', wsRoot), { recursive: true });
+
+      let proposed = false;
+      const hub = {
+        as: function as() {
+          return {
+            async propose() {
+              proposed = true;
+              return { number: 1, url: 'https://example.test/pr/1' };
+            }
+          };
+        }
+      };
+
+      const ctx = {
+        hub, storage, sessionId: sid, agentName: 'opt-0',
+        config, home: tmpDir
+      };
+      const result = await tools.pr.exec({
+        action: 'create',
+        title: 'Test',
+        body: 'Body',
+        head: 'opt-0/issue-7'
+      }, ctx);
+
+      assert.ok(result.isError, 'validation failure must block PR creation');
+      assert.ok(result.content[0].text.includes('pre-PR validation failed'),
+        'error should mention validation gate failure');
+      assert.equal(proposed, false, 'PR propose must not run when validation fails');
+    });
+
+    it('create requires self-review preview before confirm=true', async function createRequiresSelfReviewPreview() {
+      const sid = `pr-self-review-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO, task: { type: 'work_issue', issue: 8 }
+      });
+
+      const config = new Config();
+      config.merge({ pr: { selfReview: { enabled: true } } });
+
+      const wsRoot = join(tmpDir, 'workspaces');
+      await mkdir(pathFor('opt-0', wsRoot), { recursive: true });
+
+      let proposeCalls = 0;
+      const hub = {
+        as: function as() {
+          return {
+            async propose() {
+              proposeCalls++;
+              return { number: 8, url: 'https://example.test/pr/8' };
+            }
+          };
+        }
+      };
+
+      const ctx = {
+        hub, storage, sessionId: sid, agentName: 'opt-0',
+        config, home: tmpDir
+      };
+
+      const first = await tools.pr.exec({
+        action: 'create',
+        title: 'Self review',
+        body: 'Body',
+        head: 'opt-0/issue-8'
+      }, ctx);
+      assert.ok(!first.isError, 'first self-review call should return preview info');
+      assert.ok(first.content[0].text.includes('Self-review preview'),
+        'first call should return diff/stat preview');
+      assert.equal(proposeCalls, 0, 'first call must not create PR');
+
+      const second = await tools.pr.exec({
+        action: 'create',
+        title: 'Self review',
+        body: 'Body',
+        head: 'opt-0/issue-8',
+        confirm: true
+      }, ctx);
+      assert.ok(!second.isError, `confirmed self-review create failed: ${second.content?.[0]?.text}`);
+      assert.ok(second.content[0].text.includes('Created PR #8'),
+        'confirmed second call should create PR');
+      assert.equal(proposeCalls, 1, 'PR create should run once on confirmed call');
+    });
+
+    it('create rejects confirm=true when preview was not generated', async function createConfirmWithoutPreview() {
+      const sid = `pr-self-review-stale-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO, task: { type: 'work_issue', issue: 9 }
+      });
+
+      const config = new Config();
+      config.merge({ pr: { selfReview: { enabled: true } } });
+
+      const wsRoot = join(tmpDir, 'workspaces');
+      await mkdir(pathFor('opt-0', wsRoot), { recursive: true });
+
+      let proposed = false;
+      const hub = {
+        as: function as() {
+          return {
+            async propose() {
+              proposed = true;
+              return { number: 9, url: 'https://example.test/pr/9' };
+            }
+          };
+        }
+      };
+
+      const ctx = {
+        hub, storage, sessionId: sid, agentName: 'opt-0',
+        config, home: tmpDir
+      };
+
+      const result = await tools.pr.exec({
+        action: 'create',
+        title: 'Direct confirm',
+        body: 'Body',
+        head: 'opt-0/issue-9',
+        confirm: true
+      }, ctx);
+      assert.ok(result.isError, 'confirm=true without preview must fail');
+      assert.ok(result.content[0].text.includes('Self-review confirmation missing or stale'),
+        'error should direct agent to run preview first');
+      assert.equal(proposed, false, 'PR propose must not run when preview is missing');
+    });
+
+    it('create still enforces validation after self-review confirmation', async function createSelfReviewValidationParity() {
+      const sid = `pr-self-review-validate-${Date.now()}`;
+      await storage.init(sid);
+      await storage.save(sid, 'opt-0', {
+        identity: { name: 'opt-0', provider: 'openai' },
+        role: 'action', repo: TEST_REPO, task: { type: 'work_issue', issue: 10 }
+      });
+
+      const config = new Config();
+      config.merge({
+        pr: {
+          selfReview: { enabled: true },
+          validation: { command: 'exit 5' }
+        }
+      });
+
+      const wsRoot = join(tmpDir, 'workspaces');
+      await mkdir(pathFor('opt-0', wsRoot), { recursive: true });
+
+      let proposed = false;
+      const hub = {
+        as: function as() {
+          return {
+            async propose() {
+              proposed = true;
+              return { number: 10, url: 'https://example.test/pr/10' };
+            }
+          };
+        }
+      };
+
+      const ctx = {
+        hub, storage, sessionId: sid, agentName: 'opt-0',
+        config, home: tmpDir
+      };
+
+      const previewResult = await tools.pr.exec({
+        action: 'create',
+        title: 'Self review + validation',
+        body: 'Body',
+        head: 'opt-0/issue-10'
+      }, ctx);
+      assert.ok(!previewResult.isError, 'first call should provide self-review preview');
+
+      const confirmResult = await tools.pr.exec({
+        action: 'create',
+        title: 'Self review + validation',
+        body: 'Body',
+        head: 'opt-0/issue-10',
+        confirm: true
+      }, ctx);
+      assert.ok(confirmResult.isError,
+        'validation failure must still block confirmed self-review flow');
+      assert.ok(confirmResult.content[0].text.includes('pre-PR validation failed'),
+        'confirmed flow should report validation failure');
+      assert.equal(proposed, false,
+        'PR propose must not run when validation fails after self-review confirm');
     });
 
     it('create falls back to update when PR already exists (real GitHub)', async function createFallback(t) {

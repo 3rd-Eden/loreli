@@ -541,11 +541,30 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
     it('relays REQUEST_CHANGES feedback to action agent', async function forwardRelays(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
+      config.merge({
+        prompts: {
+          action: 'action-rules.md',
+          reviewer: 'reviewer-rules.md'
+        }
+      });
+
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
 
+      const sent = [];
+      action.send = async function send(prompt) { sent.push(prompt); };
+      const readPaths = [];
+
       const hub = {
-        reviews: async () => [{ id: 1, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Fix the tests', submitted: new Date().toISOString() }]
+        reviews: async function reviews() {
+          return [{ id: 1, state: 'CHANGES_REQUESTED', author: reviewer.identity.name, body: 'Fix the tests', submitted: new Date().toISOString() }];
+        },
+        read: async function read(repo, path) {
+          readPaths.push(path);
+          if (path === 'action-rules.md') return { content: 'Action-only custom prompt.' };
+          if (path === 'reviewer-rules.md') return { content: 'Reviewer-only custom prompt.' };
+          return null;
+        }
       };
 
       const orch = new Orchestrator({
@@ -557,6 +576,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.spawn(reviewer);
 
       const workflow = new ReviewWorkflow(orch, hub);
+      workflow.orchestrator.repo = 'owner/repo';
       workflow._watched = new Map([[55, { agent: action.identity.name, reviewer: reviewer.identity.name, rounds: 0 }]]);
 
       const forwarded = await workflow.forward('owner/repo');
@@ -564,6 +584,11 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(forwarded[0].pr, 55);
       assert.equal(forwarded[0].action, action.identity.name);
       assert.equal(workflow._watched.get(55).rounds, 1);
+      assert.equal(sent.length, 1, 'forward should dispatch one prompt to the action agent');
+      assert.ok(readPaths.includes('action-rules.md'),
+        'cross-role forward must resolve prompts.action');
+      assert.ok(!readPaths.includes('reviewer-rules.md'),
+        'cross-role forward must not resolve prompts.reviewer');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);
@@ -1458,6 +1483,35 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
         'prompt must explain there is no human to respond');
       assert.ok(lower.includes('default') || lower.includes('best judgment'),
         'prompt must instruct the agent to use defaults or best judgment');
+    });
+
+    it('includes strict test gate and AI-slop blocking rules', async function strictQualityGate() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new ReviewWorkflow(orch, null);
+      const rendered = await workflow.render({
+        name: 'megatron-0',
+        repo: 'owner/repo',
+        faction: 'decepticon',
+        provider: 'anthropic'
+      });
+      const lower = rendered.toLowerCase();
+
+      assert.ok(lower.includes('bug fix without a regression test'),
+        'reviewer prompt must block bug fixes without regression tests');
+      assert.ok(lower.includes('feature change without comprehensive tests'),
+        'reviewer prompt must block features without comprehensive tests');
+      assert.ok(lower.includes('ai-slop'),
+        'reviewer prompt must define AI-slop as a blocking signal');
+      assert.ok(lower.includes('try/catch'),
+        'reviewer prompt must call out abnormal defensive wrappers');
+      assert.ok(lower.includes('type-safety'),
+        'reviewer prompt must call out type-safety bypasses such as any casts');
+      assert.ok(lower.includes('request_changes'),
+        'reviewer prompt must require REQUEST_CHANGES for hard blockers');
     });
   });
 });

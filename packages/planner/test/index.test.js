@@ -140,6 +140,10 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
         template.includes('before implementation') || template.includes('tests first'),
         'Testing Strategy must emphasize tests come before implementation'
       );
+      assert.ok(
+        template.includes('regression test') && template.includes('comprehensive'),
+        'Testing Strategy must specify bugfix regression coverage and feature coverage expectations'
+      );
     });
 
     it('plan-reviewer prompt includes Testing Strategy in review criteria', async function reviewerChecksTdd() {
@@ -154,6 +158,10 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.ok(
         reviewer.includes('TDD') || reviewer.includes('test-driven') || reviewer.includes('tests first'),
         'reviewer must check for TDD compliance in plans'
+      );
+      assert.ok(
+        reviewer.includes('regression-test coverage') && reviewer.includes('comprehensive'),
+        'reviewer must enforce specific bugfix and feature testing expectations'
       );
     });
 
@@ -272,6 +280,62 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       const result = await workflow.review('owner/repo');
       assert.equal(result.reviewer, null);
       assert.equal(result.discussions, 0);
+    });
+
+    it('dispatches review prompt using prompts.reviewer for cross-role render', async function reviewUsesReviewerPrompt(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const config = new Config();
+      config.merge({
+        prompts: {
+          planner: 'planner-rules.md',
+          reviewer: 'reviewer-rules.md'
+        }
+      });
+      const readPaths = [];
+
+      const hub = discussionClaimAware({
+        discussions: async function discussions() {
+          return [{ number: 1, closed: false, labels: [] }];
+        },
+        discussion: async function discussion() {
+          return { id: 'D_1', number: 1, title: 'Discussion 1', body: 'Body', comments: [] };
+        },
+        read: async function read(repo, path) {
+          readPaths.push(path);
+          if (path === 'planner-rules.md') return { content: 'Planner-only custom prompt.' };
+          if (path === 'reviewer-rules.md') return { content: 'Reviewer-only custom prompt.' };
+          return null;
+        }
+      });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      orch.repo = 'owner/repo';
+
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'openai');
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      await orch.spawn(reviewer);
+      await orch.spawn(planner);
+
+      const sent = [];
+      reviewer.send = async function send(prompt) { sent.push(prompt); };
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      const result = await workflow.review('owner/repo');
+      assert.equal(result.discussions, 1, 'review should dispatch one discussion');
+      assert.equal(sent.length, 1, 'review should send one prompt');
+      assert.ok(readPaths.includes('reviewer-rules.md'),
+        'cross-role plan review must resolve prompts.reviewer');
+      assert.ok(!readPaths.includes('planner-rules.md'),
+        'cross-role plan review must not resolve prompts.planner');
+
+      await orch.kill(reviewer.identity.name);
+      await orch.kill(planner.identity.name);
     });
 
     it('dispatches exactly one discussion per reviewer per tick', async function onePerTick(t) {

@@ -768,7 +768,7 @@ export class ReviewWorkflow extends Workflow {
           reviewerProvider: this.orchestrator.agents.get(tracking.reviewer)?.identity?.provider ?? 'unknown',
           comments: [{ body: latest.body }]
         }
-      });
+      }, { role: 'action' });
 
       // Respawn the agent if it crashed or was evicted since the last tick.
       if (agent.state === 'dormant') await agent.spawn();

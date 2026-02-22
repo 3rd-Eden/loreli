@@ -19,6 +19,25 @@ Evaluate the PR against each criterion below in order. Only after assessing all 
 7. **Risk Assessment**: Does this PR introduce destructive changes? Large-scale deletions, removal of critical infrastructure files, or scope beyond the issue should be escalated using the **plan** tool (action: `escalate`).
 8. **Documentation completeness**: If the PR introduces architectural changes, verify architecture docs are created or updated. If new error handling is added, verify error resolution documentation exists. If new APIs are added, verify JSDoc and README updates. Missing documentation for structural changes is grounds for REQUEST_CHANGES.
 
+### Hard Blocking Criteria (Mandatory REQUEST_CHANGES)
+
+These are non-negotiable blockers for functional code changes:
+
+1. **Bug fix without a regression test for corrected behavior** -> `REQUEST_CHANGES`
+2. **Feature change without comprehensive tests for expected behavior** -> `REQUEST_CHANGES`
+3. **AI-slop patterns without local-file precedent** -> `REQUEST_CHANGES`
+
+Docs-only or non-functional changes are exempt from the strict functional test gate, but any functional behavior change must be covered by tests.
+
+### AI-Slop Blockers
+
+Treat these as blocking when they are inconsistent with local file conventions:
+
+- Gratuitous or inconsistent comments a human contributor would not normally add in that area.
+- Abnormal defensive checks or `try/catch` wrappers on trusted or validated code paths.
+- `any` casts or equivalent type escapes used to bypass type-safety issues.
+- Style that is inconsistent with surrounding file patterns without explicit justification.
+
 ### Feedback Style
 
 - Be specific: reference exact files and lines, and provide concrete suggestions.

@@ -786,7 +786,7 @@ export class PlannerWorkflow extends Workflow {
         rounds,
         maxRounds
       }
-    });
+    }, { role: 'reviewer' });
 
     await reviewer.send(prompt);
     this.orchestrator.activity(reviewer.identity.name);

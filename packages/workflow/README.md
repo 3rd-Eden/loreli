@@ -102,9 +102,9 @@ Find the opposing-provider agent for yin/yang review pairing. Delegates to the o
 
 Create and spawn a new agent via the orchestrator's factory. Convenience wrapper that delegates to `orchestrator.enlist()`.
 
-#### `workflow.custom()` → Promise\<string\>
+#### `workflow.custom(opts?)` → Promise\<string\>
 
-Load the project-specific custom prompt for this workflow's role from the `prompts.{role}` config key (e.g. `prompts.action`, `prompts.reviewer`, `prompts.planner`, `prompts.risk`). Reads the file from the target repo via the hub on first call and caches the result on the instance. Returns an empty string when:
+Load the project-specific custom prompt from the `prompts.{role}` config key (e.g. `prompts.action`, `prompts.reviewer`, `prompts.planner`, `prompts.risk`). By default, resolves this workflow's `static role`; pass `opts.role` to resolve another role during cross-role rendering. Reads each role-specific file once from the target repo via the hub and caches it on the instance. Returns an empty string when:
 
 - `prompts.{role}` is not configured for this workflow's role
 - The hub is unavailable (e.g. unit tests)
@@ -112,6 +112,10 @@ Load the project-specific custom prompt for this workflow's role from the `promp
 - The file cannot be read (missing or inaccessible)
 
 Rendering never fails due to a missing custom prompt — this method degrades silently.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `opts.role` | `string` | Optional role override for `prompts.{role}` lookup |
 
 **Returns**: `Promise<string>` — Custom prompt text, or empty string.
 
@@ -125,7 +129,7 @@ Load and render this workflow's prompt template with Mustache variables. Automat
 
 **Returns**: `Promise<string>` — Rendered prompt text with preamble and custom prompt prepended.
 
-#### `workflow.renderFrom(path, vars)` → Promise\<string\>
+#### `workflow.renderFrom(path, vars, opts?)` → Promise\<string\>
 
 Load and render an arbitrary Mustache template. Used for cross-role rendering (e.g. review package rendering the action prompt for `forward()`). Automatically prepends the shared autonomous-mode preamble and any per-role custom prompt.
 
@@ -133,6 +137,7 @@ Load and render an arbitrary Mustache template. Used for cross-role rendering (e
 |-----------|------|-------------|
 | `path` | `string` | Absolute path to a `.md` template file |
 | `vars` | `object` | Template variables |
+| `opts.role` | `string` | Optional role override for custom prompt lookup. When set, resolves `prompts.{opts.role}` instead of this workflow's `static role` |
 
 **Returns**: `Promise<string>` — Rendered prompt text with preamble and custom prompt prepended.
 

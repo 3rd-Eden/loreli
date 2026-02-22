@@ -136,6 +136,31 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       assert.ok(lower.includes('default') || lower.includes('best judgment'),
         'prompt must instruct the agent to use defaults or best judgment');
     });
+
+    it('requires AGENTS.md preflight and explicit verification before PR creation', async function promptPolicyAndVerificationGate() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      const workflow = new ActionWorkflow(orch, null);
+
+      const rendered = await workflow.render({
+        name: 'cliffjumper-0',
+        repo: 'owner/repo',
+        branch: 'cliffjumper-0/issue-9',
+        faction: 'autobots',
+        provider: 'openai',
+        issue: '#9: Add endpoint\n\nImplement endpoint and tests.'
+      });
+      const lower = rendered.toLowerCase();
+
+      assert.ok(lower.includes('agents.md'),
+        'action prompt must explicitly require AGENTS.md preflight');
+      assert.ok(lower.includes('only after verification succeeds') || lower.includes('only after verification is complete'),
+        'action prompt must block PR creation until verification completes');
+      assert.ok(lower.includes('verification commands'),
+        'action prompt must require explicit verification evidence in PR reasoning');
+    });
   });
 
   // ── Work ────────────────────────────────────────────────
