@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliAgent } from '../cli.js';
 import { resolve, env } from '../models.js';
-import { codexToml } from 'loreli/workspace';
+import { codexToml, mcpJson } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 
 const log = logger('codex');
@@ -51,6 +51,12 @@ export class CodexBackend extends CliAgent {
   static scaffold(context) {
     return {
       configs: [
+        {
+          path: '.mcp.json',
+          content: mcpJson(context, context ? { tokenRef: '${GITHUB_TOKEN}' } : {}),
+          marker: 'loreli',
+          format: 'json'
+        },
         {
           path: '.codex/config.toml',
           content: codexToml(context),
@@ -207,6 +213,7 @@ export class CodexBackend extends CliAgent {
  * @param {string} [context.session] - Session ID.
  * @param {string} [context.agent] - Agent identity name.
  * @param {string} [context.repo] - Target repository (owner/name).
+ * @param {string} [context.token] - GitHub token (forwarded via env_vars).
  * @returns {string} `-c` flag string (with leading space) or empty string.
  */
 function mcpFlags(context) {
@@ -220,7 +227,9 @@ function mcpFlags(context) {
     flags.push(`-c 'mcp_servers.loreli.env.LORELI_AGENT="${context.agent}"'`);
     flags.push(`-c 'mcp_servers.loreli.env.LORELI_REPO="${context.repo}"'`);
     if (context.home) flags.push(`-c 'mcp_servers.loreli.env.LORELI_HOME="${context.home}"'`);
-    if (context.token) flags.push(`-c 'mcp_servers.loreli.env.GITHUB_TOKEN="${context.token}"'`);
+    // Forward token from parent process env without embedding the
+    // literal secret in CLI flags, logs, or launcher command strings.
+    if (context.token) flags.push(`-c 'mcp_servers.loreli.env_vars=["GITHUB_TOKEN"]'`);
   }
 
   return ' ' + flags.join(' ');

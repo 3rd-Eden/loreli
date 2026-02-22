@@ -860,9 +860,12 @@ async function cleanScaffolding(cwd) {
  * @param {string} name - Agent identity name.
  * @param {number} [issue] - Issue number for per-issue branches.
  * @param {string} [base='main'] - Base branch to reset onto (from merge.base config).
+ * @param {object} [opts] - Optional re-scaffolding options.
+ * @param {object} [opts.context] - Agent context for config regeneration.
+ * @param {object[]} [opts.descriptors] - Scaffold descriptors from backends.
  * @returns {Promise<void>}
  */
-export async function reset(cwd, name, issue, base = 'main') {
+export async function reset(cwd, name, issue, base = 'main', opts = {}) {
   // Explicit base ref fetch required: agent workspaces are cloned with
   // --single-branch, so a bare `fetch origin` only downloads the clone's
   // tracked branch. When merge.base differs (e.g. 'loreli'), the ref
@@ -883,6 +886,8 @@ export async function reset(cwd, name, issue, base = 'main') {
   // Keep local base in sync so reviewer agents running
   // `git diff <base>...` see correct diffs, not stale refs.
   await run('git', ['-C', cwd, 'branch', '-f', base, `origin/${base}`]);
+
+  await restoreScaffolding(cwd, opts);
 }
 
 /**
@@ -902,9 +907,12 @@ export async function reset(cwd, name, issue, base = 'main') {
  * @param {string} cwd - Workspace directory path.
  * @param {string} branch - Remote branch name (e.g. 'megatron-0/issue-42').
  * @param {string} [base='main'] - Base branch to keep in sync (from merge.base config).
+ * @param {object} [opts] - Optional re-scaffolding options.
+ * @param {object} [opts.context] - Agent context for config regeneration.
+ * @param {object[]} [opts.descriptors] - Scaffold descriptors from backends.
  * @returns {Promise<void>}
  */
-export async function checkout(cwd, branch, base = 'main') {
+export async function checkout(cwd, branch, base = 'main', opts = {}) {
   await run('git', ['-C', cwd, 'fetch', 'origin',
     `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
     `+refs/heads/${base}:refs/remotes/origin/${base}`]);
@@ -913,6 +921,33 @@ export async function checkout(cwd, branch, base = 'main') {
   await cleanScaffolding(cwd);
   await run('git', ['-C', cwd, 'checkout', '-B', branch, `origin/${branch}`]);
   await run('git', ['-C', cwd, 'branch', '-f', base, `origin/${base}`]);
+
+  await restoreScaffolding(cwd, opts);
+}
+
+/**
+ * Re-create workspace scaffolding after branch transitions when context is available.
+ *
+ * reset()/checkout() delete scaffolding first to avoid untracked-vs-tracked
+ * path conflicts on branch switches. When caller provides agent context,
+ * re-prepare the workspace immediately so CLI-based skills continue to work.
+ *
+ * @param {string} cwd - Workspace directory path.
+ * @param {object} [opts] - Re-scaffolding options.
+ * @param {object} [opts.context] - Agent context for generated config env.
+ * @param {object[]} [opts.descriptors] - Scaffold descriptors from backends.
+ * @returns {Promise<void>}
+ */
+async function restoreScaffolding(cwd, opts = {}) {
+  if (opts.context) {
+    await prepare(cwd, opts.context);
+    await shield(cwd);
+    return;
+  }
+
+  if (!opts.descriptors) return;
+  await prepare(cwd, opts.context, opts.descriptors);
+  await shield(cwd);
 }
 
 /**

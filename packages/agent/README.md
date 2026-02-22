@@ -152,7 +152,7 @@ const reviewer = new CursorBackend({
 
 Interactive backend using the `codex` CLI. Stays running in a tmux pane. Provider: `openai`.
 
-Uses `--full-auto` (sandboxed automatic execution) and `--no-alt-screen` (inline TUI mode for tmux capture compatibility). MCP servers are injected via `-c` flags because Codex only reads `~/.codex/config.toml` (global), not local config. Multi-line prompts are written to a Markdown file and delivered via a single-line reference, matching the ClaudeBackend pattern.
+Uses `-a never` (disable approval prompts), `-s workspace-write` (sandboxed write access), and `--no-alt-screen` (inline TUI mode for tmux capture compatibility). MCP servers are injected via `-c` flags because Codex only reads `~/.codex/config.toml` (global), not local config. When token context is present, Codex forwards `GITHUB_TOKEN` via `mcp_servers.loreli.env_vars` so no literal token appears in command flags. Multi-line prompts are written to a Markdown file and delivered via a single-line reference, matching the ClaudeBackend pattern.
 
 ```js
 import { CodexBackend } from 'loreli/agent';
@@ -162,7 +162,7 @@ const agent = new CodexBackend({
   model: 'fast',  // resolves via config, defaults to gpt-5-mini
   config           // optional Config instance for model resolution
 });
-// command: codex --model gpt-5-mini --full-auto --no-alt-screen -C /path/to/repo
+// command: codex --model gpt-5-mini -a never -s workspace-write --no-alt-screen -C /path/to/repo
 ```
 
 ### Session

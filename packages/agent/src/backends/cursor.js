@@ -74,6 +74,12 @@ export class CursorBackend extends CliAgent {
     const descriptor = {
       configs: [
         {
+          path: '.mcp.json',
+          content: mcpJson(context, context ? { tokenRef: '${GITHUB_TOKEN}' } : {}),
+          marker: 'loreli',
+          format: 'json'
+        },
+        {
           path: '.cursor/mcp.json',
           content: mcpJson(context, context ? { envFile: '.git/loreli.env' } : {}),
           marker: 'loreli',

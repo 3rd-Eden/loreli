@@ -1229,6 +1229,21 @@ describe('loreli/agent', function loreliAgent() {
         'GITHUB_TOKEN should be in the codex process env for git push auth');
     });
 
+    it('forwards token via env_vars and never embeds literal token in command', function tokenForwardingOnly() {
+      const token = 'ghp_test_token_42';
+      const a = new CodexBackend({
+        identity: identity('codex', 41), role: 'action', cwd: '/tmp',
+        context: { session: 's1', agent: 'codex-41', repo: 'o/r', token }
+      });
+
+      assert.ok(a.command.includes(`-c 'mcp_servers.loreli.env_vars=["GITHUB_TOKEN"]'`),
+        'should forward GITHUB_TOKEN via mcp env_vars');
+      assert.ok(!a.command.includes('mcp_servers.loreli.env.GITHUB_TOKEN'),
+        'should not set literal GITHUB_TOKEN in -c env flags');
+      assert.ok(!a.command.includes(token),
+        'literal token must never appear in codex command string');
+    });
+
     it('includes loreli MCP server config without context but omits env vars', function mcpNoContext() {
       const a = new CodexBackend({
         identity: identity('codex', 11), role: 'action', cwd: '/tmp'

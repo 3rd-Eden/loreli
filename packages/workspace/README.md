@@ -97,13 +97,20 @@ Delete an agent workspace directory (best effort). Attempts worktree remove firs
 
 Remove stale `loreli-*` workspaces not owned by `sessionId`.
 
-#### `reset(cwd, name, issue?, base?)` → `Promise<void>`
+#### `reset(cwd, name, issue?, base?, opts?)` → `Promise<void>`
 
 Reset workspace to a clean issue branch from remote `base` (default `main`).
 
-#### `checkout(cwd, branch, base?)` → `Promise<void>`
+When `opts.context` and `opts.descriptors` are provided, `reset()` re-applies
+workspace scaffolding after the branch switch so MCP CLI config files remain
+available for shell-based Loreli tool commands.
+
+#### `checkout(cwd, branch, base?, opts?)` → `Promise<void>`
 
 Fetch and check out a remote branch in an existing workspace, also syncing local base ref.
+
+When `opts.context` and `opts.descriptors` are provided, `checkout()` re-applies
+workspace scaffolding after branch switch for the same reason as `reset()`.
 
 #### `hasChanges(cwd)` → `Promise<boolean>`
 

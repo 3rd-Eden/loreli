@@ -7,6 +7,27 @@ import { execFileSync } from 'node:child_process';
 
 import { prepare, pathFor, create, clean, reset, checkout, mirror, prune, MCP_JSON, CODEX_TOML, ENTRY, denyScript, protectScript, claudeHooks, cursorHooks, cursorMatcher } from '../src/index.js';
 
+/**
+ * Build minimal scaffolding descriptors for workspace lifecycle tests.
+ *
+ * These descriptors intentionally include all client-facing MCP config files
+ * because branch transitions must preserve generic CLI behavior for agent
+ * skills (for example `loreli tools context ...`) after cleanup.
+ *
+ * @returns {Array<{configs: Array<object>, hooks: Array<object>, files: Array<object>}>}
+ */
+function lifecycleDescriptors() {
+  return [{
+    configs: [
+      { path: '.mcp.json', content: MCP_JSON, marker: 'loreli', format: 'json' },
+      { path: '.cursor/mcp.json', content: MCP_JSON, marker: 'loreli', format: 'json' },
+      { path: '.codex/config.toml', content: CODEX_TOML, marker: 'mcp_servers.loreli', format: 'toml' }
+    ],
+    hooks: [],
+    files: []
+  }];
+}
+
 describe('loreli/workspace', function loreliWorkspace() {
   let root;
 
@@ -1279,6 +1300,44 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.equal(readme, 'main content',
         'workspace should be based on main when base is omitted');
     });
+
+    it('re-scaffolds MCP configs after reset so CLI context commands stay available', async function resetRescaffoldsMcp() {
+      const bareRepo = join(root, 'reset-rescaffold-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'reset-rescaffold-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'main content');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      const context = {
+        session: 'session-reset',
+        agent: 'agent-0',
+        repo: 'owner/repo',
+        home: join(root, 'home')
+      };
+      const descriptors = lifecycleDescriptors();
+      const cwd = await create(bareRepo, 'main', 'agent-0', root, context, descriptors);
+
+      // Why this test exists:
+      // reset() intentionally calls cleanScaffolding() to avoid branch checkout
+      // conflicts from ignored files. A past regression stopped here, which
+      // removed `.mcp.json`/`.codex`/`.cursor` and broke generic CLI skills
+      // that execute `loreli tools context ...`.
+      //
+      // What this validates:
+      // reset() must re-prepare workspace scaffolding after branch checkout so
+      // MCP CLI entrypoints remain available for agents.
+      await reset(cwd, 'agent-0', 12, 'main', { context, descriptors });
+
+      await assert.doesNotReject(readFile(join(cwd, '.mcp.json'), 'utf8'),
+        '.mcp.json must be restored after reset');
+      await assert.doesNotReject(readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8'),
+        '.cursor/mcp.json must be restored after reset');
+      await assert.doesNotReject(readFile(join(cwd, '.codex', 'config.toml'), 'utf8'),
+        '.codex/config.toml must be restored after reset');
+    });
   });
 
   describe('#checkout', function checkoutSuite() {
@@ -1450,6 +1509,48 @@ describe('loreli/workspace', function loreliWorkspace() {
         { encoding: 'utf8' }
       ).trim();
       assert.equal(branch, 'agent/issue-5');
+    });
+
+    it('re-scaffolds MCP configs after checkout so review agents keep CLI tool access', async function checkoutRescaffoldsMcp() {
+      const bareRepo = join(root, 'checkout-rescaffold-bare.git');
+      execFileSync('git', ['init', '--bare', bareRepo]);
+      const setup = join(root, 'checkout-rescaffold-setup');
+      execFileSync('git', ['clone', bareRepo, setup]);
+      await writeFile(join(setup, 'README.md'), 'main content');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'initial']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'main']);
+
+      execFileSync('git', ['-C', setup, 'checkout', '-b', 'agent/issue-10']);
+      await writeFile(join(setup, 'solution.js'), 'module.exports = 10;\n');
+      execFileSync('git', ['-C', setup, 'add', '-A']);
+      execFileSync('git', ['-C', setup, 'commit', '-m', 'feature']);
+      execFileSync('git', ['-C', setup, 'push', 'origin', 'agent/issue-10']);
+
+      const context = {
+        session: 'session-checkout',
+        agent: 'reviewer-0',
+        repo: 'owner/repo',
+        home: join(root, 'home')
+      };
+      const descriptors = lifecycleDescriptors();
+      const cwd = await create(bareRepo, 'main', 'reviewer-0', root, context, descriptors);
+
+      // Why this test exists:
+      // checkout() also runs cleanScaffolding(). Without a restore step, reviewer
+      // workspaces lose MCP config files and shell-based loreli CLI invocations
+      // (`loreli tools ...`) fail with "Server \"loreli\" was not found."
+      //
+      // What this validates:
+      // checkout() restores workspace scaffolding after switching to PR branches.
+      await checkout(cwd, 'agent/issue-10', 'main', { context, descriptors });
+
+      await assert.doesNotReject(readFile(join(cwd, '.mcp.json'), 'utf8'),
+        '.mcp.json must be restored after checkout');
+      await assert.doesNotReject(readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8'),
+        '.cursor/mcp.json must be restored after checkout');
+      await assert.doesNotReject(readFile(join(cwd, '.codex', 'config.toml'), 'utf8'),
+        '.codex/config.toml must be restored after checkout');
     });
   });
 

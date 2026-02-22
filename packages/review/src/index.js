@@ -13,6 +13,42 @@ const log = logger('review');
 const CLOSE_RE = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi;
 
 /**
+ * Build workspace context used to regenerate MCP scaffolding after checkout.
+ *
+ * @param {object} orchestrator - Orchestrator instance.
+ * @param {string} repo - Repository in "owner/name" format.
+ * @param {string} agent - Agent identity name.
+ * @returns {object}
+ */
+function workspaceContext(orchestrator, repo, agent) {
+  const context = {
+    session: orchestrator.sessionId,
+    agent,
+    repo,
+    home: orchestrator.storage?.home,
+    denied: orchestrator.cfg?.get?.('agents.disallowedTools') ?? []
+  };
+
+  if (process.env.GITHUB_TOKEN) context.token = process.env.GITHUB_TOKEN;
+
+  return context;
+}
+
+/**
+ * Build checkout options that preserve workspace scaffolding.
+ *
+ * @param {object} orchestrator - Orchestrator instance.
+ * @param {string} repo - Repository in "owner/name" format.
+ * @param {string} agent - Agent identity name.
+ * @returns {{context: object, descriptors: object[]}}
+ */
+function workspaceOptions(orchestrator, repo, agent) {
+  const context = workspaceContext(orchestrator, repo, agent);
+  const descriptors = orchestrator.backendRegistry?.scaffoldAll?.(context) ?? [];
+  return { context, descriptors };
+}
+
+/**
  * Path to the action prompt template. Used for cross-role rendering
  * when forwarding review feedback to the action agent.
  *
@@ -655,8 +691,9 @@ export class ReviewWorkflow extends Workflow {
       const wsRoot = home ? `${home}/workspaces` : undefined;
       const reviewerCwd = reviewer.cwd ?? pathFor(reviewer.identity.name, wsRoot);
       const base = this.orchestrator.cfg?.get?.('merge.base') ?? 'main';
+      const options = workspaceOptions(this.orchestrator, repo, reviewer.identity.name);
       try {
-        await checkout(reviewerCwd, pr.head, base);
+        await checkout(reviewerCwd, pr.head, base, options);
         log.info(`scan: checked out ${pr.head} in ${reviewer.identity.name}'s workspace`);
       } catch (err) {
         log.warn(`scan: branch checkout failed for ${reviewer.identity.name}: ${err.message}`);

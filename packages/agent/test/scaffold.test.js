@@ -70,19 +70,26 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
   });
 
   describe('CursorBackend.scaffold()', function cursorSuite() {
-    it('returns descriptor with .cursor/mcp.json config', function hasConfig() {
+    it('returns descriptor with .mcp.json and .cursor/mcp.json configs', function hasConfig() {
       const desc = CursorBackend.scaffold();
-      assert.ok(desc.configs.length === 1);
-      assert.equal(desc.configs[0].path, '.cursor/mcp.json');
-      assert.equal(desc.configs[0].format, 'json');
+      assert.ok(desc.configs.length === 2);
+
+      const root = desc.configs.find(function isRoot(c) { return c.path === '.mcp.json'; });
+      assert.ok(root);
+      assert.equal(root.format, 'json');
+
+      const cursor = desc.configs.find(function isCursor(c) { return c.path === '.cursor/mcp.json'; });
+      assert.ok(cursor);
+      assert.equal(cursor.format, 'json');
     });
 
     it('uses envFile for token propagation when context has token', function envFile() {
       const ctx = { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_test' };
       const desc = CursorBackend.scaffold(ctx);
-      const parsed = JSON.parse(desc.configs[0].content);
+      const cursor = desc.configs.find(function isCursor(c) { return c.path === '.cursor/mcp.json'; });
+      const parsed = JSON.parse(cursor.content);
       assert.equal(parsed.mcpServers.loreli.envFile, '.git/loreli.env');
-      assert.ok(!desc.configs[0].content.includes('ghp_test'),
+      assert.ok(!cursor.content.includes('ghp_test'),
         'literal token must not appear in config content');
     });
 
@@ -121,25 +128,33 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
   });
 
   describe('CodexBackend.scaffold()', function codexSuite() {
-    it('returns descriptor with .codex/config.toml config', function hasConfig() {
+    it('returns descriptor with .mcp.json and .codex/config.toml configs', function hasConfig() {
       const desc = CodexBackend.scaffold();
-      assert.ok(desc.configs.length === 1);
-      assert.equal(desc.configs[0].path, '.codex/config.toml');
-      assert.equal(desc.configs[0].format, 'toml');
-      assert.equal(desc.configs[0].marker, 'mcp_servers.loreli');
+      assert.ok(desc.configs.length === 2);
+
+      const root = desc.configs.find(function isRoot(c) { return c.path === '.mcp.json'; });
+      assert.ok(root);
+      assert.equal(root.format, 'json');
+
+      const codex = desc.configs.find(function isCodex(c) { return c.path === '.codex/config.toml'; });
+      assert.ok(codex);
+      assert.equal(codex.format, 'toml');
+      assert.equal(codex.marker, 'mcp_servers.loreli');
     });
 
     it('config includes loreli MCP server entry', function hasLoreli() {
       const desc = CodexBackend.scaffold();
-      assert.ok(desc.configs[0].content.includes('mcp_servers.loreli'));
-      assert.ok(desc.configs[0].content.includes('npx'));
+      const codex = desc.configs.find(function isCodex(c) { return c.path === '.codex/config.toml'; });
+      assert.ok(codex.content.includes('mcp_servers.loreli'));
+      assert.ok(codex.content.includes('npx'));
     });
 
     it('includes env_vars forwarding when context provided', function envVars() {
       const ctx = { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_test' };
       const desc = CodexBackend.scaffold(ctx);
-      assert.ok(desc.configs[0].content.includes('env_vars = ["GITHUB_TOKEN"]'));
-      assert.ok(!desc.configs[0].content.includes('ghp_test'),
+      const codex = desc.configs.find(function isCodex(c) { return c.path === '.codex/config.toml'; });
+      assert.ok(codex.content.includes('env_vars = ["GITHUB_TOKEN"]'));
+      assert.ok(!codex.content.includes('ghp_test'),
         'literal token must not appear in TOML');
     });
 

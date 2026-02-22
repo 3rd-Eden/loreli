@@ -10,6 +10,46 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = logger('action');
 
 /**
+ * Build workspace context used to regenerate MCP scaffolding after branch resets.
+ *
+ * The context mirrors what factory/create uses at spawn time. Reusing the same
+ * shape ensures reset() can restore CLI-facing config files that generic skills
+ * rely on (`loreli tools ...`) without embedding ad-hoc backend assumptions.
+ *
+ * @param {object} orchestrator - Orchestrator instance.
+ * @param {string} repo - Repository in "owner/name" format.
+ * @param {string} agent - Agent identity name.
+ * @returns {object}
+ */
+function workspaceContext(orchestrator, repo, agent) {
+  const context = {
+    session: orchestrator.sessionId,
+    agent,
+    repo,
+    home: orchestrator.storage?.home,
+    denied: orchestrator.cfg?.get?.('agents.disallowedTools') ?? []
+  };
+
+  if (process.env.GITHUB_TOKEN) context.token = process.env.GITHUB_TOKEN;
+
+  return context;
+}
+
+/**
+ * Build reset()/checkout() options that preserve workspace scaffolding.
+ *
+ * @param {object} orchestrator - Orchestrator instance.
+ * @param {string} repo - Repository in "owner/name" format.
+ * @param {string} agent - Agent identity name.
+ * @returns {{context: object, descriptors: object[]}}
+ */
+function workspaceOptions(orchestrator, repo, agent) {
+  const context = workspaceContext(orchestrator, repo, agent);
+  const descriptors = orchestrator.backendRegistry?.scaffoldAll?.(context) ?? [];
+  return { context, descriptors };
+}
+
+/**
  * Action workflow for Loreli's orchestration pipeline.
  *
  * Manages action agents — issue claiming, work dispatch,
@@ -269,8 +309,9 @@ export class ActionWorkflow extends Workflow {
         const wsRoot = home ? `${home}/workspaces` : undefined;
         const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
         const base = this.orchestrator.cfg?.get?.('merge.base') ?? 'main';
+        const options = workspaceOptions(this.orchestrator, repo, agent.identity.name);
         try {
-          await reset(cwd, agent.identity.name, issue.number, base);
+          await reset(cwd, agent.identity.name, issue.number, base, options);
         } catch (err) {
           log.warn(`dispatch: workspace reset failed for ${agent.identity.name}: ${err.message}`);
         }
@@ -499,8 +540,9 @@ export class ActionWorkflow extends Workflow {
       const wsRoot = home ? `${home}/workspaces` : undefined;
       const cwd = agent.cwd ?? pathFor(agent.identity.name, wsRoot);
       const base = this.orchestrator.cfg?.get?.('merge.base') ?? 'main';
+      const options = workspaceOptions(this.orchestrator, repo, agent.identity.name);
       try {
-        await reset(cwd, agent.identity.name, issue.number, base);
+        await reset(cwd, agent.identity.name, issue.number, base, options);
       } catch (err) {
         log.warn(`work: branch reset failed for ${agent.identity.name}: ${err.message}`);
       }
