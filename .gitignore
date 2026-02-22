@@ -148,3 +148,10 @@ vite.config.ts.timestamp-*
 .loreli/
 .worktrees
 package-lock.json
+
+# Editor and AI tool local config (may contain tokens or personal paths)
+.mcp.json
+.cursor/
+.codex/
+.claude/
+.windsurf/

@@ -1,4 +1,0 @@
-[mcp_servers.loreli]
-command = "npx"
-args = ["loreli", "mcp"]
-env_vars = ["GITHUB_TOKEN"]
