@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": ".loreli/deny.sh",
+        "matcher": "^git |^git$|^rm |^rm$|^mv |^mv$|^chmod |^chmod$|^sed |^sed$|^perl |^perl$|^tee |^tee$|^truncate |^truncate$|^node |^node$|^python |^python$|^python3 |^python3$|^ruby |^ruby$"
+      }
+    ]
+  }
+}
