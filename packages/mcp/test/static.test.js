@@ -89,6 +89,24 @@ describe('scaffolding templates', function scaffolding() {
     assert.ok(cursor.includes('"loreli"'), 'Expected loreli entry in .cursor/mcp.json scaffold');
     assert.ok(codex.includes('[mcp_servers.loreli]'), 'Expected loreli section in .codex/config.toml scaffold');
   });
+
+  it('keeps codex token forwarding in the static scaffold', async function codexEnvVarsScaffold() {
+    /**
+     * TTD regression guard:
+     * start() scaffolds `.codex/config.toml` into target repos. If this
+     * template ever drops env_vars forwarding, `npx loreli tools context`
+     * fails in Codex because the spawned MCP server cannot receive
+     * `GITHUB_TOKEN` from the parent process.
+     *
+     * This test exists to make that contract explicit and difficult to
+     * remove during future refactors.
+     */
+    const root = join(__dirname, '..', 'scaffolding', 'mcp-configs');
+    const codex = await readFile(join(root, '.codex', 'config.toml'), 'utf8');
+
+    assert.ok(codex.includes('env_vars = ["GITHUB_TOKEN"]'),
+      'Expected codex scaffold to forward GITHUB_TOKEN via env_vars');
+  });
 });
 
 describe('tool aggregation', function toolAggregation() {

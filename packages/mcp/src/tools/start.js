@@ -605,7 +605,7 @@ async function pause(ms, wait) {
   });
 }
 
-export { ensureMergeBase };
+export { ensureMergeBase, normalizeCodexEnvVars };
 
 /**
  * Ensure `loreli` exists in the target repo's devDependencies.
@@ -623,7 +623,84 @@ export { ensureMergeBase };
  */
 // MCP config constants (ENTRY, CODEX_TOML) imported from @loreli/workspace
 // LORELI_TOML needs a leading newline for appending to existing TOML files
+const CODEX_ENV_VARS = 'env_vars = ["GITHUB_TOKEN"]';
 const LORELI_TOML = `\n${CODEX_TOML}`;
+
+/**
+ * Find the next TOML table header index at or after `start`.
+ *
+ * @param {string[]} lines - TOML content split by line.
+ * @param {number} start - Start index.
+ * @returns {number} Index of next table header or lines.length.
+ */
+function nextTomlTable(lines, start) {
+  for (let index = start; index < lines.length; index += 1) {
+    if (/^\[[^\]]+\]\s*$/.test(lines[index].trim())) return index;
+  }
+  return lines.length;
+}
+
+/**
+ * Find a TOML table header line index.
+ *
+ * @param {string[]} lines - TOML content split by line.
+ * @param {number} start - Start index.
+ * @param {string} header - Exact table header text.
+ * @returns {number} Header index or -1 when missing.
+ */
+function findTomlHeader(lines, start, header) {
+  for (let index = start; index < lines.length; index += 1) {
+    if (lines[index].trim() === header) return index;
+  }
+  return -1;
+}
+
+/**
+ * Normalize `.codex/config.toml` loreli token forwarding.
+ *
+ * Ensures `env_vars = ["GITHUB_TOKEN"]` is defined in the
+ * `[mcp_servers.loreli]` table and not inside the nested
+ * `[mcp_servers.loreli.env]` table.
+ *
+ * @param {string} content - Existing TOML content.
+ * @returns {string|null} Updated content when changed, else null.
+ */
+function normalizeCodexEnvVars(content) {
+  if (/^\s*mcp_servers\.loreli\.env_vars\s*=.*$/m.test(content)) return null;
+
+  const lines = content.split('\n');
+  const loreli = findTomlHeader(lines, 0, '[mcp_servers.loreli]');
+  if (loreli === -1) return null;
+
+  let changed = false;
+  let env = findTomlHeader(lines, loreli + 1, '[mcp_servers.loreli.env]');
+
+  if (env !== -1) {
+    const envEnd = nextTomlTable(lines, env + 1);
+    const envLines = lines.slice(env + 1, envEnd);
+    const kept = envLines.filter(function keepLine(line) {
+      return !/^\s*env_vars\s*=/.test(line);
+    });
+    if (kept.length !== envLines.length) {
+      lines.splice(env + 1, envEnd - env - 1, ...kept);
+      changed = true;
+      env = findTomlHeader(lines, loreli + 1, '[mcp_servers.loreli.env]');
+    }
+  }
+
+  const loreliEnd = env === -1 ? nextTomlTable(lines, loreli + 1) : env;
+  const hasEnvVars = lines.slice(loreli + 1, loreliEnd).some(function hasLine(line) {
+    return /^\s*env_vars\s*=/.test(line);
+  });
+
+  if (!hasEnvVars) {
+    lines.splice(loreliEnd, 0, CODEX_ENV_VARS);
+    changed = true;
+  }
+
+  if (!changed) return null;
+  return lines.join('\n');
+}
 
 /**
  * Ensure the loreli MCP server is configured in all supported agent CLI
@@ -665,6 +742,19 @@ async function ensureMcpConfigs(hub, repo, scaffolded, configs) {
 
     // File exists — check if loreli is already configured
     if (existing.content.includes(entry.marker)) {
+      if (entry.path === '.codex/config.toml') {
+        const updated = normalizeCodexEnvVars(existing.content);
+        if (updated) {
+          await hub.write(repo, entry.path, {
+            content: updated,
+            message: 'chore: add codex env_vars forwarding for loreli MCP server'
+          });
+          scaffolded.push(`${entry.path} (added env_vars forwarding)`);
+          log.info(`normalized env_vars forwarding in existing ${entry.path}`);
+          continue;
+        }
+      }
+
       log.info(`loreli already in ${entry.path} — skipping`);
       continue;
     }

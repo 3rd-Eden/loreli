@@ -38,7 +38,13 @@ export const MCP_JSON = JSON.stringify({
  * MCP config for TOML-based CLI tools (Codex).
  * @type {string}
  */
-export const CODEX_TOML = '[mcp_servers.loreli]\ncommand = "npx"\nargs = ["loreli", "mcp"]\n';
+export const CODEX_TOML = [
+  '[mcp_servers.loreli]',
+  'command = "npx"',
+  'args = ["loreli", "mcp"]',
+  'env_vars = ["GITHUB_TOKEN"]',
+  ''
+].join('\n');
 
 /**
  * Build Codex TOML config, optionally injecting agent context env vars.
@@ -50,13 +56,10 @@ export const CODEX_TOML = '[mcp_servers.loreli]\ncommand = "npx"\nargs = ["lorel
  * @returns {string} TOML string for .codex/config.toml.
  */
 export function codexToml(context) {
-  let toml = '[mcp_servers.loreli]\ncommand = "npx"\nargs = ["loreli", "mcp"]\n';
+  let toml = CODEX_TOML;
   if (context?.session) {
     toml += `\n[mcp_servers.loreli.env]\nLORELI_SESSION = "${context.session}"\nLORELI_AGENT = "${context.agent}"\nLORELI_REPO = "${context.repo}"\n`;
     if (context.home) toml += `LORELI_HOME = "${context.home}"\n`;
-    // Codex env_vars whitelists parent process env vars for forwarding
-    // to the MCP subprocess — no literal secret in the file.
-    toml += 'env_vars = ["GITHUB_TOKEN"]\n';
   }
   return toml;
 }

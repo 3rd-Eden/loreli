@@ -18,7 +18,7 @@ This package prepares agent directories, scaffolds local MCP configs and safety 
 
 #### `codexToml(context?)` → `string`
 
-Generate Codex TOML config content with optional agent context env keys.
+Generate Codex TOML config content with `env_vars = ["GITHUB_TOKEN"]` forwarding and optional agent context env keys.
 
 #### `mcpJson(context?, opts?)` → `string`
 

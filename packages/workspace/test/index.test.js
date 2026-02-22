@@ -1792,6 +1792,30 @@ describe('loreli/workspace', function loreliWorkspace() {
         '.codex/config.toml must not contain the literal token value');
     });
 
+    it('.codex/config.toml keeps env_vars in loreli server scope', async function codexEnvVarsScope() {
+      /**
+       * TTD regression guard:
+       * Codex expects env_vars on the MCP server table. If a refactor
+       * accidentally writes `env_vars` under `[mcp_servers.loreli.env]`,
+       * token forwarding breaks and `loreli tools context` fails auth
+       * even though the config file appears "correct" at a glance.
+       *
+       * This test locks down the ordering contract that keeps env_vars
+       * in the parent table.
+       */
+      const cwd = join(root, 'token-scope-toml');
+      await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
+
+      const content = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
+      const envVars = content.indexOf('env_vars = ["GITHUB_TOKEN"]');
+      const envTable = content.indexOf('[mcp_servers.loreli.env]');
+
+      assert.ok(envVars !== -1, 'env_vars forwarding must be present');
+      assert.ok(envTable !== -1, 'context scaffold should include loreli env table');
+      assert.ok(envVars < envTable,
+        'env_vars must be declared before [mcp_servers.loreli.env] so it stays in server scope');
+    });
+
     it('.cursor/mcp.json uses envFile pointing to .git/loreli.env, no literal token', async function cursorEnvFile() {
       const cwd = join(root, 'no-token-cursor');
       await prepare(cwd, { session: 's1', agent: 'a1', repo: 'o/r', token: 'ghp_FAKE_TOKEN_1234567890ab' });
@@ -1993,6 +2017,7 @@ describe('loreli/workspace', function loreliWorkspace() {
     it('CODEX_TOML contains loreli MCP server section', function validCodexToml() {
       assert.ok(CODEX_TOML.includes('mcp_servers.loreli'));
       assert.ok(CODEX_TOML.includes('npx'));
+      assert.ok(CODEX_TOML.includes('env_vars = ["GITHUB_TOKEN"]'));
     });
 
     it('ENTRY has command and args', function entryShape() {
