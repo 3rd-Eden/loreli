@@ -3,9 +3,27 @@
 | Field | Value |
 |-------|-------|
 | **Priority** | P0 |
-| **Status** | Draft |
+| **Status** | Implemented (2026-02-22) |
 | **Effort** | M |
 | **Source** | [Harness Engineering](https://openai.com/index/harness-engineering/) — "Redefining the role of the engineer" |
+
+## Implementation Status
+
+PDR-002 is implemented via the `pr/create` quality gates in `packages/mcp/src/tools/github.js`, plus matching config/schema/docs/tests.
+
+- **R1: Pre-PR validation gate** — Implemented. `pr.validation.command` runs before PR creation and blocks on non-zero exit.
+- **R2: Configurable validation command** — Implemented. Validation is configured through `loreli.yml` at `pr.validation.command`.
+- **R3: Self-review prompt injection** — Implemented (optional). `pr.selfReview.enabled` forces a two-step flow; first `pr/create` returns preview, second requires `confirm: true`.
+- **R4: Iteration loop** — Implemented. Failed validation and missing/stale self-review confirmation return actionable errors and allow immediate retry.
+- **R5: Validation output in error messages** — Implemented. Validation failures return captured command output (stdout/stderr, clipped for MCP response safety).
+- **R6: No blocking on unconfigured repos** — Implemented. If `pr.validation.command` is unset and `pr.selfReview.enabled` is `false`, `pr/create` preserves baseline behavior.
+- **R7: Relay path compatibility** — Implemented by architecture. PR creation is centralized in `pr/create`; there is no separate relay auto-PR path that can bypass the gate.
+
+Accepted gap:
+- Self-review preview currently returns status and diff stats (not a full patch diff). This tradeoff is accepted for now.
+
+Note:
+- The proposal text below preserves historical context from draft time and references earlier key names (`validate`, `self_review`, `confirmed`). The implemented contract uses `pr.validation.command`, `pr.selfReview.enabled`, and `confirm`.
 
 ## Problem Statement
 

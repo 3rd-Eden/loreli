@@ -20,7 +20,7 @@ Every proposed solution honors these Loreli principles:
 | PDR | Title | Priority | Effort | Status |
 |-----|-------|----------|--------|--------|
 | [PDR-001](PDR-001-application-legibility.md) | Application Legibility | P0 | XL | Draft |
-| [PDR-002](PDR-002-self-review-loop.md) | Self-Review Loop | P0 | M | Draft |
+| [PDR-002](PDR-002-self-review-loop.md) | Self-Review Loop | P0 | M | Implemented |
 | [PDR-003](PDR-003-knowledge-architecture.md) | Knowledge Architecture | P1 | L | Draft |
 | [PDR-004](PDR-004-entropy-management.md) | Entropy Management | P1 | L | Draft |
 | [PDR-005](PDR-005-long-running-tasks.md) | Long-Running Tasks | P1 | S | Draft |
