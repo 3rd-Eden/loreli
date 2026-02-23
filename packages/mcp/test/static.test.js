@@ -88,6 +88,20 @@ describe('scaffolding templates', function scaffolding() {
     assert.ok(claude.includes('"loreli"'), 'Expected loreli entry in .mcp.json scaffold');
     assert.ok(cursor.includes('"loreli"'), 'Expected loreli entry in .cursor/mcp.json scaffold');
     assert.ok(codex.includes('[mcp_servers.loreli]'), 'Expected loreli section in .codex/config.toml scaffold');
+
+    const claudeJson = JSON.parse(claude);
+    assert.equal(
+      claudeJson.mcpServers?.loreli?.env?.GITHUB_TOKEN,
+      '${GITHUB_TOKEN}',
+      'Claude scaffold should reference ${GITHUB_TOKEN} instead of a literal token'
+    );
+
+    const cursorJson = JSON.parse(cursor);
+    assert.equal(
+      cursorJson.mcpServers?.loreli?.env?.GITHUB_TOKEN,
+      '${env:GITHUB_TOKEN}',
+      'Cursor scaffold should reference ${env:GITHUB_TOKEN} instead of a literal token'
+    );
   });
 
   it('keeps codex token forwarding in the static scaffold', async function codexEnvVarsScaffold() {

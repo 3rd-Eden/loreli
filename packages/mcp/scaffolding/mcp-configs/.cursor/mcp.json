@@ -5,7 +5,10 @@
       "args": [
         "loreli",
         "mcp"
-      ]
+      ],
+      "env": {
+        "GITHUB_TOKEN": "${env:GITHUB_TOKEN}"
+      }
     }
   }
 }
