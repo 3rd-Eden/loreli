@@ -241,6 +241,17 @@ describe('loreli/hub', function loreliHub() {
         assert.equal(typeof first.author, 'string');
         assert.ok(Array.isArray(first.labels));
       });
+
+      it('returns issues in FIFO order (oldest created first)', async function issuesFIFO() {
+        const issues = await h.issues(TEST_REPO, { state: 'all' });
+        assert.ok(issues.length >= 2, 'Need at least 2 issues to verify ordering');
+        for (let i = 1; i < issues.length; i++) {
+          assert.ok(
+            new Date(issues[i - 1].created) <= new Date(issues[i].created),
+            `Issue #${issues[i - 1].number} (${issues[i - 1].created}) should be created before or at the same time as #${issues[i].number} (${issues[i].created})`
+          );
+        }
+      });
     });
 
     describe('#pulls', function pullsTests() {
@@ -253,6 +264,17 @@ describe('loreli/hub', function loreliHub() {
         assert.equal(typeof first.title, 'string');
         assert.equal(typeof first.head, 'string');
         assert.equal(typeof first.base, 'string');
+      });
+
+      it('returns pull requests in FIFO order (oldest created first)', async function pullsFIFO() {
+        const pulls = await h.pulls(TEST_REPO, { state: 'all' });
+        assert.ok(pulls.length >= 2, 'Need at least 2 PRs to verify ordering');
+        for (let i = 1; i < pulls.length; i++) {
+          assert.ok(
+            new Date(pulls[i - 1].created) <= new Date(pulls[i].created),
+            `PR #${pulls[i - 1].number} (${pulls[i - 1].created}) should be created before or at the same time as #${pulls[i].number} (${pulls[i].created})`
+          );
+        }
       });
     });
 
@@ -544,6 +566,30 @@ describe('loreli/hub', function loreliHub() {
         assert.ok(list[0].id);
         assert.ok(list[0].title);
         assert.ok(Array.isArray(list[0].labels));
+      });
+
+      it('returns discussions in FIFO order (oldest created first)', async function discussionsFIFO() {
+        if (!categoryId) return;
+
+        const a = await s.discuss(TEST_REPO, {
+          title: `FIFO-A ${Date.now()}`,
+          body: 'First discussion for FIFO ordering test',
+          categoryId, repositoryId
+        });
+        const b = await s.discuss(TEST_REPO, {
+          title: `FIFO-B ${Date.now()}`,
+          body: 'Second discussion for FIFO ordering test',
+          categoryId, repositoryId
+        });
+        cleanup.discussions.push(a.number, b.number);
+
+        const list = await h.discussions(TEST_REPO, categoryId);
+        const idxA = list.findIndex(function findA(d) { return d.number === a.number; });
+        const idxB = list.findIndex(function findB(d) { return d.number === b.number; });
+        assert.ok(idxA !== -1, 'Discussion A should appear in list');
+        assert.ok(idxB !== -1, 'Discussion B should appear in list');
+        assert.ok(idxA < idxB,
+          `Discussion A (#${a.number} at idx ${idxA}) should appear before B (#${b.number} at idx ${idxB})`);
       });
 
       it('discussion fetches a single discussion with comments', async function discussionSingle() {

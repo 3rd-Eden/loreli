@@ -438,6 +438,8 @@ export class GitHubHub extends BaseHub {
       owner, repo: name,
       state: opts.state ?? 'open',
       labels: opts.labels?.join(','),
+      sort: 'created',
+      direction: 'asc',
       per_page: 100
     });
     return data.filter(function notPR(i) { return !i.pull_request; }).map(normalize.issue);
@@ -575,6 +577,8 @@ export class GitHubHub extends BaseHub {
     const data = await this.client.paginate(this.client.pulls.list, {
       owner, repo: name,
       state: opts.state ?? 'open',
+      sort: 'created',
+      direction: 'asc',
       per_page: 100
     });
     return data.map(normalize.pull);
@@ -1152,7 +1156,7 @@ export class GitHubHub extends BaseHub {
     const [owner, repoName] = this.parse(repo);
     const query = `query($owner: String!, $name: String!, $categoryId: ID!) {
       repository(owner: $owner, name: $name) {
-        discussions(first: 100, categoryId: $categoryId) {
+        discussions(first: 100, categoryId: $categoryId, orderBy: { field: CREATED_AT, direction: ASC }) {
           nodes {
             id number title body url closed
             author { login }
