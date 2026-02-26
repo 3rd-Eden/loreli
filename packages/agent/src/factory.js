@@ -74,7 +74,7 @@ export class Factory {
     // would have an empty model while add_agent identities had the
     // resolved name — causing "unknown" in reviewer stamps.
     const config = opts.config ?? this.config;
-    const resolved = resolveModel(model, backendName, vendor(provider), config);
+    const resolved = resolveModel(model, backendName, vendor(provider), config, this.backends.models);
 
     const identity = this.identities.acquire(theme, provider, resolved, opts.taken);
 

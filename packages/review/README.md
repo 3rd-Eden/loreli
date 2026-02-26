@@ -15,7 +15,7 @@ ReviewWorkflow's `scan()` uses a **label gate** to wait for risk assessment befo
 - **`loreli:medium-risk`** — Reviewer dispatched with risk context attached to the prompt.
 - **`loreli:critical-risk`** — PR added to `_completed` immediately; HITL escalation is handled by `loreli/risk`.
 
-Setting `review.skipRiskAssessment: true` in `loreli.yml` disables the label gate entirely.
+Setting `workflows.risk.skip: true` in `loreli.yml` disables the label gate entirely.
 
 ## API Reference
 
@@ -38,7 +38,7 @@ const review = new ReviewWorkflow(orchestrator, hub);
 
 #### `review.scan(repo)` → Promise\<Array\<{pr, reviewer}\>\>
 
-Scan for new PRs created by action agents and dispatch reviewers. Uses branch naming convention (`{agentName}/issue-{number}`) to match PRs to agents. Defaults to opposing-provider reviewers when available, and only falls back to same-side reviewers in single-side environments. Requires a risk label on the PR unless `skipRiskAssessment` is true.
+Scan for new PRs created by action agents and dispatch reviewers. Uses branch naming convention (`{agentName}/issue-{number}`) to match PRs to agents. Defaults to opposing-provider reviewers when available, and only falls back to same-side reviewers in single-side environments. Requires a risk label on the PR unless `workflows.risk.skip` is true.
 
 The `demand()` signal is topology-aware. In dual-side environments, it only counts opposing-side reviewers as supply. In single-side environments, same-side reviewers count as valid supply.
 

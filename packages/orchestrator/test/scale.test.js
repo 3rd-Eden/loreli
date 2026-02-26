@@ -129,7 +129,7 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
 
     it('respects maxPerTick cap', async function maxPerTickCap() {
       const { orch, enlisted } = setup({
-        config: { scaling: { maxAgents: 10, maxPerTick: 2, cooldown: 0, maxPerRole: { action: 5 } } }
+        config: { scaling: { maxAgents: 10, maxPerTick: 2, cooldown: 0 }, workflows: { action: { maxAgents: 5 } } }
       });
 
       orch.workflows.set('action', stubWorkflow('action', { workload: 5, supply: 0, deficit: 5 }));
@@ -188,13 +188,11 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       assert.equal(enlisted.length, 0);
     });
 
-    it('respects per-role maxPerRole cap', async function perRoleCap() {
+    it('respects per-role maxAgents cap', async function perRoleCap() {
       const { orch, enlisted } = setup({
         config: {
-          scaling: {
-            maxAgents: 10, maxPerTick: 10, cooldown: 0,
-            maxPerRole: { action: 1 }
-          }
+          scaling: { maxAgents: 10, maxPerTick: 10, cooldown: 0 },
+          workflows: { action: { maxAgents: 1 } }
         }
       });
 
@@ -210,13 +208,11 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
       assert.equal(result.length, 0, 'should skip — already at role cap');
     });
 
-    it('counts all live agents of role for maxPerRole cap, not signal.supply', async function perRoleCapCountsLive() {
+    it('counts all live agents of role for maxAgents cap, not signal.supply', async function perRoleCapCountsLive() {
       const { orch, enlisted } = setup({
         config: {
-          scaling: {
-            maxAgents: 10, maxPerTick: 10, cooldown: 0,
-            maxPerRole: { reviewer: 2 }
-          }
+          scaling: { maxAgents: 10, maxPerTick: 10, cooldown: 0 },
+          workflows: { reviewer: { maxAgents: 2 } }
         }
       });
 
@@ -238,7 +234,7 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorScaleSuite() {
 
       const result = await orch.scale('owner/repo');
       assert.equal(result.length, 0,
-        'must not spawn reviewers — 2 live agents already at maxPerRole cap');
+        'must not spawn reviewers — 2 live agents already at maxAgents cap');
       assert.equal(enlisted.length, 0);
     });
 

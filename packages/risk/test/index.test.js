@@ -341,7 +341,7 @@ describe('RiskWorkflow', { concurrency: 1 }, function riskSuite() {
       await orch.kill(action.identity.name);
     });
 
-    it('is a no-op when skipRiskAssessment is true', async function assessSkipsDisabled(t) {
+    it('is a no-op when workflows.risk.skip is true', async function assessSkipsDisabled(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
@@ -352,7 +352,7 @@ describe('RiskWorkflow', { concurrency: 1 }, function riskSuite() {
       };
 
       const skipConfig = new Config();
-      skipConfig.merge({ review: { skipRiskAssessment: true } });
+      skipConfig.merge({ workflows: { risk: { skip: true } } });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,

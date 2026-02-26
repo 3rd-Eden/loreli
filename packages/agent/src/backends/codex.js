@@ -109,11 +109,11 @@ export class CodexBackend extends CliAgent {
    * @param {object} [opts] - Options.
    * @param {string} [opts.model='fast'] - Model alias or exact string.
    * @param {object} [opts.config] - Config instance for model resolution.
-   * @param {number} [opts.timeout=15000] - Max execution time in ms.
+   * @param {number} [opts.timeout=60000] - Max execution time in ms.
    * @returns {Promise<string>} LLM response text.
    */
-  static async oneshot(prompt, { model, config, timeout } = {}) {
-    const resolved = resolve(model ?? 'fast', 'codex', 'openai', config);
+  static async oneshot(prompt, { model, config, timeout, discovered } = {}) {
+    const resolved = resolve(model ?? 'fast', 'codex', 'openai', config, discovered);
     const vars = env('codex', config) ?? {};
     return CliAgent._exec('codex', [
       'exec', '--ephemeral', '--skip-git-repo-check', prompt, '-m', resolved
@@ -131,7 +131,7 @@ export class CodexBackend extends CliAgent {
    * @param {number} [opts.readyTimeout=60000] - Max ms to wait for CLI readiness.
    */
   constructor(opts) {
-    const model = resolve(opts.model ?? 'balanced', 'codex', 'openai', opts.config);
+    const model = resolve(opts.model ?? 'balanced', 'codex', 'openai', opts.config, opts.discovered);
 
     const denied = opts.config?.get?.('agents.disallowedTools') ?? [];
 

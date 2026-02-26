@@ -88,7 +88,10 @@ export default {
       }
 
       const { role } = args;
-      const modelAlias = args.model ?? ctx.config?.get?.('model') ?? 'balanced';
+      const modelAlias = args.model
+        ?? ctx.config?.get?.(`workflows.${role}.model`)
+        ?? ctx.config?.get?.('model')
+        ?? 'balanced';
 
       // Theme coherence: explicit override > peer inheritance > random pick from config.
       // When multiple themes are configured, the first agent picks randomly
@@ -111,7 +114,7 @@ export default {
       // Resolve model alias to concrete identifier via backend-specific config.
       // Virtual providers (cursor-openai, cursor-anthropic) normalize to the
       // canonical vendor for config lookup (backends.cursor.models.balanced.openai).
-      const model = models.resolve(modelAlias, backendName, vendor(provider), ctx.config);
+      const model = models.resolve(modelAlias, backendName, vendor(provider), ctx.config, ctx.backendRegistry?.models);
       log.info(`add_agent: provider=${provider} role=${role} model=${model} backend=${backendName} theme=${theme}`);
 
       // Seed taken names before first acquire — one-time cost, zero

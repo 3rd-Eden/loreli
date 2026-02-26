@@ -151,15 +151,6 @@ watch:
   # Change when: Agents are underutilized (increase) or overloaded (decrease).
   maxClaims: 3
 
-# --- Review policy ---
-review:
-  # review.skipRiskAssessment
-  # What: Skips mandatory risk verdict checks in review flow.
-  # Impact: Faster review path with less explicit risk gating.
-  # Signal: Teams intentionally bypassing risk gates for speed, or conversely incidents from insufficient risk checks (set false).
-  # Change when: You intentionally prefer speed over formal risk signoff.
-  skipRiskAssessment: false
-
 # --- Scaling policy ---
 scaling:
   # scaling.maxAgents
@@ -168,35 +159,6 @@ scaling:
   # Signal: Backlog grows with idle infrastructure (increase), or host/API limits are saturated (decrease).
   # Change when: You need more throughput (increase) or tighter resource limits (decrease).
   maxAgents: 8
-
-  maxPerRole:
-    # scaling.maxPerRole.action
-    # What: Max concurrent action agents.
-    # Impact: Controls parallel implementation throughput.
-    # Signal: Large implementation queue with insufficient coding capacity.
-    # Change when: Work backlog is implementation-heavy.
-    action: 3
-
-    # scaling.maxPerRole.reviewer
-    # What: Max concurrent reviewer agents.
-    # Impact: Controls review bottleneck relief.
-    # Signal: PRs are ready but waiting on reviewer assignment/completion.
-    # Change when: PR queue waits on reviews.
-    reviewer: 2
-
-    # scaling.maxPerRole.risk
-    # What: Max concurrent risk agents.
-    # Impact: Controls parallel risk assessment capacity.
-    # Signal: Reviews blocked on risk verdicts.
-    # Change when: Risk checks become the bottleneck.
-    risk: 3
-
-    # scaling.maxPerRole.planner
-    # What: Max concurrent planner agents.
-    # Impact: Limits parallel planning/discussion churn.
-    # Signal: Planning queue grows (increase) or discussion noise overwhelms maintainers (decrease).
-    # Change when: You want more/fewer simultaneous planning threads.
-    planner: 1
 
   # scaling.maxPerTick
   # What: Spawn budget per reactor tick.
@@ -331,34 +293,6 @@ trace:
   # Change when: Useful context is being truncated too aggressively.
   maxOutputChars: 8000
 
-  workflows:
-    planner:
-      # trace.workflows.planner.enabled / maxOutputChars
-      # What: Planner-specific trace override.
-      # Impact: Fine-grained planner trace tuning.
-      # Signal: Planner traces need different verbosity than global behavior.
-      # Change when: Planner traces need different verbosity than global default.
-      enabled: true
-      maxOutputChars: 4000
-
-    reviewer:
-      # trace.workflows.reviewer.enabled / maxOutputChars
-      # What: Reviewer-specific trace override.
-      # Impact: Fine-grained reviewer trace tuning.
-      # Signal: Reviewer traces are too sparse for diagnosis or too noisy for signal extraction.
-      # Change when: Reviewer traces are too noisy or too sparse.
-      enabled: true
-      maxOutputChars: 4000
-
-    risk:
-      # trace.workflows.risk.enabled / maxOutputChars
-      # What: Risk-specific trace override.
-      # Impact: Fine-grained risk trace tuning.
-      # Signal: Risk reasoning context is truncated (increase) or over-captured (decrease).
-      # Change when: Risk traces need tighter/looser capture bounds.
-      enabled: true
-      maxOutputChars: 2000
-
 # --- Proof of life ---
 proofOfLife:
   # proofOfLife.timeout
@@ -393,17 +327,69 @@ cleanup:
   # Change when: You want explicit/manual cleanup control (set false).
   autoprune: true
 
-# --- Prompt overrides ---
-# prompts.{role}
-# What: Repo-local prompt file overrides for each role.
-# Impact: Changes agent behavior/instructions without code changes.
-# Signal: Repeated instruction gaps that can be fixed with persistent repo-specific guidance.
-# Change when: You need project-specific guardrails or workflow guidance.
-# prompts:
-#   action: .loreli/action.md
-#   reviewer: .loreli/review.md
-#   planner: .loreli/planner.md
-#   risk: .loreli/risk.md
+# --- Per-workflow configuration ---
+# workflows.{role}
+# What: Per-role settings consolidating model tier, agent cap, prompt override, trace, and skip flags.
+# Impact: Each workflow role can be tuned independently — model quality, parallelism, and observability.
+# Signal: Different roles need different cost/quality trade-offs, scaling limits, or trace verbosity.
+# Change when: You want per-role model tiers, scaling, custom prompts, or trace settings.
+workflows:
+  action:
+    # workflows.action.model
+    # What: Model tier for action agents (implementation work).
+    # Impact: Controls quality/cost of code generation.
+    # Change when: You want stronger/cheaper implementation agents.
+    model: balanced
+
+    # workflows.action.maxAgents
+    # What: Max concurrent action agents.
+    # Impact: Controls parallel implementation throughput.
+    # Change when: Work backlog is implementation-heavy.
+    maxAgents: 3
+
+    # workflows.action.prompt
+    # What: Repo-local prompt file override for action agents.
+    # Impact: Changes agent instructions without code changes.
+    # Change when: You need project-specific coding guardrails.
+    # prompt: .loreli/action.md
+
+  reviewer:
+    # workflows.reviewer.model
+    # What: Model tier for reviewer agents.
+    # Change when: You want stronger/cheaper review agents.
+    model: balanced
+    maxAgents: 2
+    # prompt: .loreli/reviewer.md
+    trace:
+      enabled: true
+      maxOutputChars: 4000
+
+  risk:
+    # workflows.risk.model
+    # What: Model tier for risk assessment agents.
+    # Change when: Risk evaluation needs deeper reasoning (powerful) or is fine with fast triage (fast).
+    model: fast
+    maxAgents: 3
+
+    # workflows.risk.skip
+    # What: Skips mandatory risk verdict checks in review flow.
+    # Impact: Faster review path with less explicit risk gating.
+    # Change when: You intentionally prefer speed over formal risk signoff.
+    skip: false
+    trace:
+      enabled: true
+      maxOutputChars: 2000
+
+  planner:
+    # workflows.planner.model
+    # What: Model tier for planner agents.
+    # Change when: Planning quality needs deeper reasoning.
+    model: powerful
+    maxAgents: 1
+    # prompt: .loreli/planner.md
+    trace:
+      enabled: true
+      maxOutputChars: 4000
 
 # --- Feedback and knowledge capture ---
 feedback:

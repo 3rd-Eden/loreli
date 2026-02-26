@@ -62,7 +62,7 @@ export class RiskWorkflow extends Workflow {
    * @returns {Promise<{workload: number, supply: number, deficit: number}>}
    */
   async demand(repo) {
-    const skip = this.orchestrator.cfg?.get?.('review.skipRiskAssessment') ?? false;
+    const skip = this.orchestrator.cfg?.get?.('workflows.risk.skip') ?? false;
     if (skip) return { workload: 0, supply: 0, deficit: 0 };
 
     const prs = await this.hub.pulls(repo, { state: 'open' });
@@ -207,7 +207,7 @@ export class RiskWorkflow extends Workflow {
    * @returns {Promise<Array<{pr: number, agent: string}>>}
    */
   async assess(repo) {
-    const skip = this.orchestrator.cfg?.get?.('review.skipRiskAssessment') ?? false;
+    const skip = this.orchestrator.cfg?.get?.('workflows.risk.skip') ?? false;
     if (skip) return [];
 
     const dispatched = [];

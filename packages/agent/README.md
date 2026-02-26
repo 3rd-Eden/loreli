@@ -323,9 +323,9 @@ await prepare('~/.loreli/workspaces/loreli-optimus-0', {
 
 ### Model Aliases
 
-Loreli provides human-friendly model aliases that resolve to backend-specific and provider-specific identifiers. Resolution is config-driven — aliases map to concrete model IDs through the standard config resolution chain (overrides > loreli.yml > defaults).
+Loreli provides human-friendly model aliases (`fast`, `balanced`, `powerful`) that resolve to backend-specific and provider-specific model identifiers. Resolution combines config overrides, runtime discovery, and static fallbacks to always produce a valid model ID.
 
-The `resolve()` function takes an alias, backend name, provider, and optional `config` parameter. It looks up `config.get('backends.{backend}.models.{alias}.{provider}')` first, then falls through to built-in defaults from `defaults.js`. Exact model strings (not matching any alias) are returned unchanged.
+The `resolve()` function takes an alias, backend name, provider, optional config, and optional discovery cache. Exact model strings (not matching any alias) are returned unchanged.
 
 The following example demonstrates basic alias resolution using built-in defaults. Each backend has its own model mappings — the claude backend resolves to provider-specific model IDs, while the cursor backend resolves to cursor-agent short names:
 
@@ -338,7 +338,7 @@ models.resolve('fast', 'cursor', 'anthropic');    // 'sonnet-4.5'
 models.resolve('gpt-custom', 'codex', 'openai'); // 'gpt-custom' (passthrough)
 ```
 
-The following example demonstrates overriding model IDs via config. This is useful when your environment routes through a different proxy or you have access to newer model versions:
+The following example demonstrates overriding model IDs via config. This is useful when your environment routes through a LiteLLM proxy or you have access to newer model versions:
 
 ```js
 import { models } from 'loreli/agent';
@@ -359,7 +359,48 @@ models.resolve('fast', 'codex', 'openai', config);     // 'my-custom-gpt'
 models.resolve('balanced', 'codex', 'openai', config);  // 'gpt-5.1-codex' (falls to defaults)
 ```
 
-#### Default Model Mappings
+#### Resolution Chain
+
+Model resolution follows a four-layer priority chain:
+
+1. **Config override** — `backends.{name}.models.{alias}.{provider}` from `loreli.yml` or `config.merge()`. Always wins. This is the escape hatch for LiteLLM proxies, private deployments, and custom model names.
+2. **Runtime discovery** — models discovered at startup from backend CLIs. Currently supported for `cursor-agent` via `--list-models`. Discovered models are classified into tiers by name-pattern heuristics and cached on the `BackendRegistry`.
+3. **Static fallbacks** — built-in defaults from `defaults.js`. When discovery data is available, static fallbacks are validated against the discovered model list. Invalid models trigger a warning and fall back to the backend's default discovered model.
+4. **Pass-through** — exact model strings (those not matching any alias) bypass resolution entirely.
+
+#### Auto Model Discovery
+
+At startup, `BackendRegistry.discover()` probes available backends for their supported models:
+
+| Backend | Discovery Method | Behavior |
+|---------|-----------------|----------|
+| `cursor-agent` | `--list-models` CLI flag | Parses structured output, classifies into tiers per provider |
+| `claude` | Stable aliases | No discovery needed — `haiku`/`sonnet`/`opus` auto-resolve to latest |
+| `codex` | None | Accepts any OpenAI model name — uses static defaults |
+
+For `cursor-agent`, discovered models are classified into tiers using name-pattern heuristics:
+
+| Tier | Patterns |
+|------|----------|
+| `powerful` | `-xhigh`, `-max`, `-high`, `opus-*`, `o3` |
+| `balanced` | No tier suffix, `-thinking` (non-opus), bare codex |
+| `fast` | `-low`, `-mini`, `haiku-*`, `o4-mini` |
+
+Discovery results override static defaults but are themselves overridden by explicit config. When discovery fails or is unavailable, the static fallbacks are used unchanged.
+
+#### Validation
+
+When discovery data is available for a backend, resolved model IDs are validated against the discovered model list. If a resolved model (from static defaults or config) is not found in the discovered list, a warning is logged and the backend's default model is used instead. This catches:
+
+- Stale static defaults (model IDs removed by providers)
+- Typos in `loreli.yml` backend model overrides
+- Models no longer available in the current subscription/plan
+
+When no discovery data is available (discovery failed, backend doesn't support it, or backend not installed), validation is skipped and models pass through as before.
+
+#### Static Default Mappings
+
+These are the built-in fallback model IDs used when neither config nor discovery provides a value:
 
 **Claude backend** (Anthropic model IDs):
 
@@ -385,33 +426,31 @@ models.resolve('balanced', 'codex', 'openai', config);  // 'gpt-5.1-codex' (fall
 | `balanced` | `sonnet-4.5-thinking` | `gpt-5.3-codex` |
 | `powerful` | `opus-4.6-thinking` | `gpt-5.1-codex-max` |
 
-#### Overriding via `loreli.yml`
+#### LiteLLM / Proxy Override
 
-Add a `backends` section to the target repo's `loreli.yml` to override the defaults. Unknown backends, tiers, and providers are passed through, so custom configurations work out of the box:
+When backends are behind a LiteLLM proxy or custom gateway, the proxy may use different model names than the upstream provider. Override via `loreli.yml`:
 
 ```yaml
 backends:
   claude:
+    env:
+      ANTHROPIC_BASE_URL: https://your-litellm.example.com/v1
     models:
       fast:
-        anthropic: my-proxy-haiku
+        anthropic: litellm/haiku
       balanced:
-        anthropic: my-proxy-sonnet
+        anthropic: litellm/sonnet
+      powerful:
+        anthropic: litellm/opus
   codex:
+    env:
+      OPENAI_BASE_URL: https://your-litellm.example.com/v1
     models:
       fast:
-        openai: my-proxy-gpt-mini
+        openai: litellm/gpt-mini
 ```
 
-#### Resolution Chain
-
-Model resolution follows the same priority as all config values:
-
-1. **Start params** — `config.merge({ backends: { claude: { models: { ... } } } })`
-2. **`loreli.yml`** — `backends.{name}.models` section in the target repo
-3. **Built-in defaults** — hardcoded in `defaults.js`
-
-Exact model strings (those not matching any alias) bypass resolution entirely.
+Config overrides always take precedence — discovery and static defaults are bypassed entirely when `backends.{name}.models` is configured.
 
 ### Backend Environment Variables
 

@@ -146,16 +146,16 @@ export class CursorBackend extends CliAgent {
    * @param {string} [opts.model='fast'] - Model alias or exact string.
    * @param {string} [opts.provider='anthropic'] - Provider for model resolution.
    * @param {object} [opts.config] - Config instance for model resolution.
-   * @param {number} [opts.timeout=15000] - Max execution time in ms.
+   * @param {number} [opts.timeout=60000] - Max execution time in ms.
    * @returns {Promise<string>} LLM response text.
    */
-  static async oneshot(prompt, { model, provider, config, timeout } = {}) {
+  static async oneshot(prompt, { model, provider, config, timeout, discovered } = {}) {
     const v = vendor(provider ?? 'anthropic');
-    const resolved = resolve(model ?? 'fast', 'cursor', v, config);
+    const resolved = resolve(model ?? 'fast', 'cursor', v, config, discovered);
     const vars = env('cursor', config) ?? {};
     return CliAgent._exec('cursor-agent', [
-      '-p', prompt, '--trust', '--model', resolved, '--output-format', 'text'
-    ], vars, timeout);
+      '-p', '--trust', '--model', resolved, '--output-format', 'text'
+    ], vars, timeout, prompt);
   }
 
   /**
@@ -170,7 +170,7 @@ export class CursorBackend extends CliAgent {
    */
   constructor(opts) {
     const v = vendor(opts.identity?.provider ?? 'anthropic');
-    const model = resolve(opts.model ?? 'balanced', 'cursor', v, opts.config);
+    const model = resolve(opts.model ?? 'balanced', 'cursor', v, opts.config, opts.discovered);
 
     super({
       ...opts,

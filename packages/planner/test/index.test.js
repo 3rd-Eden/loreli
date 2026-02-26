@@ -282,14 +282,14 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.equal(result.discussions, 0);
     });
 
-    it('dispatches review prompt using prompts.reviewer for cross-role render', async function reviewUsesReviewerPrompt(t) {
+    it('dispatches review prompt using workflows.reviewer.prompt for cross-role render', async function reviewUsesReviewerPrompt(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const config = new Config();
       config.merge({
-        prompts: {
-          planner: 'planner-rules.md',
-          reviewer: 'reviewer-rules.md'
+        workflows: {
+          planner: { prompt: 'planner-rules.md' },
+          reviewer: { prompt: 'reviewer-rules.md' }
         }
       });
       const readPaths = [];
@@ -330,9 +330,9 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.equal(result.discussions, 1, 'review should dispatch one discussion');
       assert.equal(sent.length, 1, 'review should send one prompt');
       assert.ok(readPaths.includes('reviewer-rules.md'),
-        'cross-role plan review must resolve prompts.reviewer');
+        'cross-role plan review must resolve workflows.reviewer.prompt');
       assert.ok(!readPaths.includes('planner-rules.md'),
-        'cross-role plan review must not resolve prompts.planner');
+        'cross-role plan review must not resolve workflows.planner.prompt');
 
       await orch.kill(reviewer.identity.name);
       await orch.kill(planner.identity.name);

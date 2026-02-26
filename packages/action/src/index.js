@@ -641,7 +641,6 @@ export class ActionWorkflow extends Workflow {
 
       agent = await this.enlist(provider, 'action', {
         theme: pick(cfg?.get?.('theme')),
-        model: cfg?.get?.('model'),
         config: cfg
       });
     }

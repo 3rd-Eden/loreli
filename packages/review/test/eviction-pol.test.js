@@ -288,7 +288,7 @@ describe('ReviewWorkflow', function reviewEvictionPolSuite() {
   describe('#scan() re-claim after release', function scanReclaimSuite() {
 
     it('allows re-claim when review-claim has a matching review-release', async function reclaimReleased() {
-      const orch = stubOrch([], { review: { skipRiskAssessment: true } });
+      const orch = stubOrch([], { workflows: { risk: { skip: true } } });
       orch.agents = new Map();
 
       const hub = stubHub({
@@ -318,7 +318,7 @@ describe('ReviewWorkflow', function reviewEvictionPolSuite() {
     });
 
     it('skips PR when review-claim exists with no matching release', async function skipActiveClaim() {
-      const orch = stubOrch([], { review: { skipRiskAssessment: true } });
+      const orch = stubOrch([], { workflows: { risk: { skip: true } } });
       const hub = stubHub({
         prs: [{ number: 7, head: 'act-0/issue-3', labels: ['loreli:anthropic'] }],
         comments: {
@@ -339,7 +339,7 @@ describe('ReviewWorkflow', function reviewEvictionPolSuite() {
     });
 
     it('skips PR when review-release is for a different agent than the claimer', async function skipWrongRelease() {
-      const orch = stubOrch([], { review: { skipRiskAssessment: true } });
+      const orch = stubOrch([], { workflows: { risk: { skip: true } } });
       const hub = stubHub({
         prs: [{ number: 7, head: 'act-0/issue-3', labels: ['loreli:anthropic'] }],
         comments: {

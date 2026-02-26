@@ -127,13 +127,6 @@ export function validate(raw) {
     if (typeof raw.watch.maxClaims === 'number' && raw.watch.maxClaims > 0) out.watch.maxClaims = raw.watch.maxClaims;
   }
 
-  if (raw.review && typeof raw.review === 'object') {
-    out.review = {};
-    if (typeof raw.review.skipRiskAssessment === 'boolean') {
-      out.review.skipRiskAssessment = raw.review.skipRiskAssessment;
-    }
-  }
-
   if (raw.scaling && typeof raw.scaling === 'object') {
     out.scaling = {};
     if (typeof raw.scaling.maxAgents === 'number') out.scaling.maxAgents = raw.scaling.maxAgents;
@@ -142,16 +135,6 @@ export function validate(raw) {
     const cd = raw.scaling.cooldown;
     if (cd != null) {
       try { out.scaling.cooldown = typeof cd === 'number' ? cd : ms(cd); } catch { /* invalid — falls to default */ }
-    }
-
-    if (raw.scaling.maxPerRole && typeof raw.scaling.maxPerRole === 'object') {
-      const mpr = {};
-      for (const role of ['action', 'reviewer', 'risk', 'planner']) {
-        if (typeof raw.scaling.maxPerRole[role] === 'number') {
-          mpr[role] = raw.scaling.maxPerRole[role];
-        }
-      }
-      if (Object.keys(mpr).length) out.scaling.maxPerRole = mpr;
     }
 
     if (!Object.keys(out.scaling).length) delete out.scaling;
@@ -221,20 +204,6 @@ export function validate(raw) {
     if (typeof raw.trace.enabled === 'boolean') out.trace.enabled = raw.trace.enabled;
     if (typeof raw.trace.includeOutput === 'boolean') out.trace.includeOutput = raw.trace.includeOutput;
     if (typeof raw.trace.maxOutputChars === 'number') out.trace.maxOutputChars = raw.trace.maxOutputChars;
-
-    if (raw.trace.workflows && typeof raw.trace.workflows === 'object') {
-      const workflows = {};
-      for (const role of ['planner', 'reviewer', 'risk']) {
-        const wf = raw.trace.workflows[role];
-        if (wf && typeof wf === 'object') {
-          const entry = {};
-          if (typeof wf.enabled === 'boolean') entry.enabled = wf.enabled;
-          if (typeof wf.maxOutputChars === 'number') entry.maxOutputChars = wf.maxOutputChars;
-          if (Object.keys(entry).length) workflows[role] = entry;
-        }
-      }
-      if (Object.keys(workflows).length) out.trace.workflows = workflows;
-    }
   }
 
   if (raw.agents && typeof raw.agents === 'object') {
@@ -282,12 +251,28 @@ export function validate(raw) {
     if (typeof raw.cleanup.autoprune === 'boolean') out.cleanup.autoprune = raw.cleanup.autoprune;
   }
 
-  if (raw.prompts && typeof raw.prompts === 'object') {
-    const prompts = {};
-    for (const role of ['action', 'reviewer', 'planner', 'risk']) {
-      if (typeof raw.prompts[role] === 'string') prompts[role] = raw.prompts[role];
+  if (raw.workflows && typeof raw.workflows === 'object') {
+    const workflows = {};
+    for (const role of ['action', 'reviewer', 'risk', 'planner']) {
+      const wf = raw.workflows[role];
+      if (!wf || typeof wf !== 'object') continue;
+
+      const entry = {};
+      if (typeof wf.model === 'string') entry.model = wf.model;
+      if (typeof wf.maxAgents === 'number') entry.maxAgents = wf.maxAgents;
+      if (typeof wf.prompt === 'string') entry.prompt = wf.prompt;
+      if (typeof wf.skip === 'boolean') entry.skip = wf.skip;
+
+      if (wf.trace && typeof wf.trace === 'object') {
+        const trace = {};
+        if (typeof wf.trace.enabled === 'boolean') trace.enabled = wf.trace.enabled;
+        if (typeof wf.trace.maxOutputChars === 'number') trace.maxOutputChars = wf.trace.maxOutputChars;
+        if (Object.keys(trace).length) entry.trace = trace;
+      }
+
+      if (Object.keys(entry).length) workflows[role] = entry;
     }
-    if (Object.keys(prompts).length) out.prompts = prompts;
+    if (Object.keys(workflows).length) out.workflows = workflows;
   }
 
   if (raw.github && typeof raw.github === 'object') {

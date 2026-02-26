@@ -153,9 +153,9 @@ describe('loreli/workflow', function loreliWorkflow() {
           'preamble must appear before the role-specific template content');
       });
 
-      it('injects per-role custom prompt from prompts.{role} config', async function customPrompt() {
+      it('injects per-role custom prompt from workflows.{role}.prompt config', async function customPrompt() {
         const cfg = new Config();
-        cfg.merge({ prompts: { action: '.loreli/action-prompt.md' } });
+        cfg.merge({ workflows: { action: { prompt: '.loreli/action-prompt.md' } } });
         const orch = createOrchestrator(null, null, cfg);
         orch.repo = 'owner/repo';
 
@@ -177,7 +177,7 @@ describe('loreli/workflow', function loreliWorkflow() {
 
       it('ignores prompts for other roles', async function ignoresOtherRoles() {
         const cfg = new Config();
-        cfg.merge({ prompts: { reviewer: '.loreli/reviewer.md' } });
+        cfg.merge({ workflows: { reviewer: { prompt: '.loreli/reviewer.md' } } });
         const orch = createOrchestrator(null, null, cfg);
         orch.repo = 'owner/repo';
 
@@ -196,7 +196,7 @@ describe('loreli/workflow', function loreliWorkflow() {
 
       it('places custom prompt between preamble and role-specific template', async function customPromptOrder() {
         const cfg = new Config();
-        cfg.merge({ prompts: { action: 'project-rules.md' } });
+        cfg.merge({ workflows: { action: { prompt: 'project-rules.md' } } });
         const orch = createOrchestrator(null, null, cfg);
         orch.repo = 'owner/repo';
 
@@ -217,7 +217,7 @@ describe('loreli/workflow', function loreliWorkflow() {
         assert.ok(customIdx < templateIdx, 'custom prompt must come before role template');
       });
 
-      it('skips custom prompt when prompts.{role} is not configured', async function noCustomPrompt() {
+      it('skips custom prompt when workflows.{role}.prompt is not configured', async function noCustomPrompt() {
         const orch = createOrchestrator();
         const wf = new TestWorkflow(orch, {});
 
@@ -228,7 +228,7 @@ describe('loreli/workflow', function loreliWorkflow() {
 
       it('skips custom prompt gracefully when hub.read returns null', async function hubReturnsNull() {
         const cfg = new Config();
-        cfg.merge({ prompts: { action: 'nonexistent.md' } });
+        cfg.merge({ workflows: { action: { prompt: 'nonexistent.md' } } });
         const orch = createOrchestrator(null, null, cfg);
         orch.repo = 'owner/repo';
 
@@ -244,7 +244,7 @@ describe('loreli/workflow', function loreliWorkflow() {
       it('caches custom prompt content after first load', async function cachesCustom() {
         let calls = 0;
         const cfg = new Config();
-        cfg.merge({ prompts: { action: 'cached.md' } });
+        cfg.merge({ workflows: { action: { prompt: 'cached.md' } } });
         const orch = createOrchestrator(null, null, cfg);
         orch.repo = 'owner/repo';
 
@@ -292,7 +292,7 @@ describe('loreli/workflow', function loreliWorkflow() {
         await writeFile(otherPath, 'Cross-role: {{name}}.');
 
         const cfg = new Config();
-        cfg.merge({ prompts: { action: 'team-rules.md' } });
+        cfg.merge({ workflows: { action: { prompt: 'team-rules.md' } } });
         const orch = createOrchestrator(null, null, cfg);
         orch.repo = 'owner/repo';
 
@@ -315,9 +315,9 @@ describe('loreli/workflow', function loreliWorkflow() {
 
         const cfg = new Config();
         cfg.merge({
-          prompts: {
-            action: 'action-rules.md',
-            reviewer: 'reviewer-rules.md'
+          workflows: {
+            action: { prompt: 'action-rules.md' },
+            reviewer: { prompt: 'reviewer-rules.md' }
           }
         });
         const orch = createOrchestrator(null, null, cfg);
@@ -335,9 +335,9 @@ describe('loreli/workflow', function loreliWorkflow() {
         const result = await wf.renderFrom(otherPath, { name: 'soundwave-0' }, { role: 'reviewer' });
 
         assert.ok(result.includes('Reviewer rules: block regressions.'),
-          'renderFrom with role override must resolve prompts.reviewer');
+          'renderFrom with role override must resolve workflows.reviewer.prompt');
         assert.ok(!result.includes('Action rules: ship quickly.'),
-          'renderFrom with role override must not use prompts.action');
+          'renderFrom with role override must not use workflows.action.prompt');
       });
 
       it('isolates custom prompt cache per role', async function customPromptRoleCacheIsolation() {
@@ -346,9 +346,9 @@ describe('loreli/workflow', function loreliWorkflow() {
 
         const cfg = new Config();
         cfg.merge({
-          prompts: {
-            action: 'action-cache.md',
-            reviewer: 'reviewer-cache.md'
+          workflows: {
+            action: { prompt: 'action-cache.md' },
+            reviewer: { prompt: 'reviewer-cache.md' }
           }
         });
         const orch = createOrchestrator(null, null, cfg);

@@ -227,7 +227,7 @@ export class ReviewWorkflow extends Workflow {
    */
   async demand(repo) {
     const prs = await this.hub.pulls(repo, { state: 'open' });
-    const skipRisk = this.orchestrator.cfg?.get?.('review.skipRiskAssessment') ?? false;
+    const skipRisk = this.orchestrator.cfg?.get?.('workflows.risk.skip') ?? false;
     let allowSameSide = false;
 
     try {
@@ -561,7 +561,7 @@ export class ReviewWorkflow extends Workflow {
     const actions = [...this.orchestrator.agents.values()]
       .filter(function isAction(a) { return a.role === 'action'; });
 
-    const skipRisk = this.orchestrator.cfg?.get?.('review.skipRiskAssessment') ?? false;
+    const skipRisk = this.orchestrator.cfg?.get?.('workflows.risk.skip') ?? false;
     let allowSameSide = false;
 
     try {

@@ -43,7 +43,7 @@ describe('RiskWorkflow', function riskDemandSuite() {
   describe('#demand()', function demandSuite() {
     it('returns zero when risk assessment is skipped', async function skipRisk() {
       const wf = new RiskWorkflow(
-        stubOrch({ review: { skipRiskAssessment: true } }),
+        stubOrch({ workflows: { risk: { skip: true } } }),
         stubHub([{ number: 1, labels: [], head: 'a/1' }])
       );
       const signal = await wf.demand('owner/repo');

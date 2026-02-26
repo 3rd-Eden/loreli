@@ -74,7 +74,7 @@ export async function classify(name, content, opts = {}) {
   const raw = await backends.oneshot(rendered, {
     model: model ?? config?.get?.('classify.model') ?? 'fast',
     config,
-    timeout: timeout ?? config?.get?.('classify.timeout') ?? 30000
+    timeout: timeout ?? config?.get?.('classify.timeout') ?? 60000
   });
 
   return extract(raw);

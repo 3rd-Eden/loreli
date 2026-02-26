@@ -62,11 +62,26 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.scaling.maxAgents, 8);
       assert.equal(defaults.scaling.maxPerTick, 2);
       assert.equal(defaults.scaling.cooldown, 30000);
-      assert.deepEqual(defaults.scaling.maxPerRole, {
-        action: 3,
-        reviewer: 2,
-        risk: 3,
-        planner: 1
+    });
+
+    it('workflows defaults are set', function workflowsDefaults() {
+      assert.ok(defaults.workflows, 'should have workflows key');
+      assert.deepEqual(defaults.workflows.action, { model: 'balanced', maxAgents: 3 });
+      assert.deepEqual(defaults.workflows.reviewer, {
+        model: 'balanced',
+        maxAgents: 2,
+        trace: { enabled: true, maxOutputChars: 4000 }
+      });
+      assert.deepEqual(defaults.workflows.risk, {
+        model: 'fast',
+        maxAgents: 3,
+        skip: false,
+        trace: { enabled: true, maxOutputChars: 2000 }
+      });
+      assert.deepEqual(defaults.workflows.planner, {
+        model: 'powerful',
+        maxAgents: 1,
+        trace: { enabled: true, maxOutputChars: 4000 }
       });
     });
 
@@ -203,14 +218,12 @@ describe('loreli/config', function loreliConfig() {
         scaling: {
           maxAgents: 10,
           maxPerTick: 3,
-          cooldown: '1m',
-          maxPerRole: { action: 4, reviewer: 2, risk: 3, planner: 1 }
+          cooldown: '1m'
         }
       });
       assert.equal(result.scaling.maxAgents, 10);
       assert.equal(result.scaling.maxPerTick, 3);
       assert.equal(result.scaling.cooldown, 60000, 'cooldown string converted to ms');
-      assert.deepEqual(result.scaling.maxPerRole, { action: 4, reviewer: 2, risk: 3, planner: 1 });
     });
 
     it('validates scaling cooldown as numeric ms', function scalingCooldownNumeric() {
@@ -221,11 +234,6 @@ describe('loreli/config', function loreliConfig() {
     it('strips invalid scaling fields', function scalingStripsInvalid() {
       const result = validate({ scaling: { maxAgents: 'not-a-number' } });
       assert.equal(result.scaling, undefined, 'empty scaling removed');
-    });
-
-    it('validates scaling maxPerRole ignores unknown roles', function scalingUnknownRoles() {
-      const result = validate({ scaling: { maxPerRole: { action: 2, hacker: 5 } } });
-      assert.deepEqual(result.scaling.maxPerRole, { action: 2 });
     });
 
     it('validates watch.maxClaims as positive integer', function validatesMaxClaims() {
@@ -381,33 +389,75 @@ describe('loreli/config', function loreliConfig() {
       assert.deepEqual(result.trace, { enabled: true });
     });
 
-    describe('trace.workflows', function traceWorkflows() {
-      it('validates per-workflow trace settings', function perWorkflow() {
+    describe('workflows', function workflowsSchema() {
+      it('validates workflows with model, maxAgents, prompt, skip, trace', function validatesWorkflows() {
         const result = validate({
-          trace: {
-            workflows: {
-              planner: { enabled: true, maxOutputChars: 4000 },
-              reviewer: { enabled: false, maxOutputChars: 2000 },
-              risk: { enabled: true, maxOutputChars: 1000 }
-            }
+          workflows: {
+            action: { model: 'fast', maxAgents: 5 },
+            reviewer: { model: 'balanced', maxAgents: 2, prompt: '.loreli/review.md' },
+            risk: { model: 'fast', maxAgents: 3, skip: true, trace: { enabled: false, maxOutputChars: 1000 } },
+            planner: { model: 'powerful', maxAgents: 1, trace: { enabled: true, maxOutputChars: 4000 } }
           }
         });
-        assert.deepEqual(result.trace.workflows.planner, { enabled: true, maxOutputChars: 4000 });
-        assert.deepEqual(result.trace.workflows.reviewer, { enabled: false, maxOutputChars: 2000 });
-        assert.deepEqual(result.trace.workflows.risk, { enabled: true, maxOutputChars: 1000 });
+        assert.deepEqual(result.workflows.action, { model: 'fast', maxAgents: 5 });
+        assert.deepEqual(result.workflows.reviewer, {
+          model: 'balanced',
+          maxAgents: 2,
+          prompt: '.loreli/review.md'
+        });
+        assert.deepEqual(result.workflows.risk, {
+          model: 'fast',
+          maxAgents: 3,
+          skip: true,
+          trace: { enabled: false, maxOutputChars: 1000 }
+        });
+        assert.deepEqual(result.workflows.planner, {
+          model: 'powerful',
+          maxAgents: 1,
+          trace: { enabled: true, maxOutputChars: 4000 }
+        });
       });
 
-      it('ignores invalid workflow names', function invalidNames() {
+      it('ignores unknown workflow roles', function ignoresUnknownRoles() {
         const result = validate({
-          trace: {
-            workflows: {
-              planner: { enabled: true },
-              unknown: { enabled: true }
+          workflows: {
+            action: { model: 'fast' },
+            hacker: { model: 'powerful' }
+          }
+        });
+        assert.ok(result.workflows.action);
+        assert.ok(!result.workflows?.hacker);
+      });
+
+      it('strips invalid workflow field types', function stripsInvalidWorkflowFields() {
+        const result = validate({
+          workflows: {
+            action: { model: 'fast', maxAgents: 'three', prompt: 42, skip: 'yes' }
+          }
+        });
+        assert.deepEqual(result.workflows.action, { model: 'fast' });
+      });
+
+      it('strips invalid trace sub-object in workflow', function stripsInvalidWorkflowTrace() {
+        const result = validate({
+          workflows: {
+            risk: {
+              model: 'fast',
+              trace: { enabled: 'yes', maxOutputChars: 'big' }
             }
           }
         });
-        assert.ok(result.trace.workflows.planner);
-        assert.ok(!result.trace.workflows?.unknown);
+        assert.equal(result.workflows.risk.model, 'fast');
+        assert.equal(result.workflows.risk.trace, undefined);
+      });
+
+      it('accepts partial workflow entries', function partialWorkflow() {
+        const result = validate({
+          workflows: {
+            action: { model: 'powerful' }
+          }
+        });
+        assert.deepEqual(result.workflows.action, { model: 'powerful' });
       });
     });
 

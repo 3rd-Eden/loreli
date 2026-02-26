@@ -106,7 +106,7 @@ Scan for new PRs from action agents and dispatch risk agents. Skips PRs that:
 - Are currently being assessed (`_assessing` map)
 - Were already assessed (`_assessed` set)
 
-Returns early with an empty array when `review.skipRiskAssessment` is `true`.
+Returns early with an empty array when `workflows.risk.skip` is `true`.
 
 When dispatch fails, the PR receives `loreli:risk-unassessed` (fail-safe) and is marked assessed so `ReviewWorkflow.scan()` can escalate to HITL.
 
@@ -152,7 +152,7 @@ These must be registered **before** review handlers in the orchestrator so label
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `review.skipRiskAssessment` | `boolean` | `false` | When `true`, disables the risk workflow entirely. `assess()` returns early and `ReviewWorkflow.scan()` skips the label gate. |
+| `workflows.risk.skip` | `boolean` | `false` | When `true`, disables the risk workflow entirely. `assess()` returns early and `ReviewWorkflow.scan()` skips the label gate. |
 
 ## Label Contract
 

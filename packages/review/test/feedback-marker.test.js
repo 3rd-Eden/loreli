@@ -36,7 +36,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function feedbackSuite() {
     storage = new Storage({ home: tmpDir });
     backends = new BackendRegistry();
     config = new Config();
-    config.merge({ review: { skipRiskAssessment: true } });
+    config.merge({ workflows: { risk: { skip: true } } });
   });
 
   afterEach(async function teardown() {

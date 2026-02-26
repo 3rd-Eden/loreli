@@ -306,7 +306,7 @@ describe('E2E: autonomous workflow', { skip: Boolean(TOPOLOGY_SKIP) }, function 
         `expected ${expected} PRs, got ${prs.length}`);
     });
 
-    it('reviewer agents submit reviews on all PRs', async function reviewsSubmitted() {
+    it('reviewer agents submit reviews on all PRs', { timeout: 600000 }, async function reviewsSubmitted() {
       const hub = loreli.ctx.hub;
 
       await poll(async function checkReviews() {

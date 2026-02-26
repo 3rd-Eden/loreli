@@ -104,9 +104,9 @@ Create and spawn a new agent via the orchestrator's factory. Convenience wrapper
 
 #### `workflow.custom(opts?)` → Promise\<string\>
 
-Load the project-specific custom prompt from the `prompts.{role}` config key (e.g. `prompts.action`, `prompts.reviewer`, `prompts.planner`, `prompts.risk`). By default, resolves this workflow's `static role`; pass `opts.role` to resolve another role during cross-role rendering. Reads each role-specific file once from the target repo via the hub and caches it on the instance. Returns an empty string when:
+Load the project-specific custom prompt from the `workflows.{role}.prompt` config key (e.g. `workflows.action.prompt`, `workflows.reviewer.prompt`, `workflows.planner.prompt`, `workflows.risk.prompt`). By default, resolves this workflow's `static role`; pass `opts.role` to resolve another role during cross-role rendering. Reads each role-specific file once from the target repo via the hub and caches it on the instance. Returns an empty string when:
 
-- `prompts.{role}` is not configured for this workflow's role
+- `workflows.{role}.prompt` is not configured for this workflow's role
 - The hub is unavailable (e.g. unit tests)
 - The repo is not set on the orchestrator
 - The file cannot be read (missing or inaccessible)
@@ -115,13 +115,13 @@ Rendering never fails due to a missing custom prompt — this method degrades si
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `opts.role` | `string` | Optional role override for `prompts.{role}` lookup |
+| `opts.role` | `string` | Optional role override for `workflows.{role}.prompt` lookup |
 
 **Returns**: `Promise<string>` — Custom prompt text, or empty string.
 
 #### `workflow.render(vars)` → Promise\<string\>
 
-Load and render this workflow's prompt template with Mustache variables. Automatically prepends the shared autonomous-mode preamble and any per-role custom prompt from `prompts.{role}` (see [Autonomous Preamble](#autonomous-preamble) and [Custom Prompt Extensions](#custom-prompt-extensions) below).
+Load and render this workflow's prompt template with Mustache variables. Automatically prepends the shared autonomous-mode preamble and any per-role custom prompt from `workflows.{role}.prompt` (see [Autonomous Preamble](#autonomous-preamble) and [Custom Prompt Extensions](#custom-prompt-extensions) below).
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -137,7 +137,7 @@ Load and render an arbitrary Mustache template. Used for cross-role rendering (e
 |-----------|------|-------------|
 | `path` | `string` | Absolute path to a `.md` template file |
 | `vars` | `object` | Template variables |
-| `opts.role` | `string` | Optional role override for custom prompt lookup. When set, resolves `prompts.{opts.role}` instead of this workflow's `static role` |
+| `opts.role` | `string` | Optional role override for custom prompt lookup. When set, resolves `workflows.{opts.role}.prompt` instead of this workflow's `static role` |
 
 **Returns**: `Promise<string>` — Rendered prompt text with preamble and custom prompt prepended.
 
@@ -274,24 +274,28 @@ The preamble is loaded once and cached for the lifetime of the process.
 
 ## Custom Prompt Extensions
 
-Projects can inject per-role custom instructions into agent prompts by setting `prompts.{role}` in `loreli.yml`. Each key maps to a workflow role and the value is a file path relative to the repository root.
+Projects can inject per-role custom instructions into agent prompts by setting `workflows.{role}.prompt` in `loreli.yml`. Each role maps to a workflow and the value is a file path relative to the repository root.
 
 ```yaml
 # loreli.yml
-prompts:
-  action: .loreli/action.md
-  reviewer: .loreli/review.md
-  planner: .loreli/planner.md
-  risk: .loreli/risk.md
+workflows:
+  action:
+    prompt: .loreli/action.md
+  reviewer:
+    prompt: .loreli/review.md
+  planner:
+    prompt: .loreli/planner.md
+  risk:
+    prompt: .loreli/risk.md
 ```
 
-When configured, `render()` and `renderFrom()` resolve `prompts.{this.constructor.role}` from config, read the file from the target repo via the hub, and insert its content between the autonomous preamble and the role-specific template:
+When configured, `render()` and `renderFrom()` resolve `workflows.{role}.prompt` from config, read the file from the target repo via the hub, and insert its content between the autonomous preamble and the role-specific template:
 
 1. **Autonomous preamble** (`prompts/preamble.md`) — always present
-2. **Custom prompt** (`prompts.{role}`) — when configured for the current role
+2. **Custom prompt** (`workflows.{role}.prompt`) — when configured for the current role
 3. **Role template** (action/planner/reviewer `.md` file)
 
-Each role resolves independently — an action workflow only reads `prompts.action`, a reviewer only reads `prompts.reviewer`. Roles without a configured prompt file are unaffected.
+Each role resolves independently — an action workflow only reads `workflows.action.prompt`, a reviewer only reads `workflows.reviewer.prompt`. Roles without a configured prompt file are unaffected.
 
 The file is read once on the first `render()` call and cached on the `Workflow` instance for the remainder of the session. If the file is missing or unreadable, rendering continues normally — agents are never blocked by a missing custom prompt.
 

@@ -82,7 +82,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
     storage = new Storage({ home: tmpDir });
     backends = new BackendRegistry();
     config = new Config();
-    config.merge({ review: { skipRiskAssessment: true } });
+    config.merge({ workflows: { risk: { skip: true } } });
   });
 
   afterEach(async function teardown() {
@@ -157,7 +157,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       });
 
       const cfg = new Config();
-      cfg.merge({ review: { skipRiskAssessment: true } });
+      cfg.merge({ workflows: { risk: { skip: true } } });
 
       const localBackends = new BackendRegistry();
       localBackends.backends.set('codex', { cls: null, provider: 'openai', binary: 'codex' });
@@ -366,7 +366,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       });
 
       const config = new Config();
-      config.merge({ timeouts: { stall: 200 }, review: { skipRiskAssessment: true } });
+      config.merge({ timeouts: { stall: 200 }, workflows: { risk: { skip: true } } });
 
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
@@ -412,7 +412,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
         files: async () => []
       });
 
-      // Risk assessment enabled (no skipRiskAssessment override)
+      // Risk assessment enabled (no workflows.risk.skip override)
       const riskConfig = new Config();
 
       const orch = new Orchestrator({
@@ -449,7 +449,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
         files: async () => [{ filename: 'test.js', status: 'added', additions: 10, deletions: 0 }]
       });
 
-      // Risk assessment enabled (no skipRiskAssessment override)
+      // Risk assessment enabled (no workflows.risk.skip override)
       const riskConfig = new Config();
 
       const orch = new Orchestrator({
@@ -684,9 +684,9 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       if (await skipWithoutBackends(t, backends)) return;
 
       config.merge({
-        prompts: {
-          action: 'action-rules.md',
-          reviewer: 'reviewer-rules.md'
+        workflows: {
+          action: { prompt: 'action-rules.md' },
+          reviewer: { prompt: 'reviewer-rules.md' }
         }
       });
 
@@ -728,9 +728,9 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(workflow._watched.get(55).rounds, 1);
       assert.equal(sent.length, 1, 'forward should dispatch one prompt to the action agent');
       assert.ok(readPaths.includes('action-rules.md'),
-        'cross-role forward must resolve prompts.action');
+        'cross-role forward must resolve workflows.action.prompt');
       assert.ok(!readPaths.includes('reviewer-rules.md'),
-        'cross-role forward must not resolve prompts.reviewer');
+        'cross-role forward must not resolve workflows.reviewer.prompt');
 
       await orch.kill(action.identity.name);
       await orch.kill(reviewer.identity.name);

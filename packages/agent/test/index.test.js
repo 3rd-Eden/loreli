@@ -1685,6 +1685,70 @@ describe('loreli/agent', function loreliAgent() {
       assert.equal(models.resolve('balanced', 'claude', 'anthropic'), 'claude-sonnet-4-5-20250929');
     });
 
+    it('discovery layer takes precedence over static defaults', function discoveryOverridesDefaults() {
+      const discovered = new Map([
+        ['cursor', {
+          models: [
+            { id: 'sonnet-4.7', provider: 'anthropic', tier: 'balanced', marker: null },
+            { id: 'opus-4.7-thinking', provider: 'anthropic', tier: 'powerful', marker: 'default' }
+          ],
+          tiers: {
+            balanced: { anthropic: 'sonnet-4.7' },
+            powerful: { anthropic: 'opus-4.7-thinking' }
+          }
+        }]
+      ]);
+      assert.equal(
+        models.resolve('balanced', 'cursor', 'anthropic', undefined, discovered),
+        'sonnet-4.7'
+      );
+    });
+
+    it('config override takes precedence over discovery', function configOverridesDiscovery() {
+      const config = new Config();
+      config.file = {
+        backends: { cursor: { models: { balanced: { anthropic: 'litellm-custom' } } } }
+      };
+      const discovered = new Map([
+        ['cursor', {
+          tiers: { balanced: { anthropic: 'sonnet-4.7' } },
+          models: [{ id: 'sonnet-4.7', provider: 'anthropic', tier: 'balanced', marker: null }]
+        }]
+      ]);
+      assert.equal(
+        models.resolve('balanced', 'cursor', 'anthropic', config, discovered),
+        'litellm-custom'
+      );
+    });
+
+    it('falls back to static defaults when discovery has no matching tier', function discoveryFallsBackToDefaults() {
+      const discovered = new Map([
+        ['cursor', {
+          tiers: { balanced: { anthropic: 'sonnet-4.7' } },
+          models: [{ id: 'sonnet-4.7', provider: 'anthropic', tier: 'balanced', marker: null }]
+        }]
+      ]);
+      assert.equal(
+        models.resolve('fast', 'cursor', 'anthropic', undefined, discovered),
+        'sonnet-4.5'
+      );
+    });
+
+    it('validates static fallback against discovered models and warns on mismatch', function validatesStaticFallback() {
+      const discovered = new Map([
+        ['cursor', {
+          tiers: {},
+          models: [
+            { id: 'sonnet-4.7', provider: 'anthropic', tier: 'balanced', marker: 'default' }
+          ]
+        }]
+      ]);
+      // 'sonnet-4.5' is the static default for cursor/fast/anthropic, but it's not
+      // in the discovered list — resolve() warns and falls back to the default model
+      const result = models.resolve('fast', 'cursor', 'anthropic', undefined, discovered);
+      assert.equal(result, 'sonnet-4.7', 'should fall back to discovered default model');
+    });
+
     it('env returns undefined for unknown backend with no process.env matches', function envUnknown() {
       // 'phantom' has no PREFIXES entry, so no inheritance and no config
       assert.equal(models.env('phantom'), undefined);
@@ -2191,8 +2255,16 @@ describe('loreli/agent', function loreliAgent() {
         assert.ok(result.length > 0, 'should return a non-empty response');
       });
 
-      it('rejects when no backends are available', async function rejectsEmpty() {
+      it('rejects when no backends are available', async function rejectsEmpty(t) {
         const r = new BackendRegistry();
+        // discover() finds real CLIs on this machine — skip when
+        // backends exist since we cannot test the empty-registry
+        // path without removing binaries from PATH.
+        await r.discover();
+        if (r.discovered.size > 0) {
+          t.skip('backends are available on this machine');
+          return;
+        }
         await assert.rejects(
           () => r.oneshot('hello'),
           function isError(err) {

@@ -277,16 +277,40 @@ watch:
   # Change when: Agents are underutilized (increase) or overloaded (decrease).
   maxClaims: 3
 
-# --- Review policy ---
-review:
-  # review.skipRiskAssessment
-  # What: Skips mandatory risk verdict checks in review flow.
-  # Impact: Faster review path with less explicit risk gating.
-  # Signal: Teams intentionally bypassing risk gates for speed, or conversely incidents from insufficient risk checks (set false).
-  # Change when: You intentionally prefer speed over formal risk signoff.
-  skipRiskAssessment: false
+# --- Workflow policy (per-role) ---
+# workflows.{role}
+# What: Per-role model, scaling, trace, prompt, and risk-skip overrides.
+# Impact: Fine-grained control over each workflow without global changes.
+# Signal: One role needs different model/scaling/trace than others.
+# Change when: You want role-specific tuning.
+# Resolution: workflows.{role}.model → global model → 'balanced'
+# Each role may also set: prompt (file path), trace.{enabled,maxOutputChars}
+# Risk additionally supports: skip (skips mandatory risk verdict checks)
+workflows:
+  action:
+    model: balanced
+    maxAgents: 3
+  reviewer:
+    model: balanced
+    maxAgents: 2
+    trace:
+      enabled: true
+      maxOutputChars: 4000
+  risk:
+    model: fast
+    maxAgents: 3
+    skip: false
+    trace:
+      enabled: true
+      maxOutputChars: 2000
+  planner:
+    model: powerful
+    maxAgents: 1
+    trace:
+      enabled: true
+      maxOutputChars: 4000
 
-# --- Scaling policy ---
+# --- Scaling policy (global) ---
 scaling:
   # scaling.maxAgents
   # What: Global cap for active non-dormant agents.
@@ -294,35 +318,6 @@ scaling:
   # Signal: Backlog grows with idle infrastructure (increase), or host/API limits are saturated (decrease).
   # Change when: You need more throughput (increase) or tighter resource limits (decrease).
   maxAgents: 8
-
-  maxPerRole:
-    # scaling.maxPerRole.action
-    # What: Max concurrent action agents.
-    # Impact: Controls parallel implementation throughput.
-    # Signal: Large implementation queue with insufficient coding capacity.
-    # Change when: Work backlog is implementation-heavy.
-    action: 3
-
-    # scaling.maxPerRole.reviewer
-    # What: Max concurrent reviewer agents.
-    # Impact: Controls review bottleneck relief.
-    # Signal: PRs are ready but waiting on reviewer assignment/completion.
-    # Change when: PR queue waits on reviews.
-    reviewer: 2
-
-    # scaling.maxPerRole.risk
-    # What: Max concurrent risk agents.
-    # Impact: Controls parallel risk assessment capacity.
-    # Signal: Reviews blocked on risk verdicts.
-    # Change when: Risk checks become the bottleneck.
-    risk: 3
-
-    # scaling.maxPerRole.planner
-    # What: Max concurrent planner agents.
-    # Impact: Limits parallel planning/discussion churn.
-    # Signal: Planning queue grows (increase) or discussion noise overwhelms maintainers (decrease).
-    # Change when: You want more/fewer simultaneous planning threads.
-    planner: 1
 
   # scaling.maxPerTick
   # What: Spawn budget per reactor tick.
@@ -391,9 +386,14 @@ agents:
 # --- Backend model/env overrides ---
 # backends.{name}.models
 # What: Per-backend tier/provider model routing overrides.
-# Impact: Changes model selection without code changes.
-# Signal: Specific backend underperforms at current tier/provider mapping.
-# Change when: You need backend-specific model tuning.
+# Impact: Changes model selection without code changes — overrides both
+#         runtime discovery and static defaults. Required for LiteLLM/proxy setups.
+# Signal: Specific backend underperforms at current tier/provider mapping,
+#         or you're behind a proxy that uses different model names.
+# Change when: You need backend-specific model tuning or custom proxy routing.
+# Resolution: config override > runtime discovery > static defaults > pass-through
+# Note: When cursor-agent is available, models are auto-discovered at startup
+#       via `--list-models`. Config overrides always take precedence over discovery.
 #
 # backends.{name}.env
 # What: Env vars injected into backend launcher scripts.
@@ -434,7 +434,8 @@ agents:
 #         anthropic: opus-4.6-thinking
 #         openai: gpt-5.1-codex-max
 
-# --- Trace capture ---
+# --- Trace capture (global defaults) ---
+# Per-role trace overrides live under workflows.{role}.trace
 trace:
   # trace.enabled
   # What: Master switch for workflow trace collection.
@@ -456,34 +457,6 @@ trace:
   # Signal: Trace snippets are cut before key error details appear (increase), or traces are too large/noisy (decrease).
   # Change when: Useful context is being truncated too aggressively.
   maxOutputChars: 8000
-
-  workflows:
-    planner:
-      # trace.workflows.planner.enabled / maxOutputChars
-      # What: Planner-specific trace override.
-      # Impact: Fine-grained planner trace tuning.
-      # Signal: Planner traces need different verbosity than global behavior.
-      # Change when: Planner traces need different verbosity than global default.
-      enabled: true
-      maxOutputChars: 4000
-
-    reviewer:
-      # trace.workflows.reviewer.enabled / maxOutputChars
-      # What: Reviewer-specific trace override.
-      # Impact: Fine-grained reviewer trace tuning.
-      # Signal: Reviewer traces are too sparse for diagnosis or too noisy for signal extraction.
-      # Change when: Reviewer traces are too noisy or too sparse.
-      enabled: true
-      maxOutputChars: 4000
-
-    risk:
-      # trace.workflows.risk.enabled / maxOutputChars
-      # What: Risk-specific trace override.
-      # Impact: Fine-grained risk trace tuning.
-      # Signal: Risk reasoning context is truncated (increase) or over-captured (decrease).
-      # Change when: Risk traces need tighter/looser capture bounds.
-      enabled: true
-      maxOutputChars: 2000
 
 # --- Proof of life ---
 proofOfLife:
@@ -518,18 +491,6 @@ cleanup:
   # Signal: Accumulated stale files/sessions between runs (enable), or need strict manual lifecycle control (disable).
   # Change when: You want explicit/manual cleanup control (set false).
   autoprune: true
-
-# --- Prompt overrides ---
-# prompts.{role}
-# What: Repo-local prompt file overrides for each role.
-# Impact: Changes agent behavior/instructions without code changes.
-# Signal: Repeated instruction gaps that can be fixed with persistent repo-specific guidance.
-# Change when: You need project-specific guardrails or workflow guidance.
-# prompts:
-#   action: .loreli/action.md
-#   reviewer: .loreli/review.md
-#   planner: .loreli/planner.md
-#   risk: .loreli/risk.md
 
 # --- Feedback and knowledge capture ---
 feedback:
@@ -660,7 +621,7 @@ pr:
 
 ## Built-in Defaults
 
-Every configurable value has a default in `defaults.js`. These are the lowest-priority layer and apply when no other layer provides a value:
+Every configurable value has a default in `defaults.js`. These are the lowest-priority layer and apply when no other layer provides a value. Backend model defaults may be overridden at runtime by auto-discovery (see [Model Discovery](#model-discovery)):
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -680,10 +641,6 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `backends.{name}.env` | *(none)* | Backend-specific env var overrides (flat string map) |
 | `agents.disallowedTools` | `['gh', 'curl']` | Commands agents cannot execute |
 | `scaling.maxAgents` | `8` | Global cap — max agents across all roles |
-| `scaling.maxPerRole.action` | `3` | Max action agents |
-| `scaling.maxPerRole.reviewer` | `2` | Max reviewer agents |
-| `scaling.maxPerRole.risk` | `3` | Max risk agents |
-| `scaling.maxPerRole.planner` | `1` | Max planner agents |
 | `scaling.maxPerTick` | `2` | Max new agents spawned per reactor tick |
 | `scaling.cooldown` | `30000` | Min time between spawns for same role (ms) |
 | `merge.method` | `squash` | PR merge method |
@@ -691,6 +648,22 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `merge.base` | `main` | Default PR base branch (scaffolding template sets `loreli` for safety — agents work on a dedicated branch, not main) |
 | `pr.validation.command` | `npm test` | Default shell command run before `pr/create`; non-zero exit blocks PR creation |
 | `pr.selfReview.enabled` | `true` | Require two-step self-review flow (`create` preview, then `create` with `confirm=true`) before PR creation |
+| `workflows.action.model` | `balanced` | Action agent model tier |
+| `workflows.action.maxAgents` | `3` | Max concurrent action agents |
+| `workflows.reviewer.model` | `balanced` | Reviewer agent model tier |
+| `workflows.reviewer.maxAgents` | `2` | Max concurrent reviewer agents |
+| `workflows.reviewer.trace.enabled` | `true` | Reviewer trace capture |
+| `workflows.reviewer.trace.maxOutputChars` | `4000` | Reviewer trace output cap |
+| `workflows.risk.model` | `fast` | Risk agent model tier |
+| `workflows.risk.maxAgents` | `3` | Max concurrent risk agents |
+| `workflows.risk.skip` | `false` | Skip mandatory risk verdict checks |
+| `workflows.risk.trace.enabled` | `true` | Risk trace capture |
+| `workflows.risk.trace.maxOutputChars` | `2000` | Risk trace output cap |
+| `workflows.planner.model` | `powerful` | Planner agent model tier |
+| `workflows.planner.maxAgents` | `1` | Max concurrent planner agents |
+| `workflows.planner.trace.enabled` | `true` | Planner trace capture |
+| `workflows.planner.trace.maxOutputChars` | `4000` | Planner trace output cap |
+| `workflows.{role}.prompt` | `undefined` | Custom prompt file for role (relative to repo root) |
 | `timeouts.stall` | `600000` | Agent stall detection (ms) |
 | `timeouts.shutdown` | `60000` | Graceful shutdown timeout (ms) |
 | `timeouts.poll` | `2000` | Poll interval (ms) |
@@ -702,10 +675,6 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `proofOfLife.timeout` | `300000` | Proof-of-life response timeout (ms, default 5m) |
 | `cleanup.retention` | `43200000` | Prune sessions older than this (ms, default 12h) |
 | `cleanup.autoprune` | `true` | Run prune at start |
-| `prompts.action` | `undefined` | Custom prompt file for action agents (relative to repo root) |
-| `prompts.reviewer` | `undefined` | Custom prompt file for reviewer agents (relative to repo root) |
-| `prompts.planner` | `undefined` | Custom prompt file for planner agents (relative to repo root) |
-| `prompts.risk` | `undefined` | Custom prompt file for risk agents (relative to repo root) |
 | `tmux.session` | `loreli` | Tmux session name |
 | `tmux.capture` | `500` | Pane capture history lines |
 
@@ -758,6 +727,51 @@ backends:
 ```
 
 The `env` section is a flat string-to-string map. Non-string values and empty objects are silently discarded by schema validation.
+
+## Model Discovery
+
+At startup, `BackendRegistry.discover()` probes available backends for their supported models. This enables automatic tier classification without relying solely on static defaults that may become stale.
+
+### Resolution Chain
+
+Model aliases (`fast`, `balanced`, `powerful`) resolve through four layers:
+
+1. **Config override** — `backends.{name}.models.{alias}.{provider}` from `loreli.yml`. Always wins. Required for LiteLLM/proxy setups where model names differ from upstream.
+2. **Runtime discovery** — models discovered from backend CLIs at startup. Currently supported for `cursor-agent` via `--list-models`. Discovered models are classified into tiers by name-pattern heuristics.
+3. **Static defaults** — built-in values from `defaults.js`. When discovery data is available, static fallbacks are validated against the discovered list. Invalid IDs trigger a warning and fall back to the backend's default discovered model.
+4. **Pass-through** — exact model strings bypass resolution entirely.
+
+### Discovery by Backend
+
+| Backend | Method | Notes |
+|---------|--------|-------|
+| `cursor-agent` | `--list-models` CLI flag | Parseable output, classified into tiers per provider |
+| `claude` | N/A (stable aliases) | `haiku`/`sonnet`/`opus` auto-resolve to latest versions |
+| `codex` | N/A | Accepts any OpenAI model name directly |
+
+### Validation
+
+When discovery data is available, resolved model IDs are validated against the discovered model list. This catches stale defaults, typos, and models removed by providers. When validation fails, the backend's default model is used and a warning is logged.
+
+### LiteLLM / Proxy Override
+
+When backends route through a LiteLLM proxy or custom gateway, override model names in `loreli.yml`:
+
+```yaml
+backends:
+  claude:
+    env:
+      ANTHROPIC_BASE_URL: https://your-litellm.example.com/v1
+    models:
+      fast:
+        anthropic: litellm/haiku
+      balanced:
+        anthropic: litellm/sonnet
+      powerful:
+        anthropic: litellm/opus
+```
+
+Config overrides take precedence over both discovery and static defaults. See [packages/agent/README.md](../agent/README.md) for the full model resolution API reference.
 
 ## Tool Blocking
 

@@ -311,13 +311,15 @@ Death snapshots are cleaned up by `Storage.prune()` alongside other session data
 
 ## Agent Backends
 
-Loreli supports multiple agent backends. The `BackendRegistry` auto-discovers which are available at startup.
+Loreli supports multiple agent backends. The `BackendRegistry` auto-discovers which are available at startup, including available models for backends that support it (e.g. `cursor-agent --list-models`).
 
-| Backend | CLI Binary | Provider | Description |
-|---------|-----------|----------|-------------|
-| Claude | `claude` | Anthropic | Stays running in tmux, receives messages |
-| Cursor | `cursor-agent` | Multi-provider | Multi-provider via Cursor's model routing |
-| Codex | `codex` | OpenAI | Interactive CLI agent (--full-auto, --no-alt-screen, file-based prompts) |
+| Backend | CLI Binary | Provider | Model Discovery |
+|---------|-----------|----------|----------------|
+| Claude | `claude` | Anthropic | Stable aliases (`haiku`/`sonnet`/`opus`) |
+| Cursor | `cursor-agent` | Multi-provider | `--list-models` with auto tier classification |
+| Codex | `codex` | OpenAI | Static defaults (accepts any OpenAI model) |
+
+Model aliases (`fast`, `balanced`, `powerful`) resolve through: config override > runtime discovery > static defaults > pass-through. See [packages/agent/README.md](packages/agent/README.md) for the full resolution chain and LiteLLM/proxy override docs.
 
 Loreli derives review strategy from detected side capability at runtime:
 
@@ -345,7 +347,7 @@ pr:
     command: npm test      # default pre-PR command; blocks pr/create on failure
   selfReview:
     enabled: true          # default: pr/create requires preview + confirm=true
-model: balanced            # fast | balanced | powerful
+model: balanced            # fast | balanced | powerful (global fallback)
 labels:
   track: true              # enable provider/model label tracking
   extra: []                # additional labels applied to all loreli items
@@ -364,11 +366,30 @@ agents:
   disallowedTools:         # CLI tools denied in agent workspaces
     - gh
     - curl
-prompts:
-  action: .loreli/action.md   # custom prompt for action agents (relative to repo root)
-  reviewer: .loreli/review.md # custom prompt for reviewer agents
-  planner: .loreli/planner.md # custom prompt for planner agents
-  risk: .loreli/risk.md       # custom prompt for risk agents
+workflows:                 # per-role model, scaling, trace, prompt
+  action:
+    model: balanced
+    maxAgents: 3
+    # prompt: .loreli/action.md   # optional custom prompt per role
+  reviewer:
+    model: balanced
+    maxAgents: 2
+    trace:
+      enabled: true
+      maxOutputChars: 4000
+  risk:
+    model: fast
+    maxAgents: 3
+    skip: false
+    trace:
+      enabled: true
+      maxOutputChars: 2000
+  planner:
+    model: powerful
+    maxAgents: 1
+    trace:
+      enabled: true
+      maxOutputChars: 4000
 ```
 
 `pr.validation.command` and `pr.selfReview.enabled` harden PR creation quality gates and are enabled by default:
@@ -415,7 +436,7 @@ See [packages/config/README.md](packages/config/README.md#configurable-base-bran
 
 ## Custom Prompt Extensions
 
-Projects can inject custom instructions into agent prompts by setting `prompts.{role}` in `loreli.yml`. Each key maps to a role (`action`, `reviewer`, `planner`, `risk`) and the value is a file path relative to the repository root. Loreli reads the file from the target repo (via the GitHub API) once per session and prepends its content to the rendered prompt — after the built-in autonomous preamble, before the role-specific template.
+Projects can inject custom instructions into agent prompts by setting `workflows.{role}.prompt` in `loreli.yml`. Each role (`action`, `reviewer`, `planner`, `risk`) can have a `prompt` key whose value is a file path relative to the repository root. Loreli reads the file from the target repo (via the GitHub API) once per session and prepends its content to the rendered prompt — after the built-in autonomous preamble, before the role-specific template.
 
 This mechanism addresses a common need: different repositories have different coding standards, architectural constraints, or domain knowledge that agents should follow. Per-role prompts let you tailor instructions to each role — action agents might need coding standards and API constraints, while reviewers need quality gates and review checklists.
 
@@ -446,24 +467,28 @@ Create prompt files in your repository — for example under `.loreli/`:
 </review-standards>
 ```
 
-Then reference them in `loreli.yml`:
+Then reference them in `loreli.yml` under `workflows`:
 
 ```yaml
-prompts:
-  action: .loreli/action.md
-  reviewer: .loreli/review.md
-  planner: .loreli/planner.md
-  risk: .loreli/risk.md        # optional — omit roles that don't need custom prompts
+workflows:
+  action:
+    prompt: .loreli/action.md
+  reviewer:
+    prompt: .loreli/review.md
+  planner:
+    prompt: .loreli/planner.md
+  risk:
+    prompt: .loreli/risk.md    # optional — omit roles that don't need custom prompts
 ```
 
 After the next `start()`, each agent role receives only its own custom instructions at the top of its prompt, before the role-specific template content. Roles without a configured prompt file are unaffected.
 
 ### How It Works
 
-The custom prompt flows through the same rendering pipeline as the autonomous preamble — `Workflow.render()` and `Workflow.renderFrom()` resolve `prompts.{role}` from config and prepend the content automatically. The injection order is:
+The custom prompt flows through the same rendering pipeline as the autonomous preamble — `Workflow.render()` and `Workflow.renderFrom()` resolve `workflows.{role}.prompt` from config and prepend the content automatically. The injection order is:
 
 1. **Autonomous preamble** — built-in headless operation directives (always present)
-2. **Custom prompt** — role-specific project instructions from `prompts.{role}` (when configured)
+2. **Custom prompt** — role-specific project instructions from `workflows.{role}.prompt` (when configured)
 3. **Role template** — the action/planner/reviewer prompt
 
 The file is read once from GitHub when the first prompt for that role is rendered and cached for the remainder of the session. If the file is missing or unreadable, rendering continues normally without it — agents are never blocked by a missing custom prompt.

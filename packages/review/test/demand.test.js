@@ -177,13 +177,13 @@ describe('ReviewWorkflow', function reviewDemandSuite() {
       assert.equal(signal.deficit, 2, 'deficit = workload - supply');
     });
 
-    it('skips risk gate when skipRiskAssessment is true', async function skipRisk() {
+    it('skips risk gate when workflows.risk.skip is true', async function skipRisk() {
       const prs = [
         { number: 1, labels: [], head: 'a/1' },
         { number: 2, labels: [], head: 'a/2' }
       ];
       const wf = new ReviewWorkflow(
-        stubOrch([], { review: { skipRiskAssessment: true } }),
+        stubOrch([], { workflows: { risk: { skip: true } } }),
         stubHub(prs)
       );
       const signal = await wf.demand('owner/repo');

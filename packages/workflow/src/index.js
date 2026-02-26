@@ -138,22 +138,21 @@ export class Workflow {
   /**
    * Load the project-specific custom prompt for this workflow's role.
    *
-   * Resolves `prompts.{role}` from config (e.g. `prompts.action`,
-   * `prompts.reviewer`, `prompts.planner`), reads the file once from
-   * the target repo via the hub, and caches the result on this
-   * instance. Returns an empty string when the config key is unset,
-   * the hub is unavailable, or the file cannot be read — prompt
-   * rendering never fails due to a missing custom prompt.
+   * Resolves `workflows.{role}.prompt` from config, reads the file
+   * once from the target repo via the hub, and caches the result on
+   * this instance. Returns an empty string when the config key is
+   * unset, the hub is unavailable, or the file cannot be read —
+   * prompt rendering never fails due to a missing custom prompt.
    *
    * @param {object} [opts] - Options.
-   * @param {string} [opts.role] - Role to resolve `prompts.{role}` for.
+   * @param {string} [opts.role] - Role to resolve prompt for.
    * @returns {Promise<string>} Custom prompt text, or empty string.
    */
   async custom(opts = {}) {
     const role = opts.role ?? this.constructor.role;
     if (this._custom.has(role)) return this._custom.get(role) ?? '';
 
-    const path = this.orchestrator.cfg?.get?.(`prompts.${role}`);
+    const path = this.orchestrator.cfg?.get?.(`workflows.${role}.prompt`);
     if (!path || !this.hub?.read || !this.orchestrator.repo) {
       this._custom.set(role, null);
       return '';
@@ -175,8 +174,8 @@ export class Workflow {
    * Automatically injects the workflow's `role` into the template
    * variables so subclasses don't need to pass it explicitly.
    * Prepends the shared autonomous-mode preamble and any project-
-   * specific custom prompt from `prompts.{role}` so every agent
-   * prompt carries the headless operation directive and project rules.
+   * specific custom prompt from `workflows.{role}.prompt` so every
+   * agent prompt carries the headless operation directive and project rules.
    *
    * @param {object} vars - Mustache template variables.
    * @returns {Promise<string>} Rendered prompt text.
@@ -198,12 +197,12 @@ export class Workflow {
    * Used for cross-role rendering where one workflow needs another
    * role's prompt (e.g. review rendering the action prompt for forward).
    * Prepends the shared autonomous-mode preamble and any project-
-   * specific custom prompt from `prompts.{role}`.
+   * specific custom prompt from `workflows.{role}.prompt`.
    *
    * @param {string} path - Absolute path to a .md template file.
    * @param {object} vars - Mustache template variables.
    * @param {object} [opts] - Options.
-   * @param {string} [opts.role] - Role to resolve `prompts.{role}` for.
+   * @param {string} [opts.role] - Role to resolve prompt for.
    * @returns {Promise<string>} Rendered prompt text.
    */
   async renderFrom(path, vars, opts = {}) {

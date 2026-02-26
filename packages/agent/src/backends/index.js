@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { discover as discoverModels } from '../discover.js';
 
 /**
  * Map of built-in backends with their module paths and metadata.
@@ -25,6 +26,15 @@ export class BackendRegistry {
 
     /** @type {Map<string, {name: string, provider: string, binary: string}>} */
     this.discovered = new Map();
+
+    /**
+     * Runtime-discovered models per backend. Populated by
+     * {@link discover} after binary detection. Keyed by backend
+     * name; each value contains a flat model list and a tier map.
+     *
+     * @type {Map<string, {models: object[], tiers: object}>}
+     */
+    this.models = new Map();
 
     /**
      * Failure counts per backend. Used to detect degraded backends
@@ -58,9 +68,11 @@ export class BackendRegistry {
   }
 
   /**
-   * Discover available backends by checking for CLI binaries on PATH.
-   * Lazy-loads the actual backend class for each discovered binary so
-   * that create() can instantiate real agent instances.
+   * Discover available backends by checking for CLI binaries on PATH,
+   * then discover available models from backends that support it.
+   *
+   * Model discovery runs in parallel with backend class loading.
+   * Results are stored in {@link models} for use during resolution.
    *
    * @returns {Promise<void>}
    */
@@ -76,6 +88,8 @@ export class BackendRegistry {
         this.backends.set(name, { cls, provider: meta.provider, binary: meta.binary });
       }
     }
+
+    this.models = await discoverModels(this);
   }
 
   /**
@@ -348,23 +362,39 @@ export class BackendRegistry {
   /**
    * One-shot LLM call using the best available backend.
    *
-   * Picks the default backend via {@link defaultBackend}, calls its
-   * static `oneshot()` method, and returns the response. No agent
-   * lifecycle, no tmux, no workspace — just a subprocess that
-   * prints and exits.
+   * Prefers a backend with runtime-discovered models so the resolved
+   * model is guaranteed valid. Falls back to {@link defaultBackend}
+   * when no backend has discovery data.
    *
    * @param {string} prompt - Text prompt to send.
    * @param {object} [opts] - Options forwarded to the backend's oneshot().
    * @param {string} [opts.model='fast'] - Model alias or exact string.
    * @param {object} [opts.config] - Config instance for model resolution.
-   * @param {number} [opts.timeout=15000] - Max execution time in ms.
+   * @param {number} [opts.timeout=60000] - Max execution time in ms.
    * @returns {Promise<string>} LLM response text.
    */
   async oneshot(prompt, opts = {}) {
     await this.discover();
-    const name = this.defaultBackend();
+    const name = this._oneshotBackend();
     const info = this.backends.get(name);
-    return info.cls.oneshot(prompt, opts);
+    return info.cls.oneshot(prompt, { ...opts, discovered: this.models });
+  }
+
+  /**
+   * Select the best backend for oneshot calls.
+   *
+   * Prefers backends with discovered models — their model resolution
+   * is validated against real availability. Without this, oneshot
+   * defaults to claude whose static model IDs may not match the
+   * active proxy/LiteLLM configuration.
+   *
+   * @returns {string} Backend name.
+   */
+  _oneshotBackend() {
+    for (const [name] of this.models) {
+      if (this.backends.has(name)) return name;
+    }
+    return this.defaultBackend();
   }
 
   /**
@@ -379,7 +409,7 @@ export class BackendRegistry {
     const info = this.backends.get(name);
     if (!info) throw new Error(`Unknown backend: "${name}"`);
     if (!info.cls) throw new Error(`Backend "${name}" has no implementation class registered`);
-    const agent = new info.cls(opts);
+    const agent = new info.cls({ ...opts, discovered: this.models });
     agent.backend = name;
     return agent;
   }

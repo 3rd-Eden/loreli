@@ -1,27 +1,45 @@
 import { defaults } from 'loreli/config';
+import { validate as validateModel } from './discover.js';
+import { logger } from 'loreli/log';
+
+const log = logger('models');
 
 /**
  * Resolve a model alias to a concrete model identifier.
  *
  * Resolution order:
  *  1. Config layer: `config.get('backends.{backend}.models.{alias}.{provider}')`
- *  2. Built-in defaults: `defaults.backends[backend].models[alias][provider]`
- *  3. Pass-through: return the alias string unchanged (exact model IDs)
+ *  2. Discovery layer: runtime-discovered models classified into tiers
+ *  3. Built-in defaults: `defaults.backends[backend].models[alias][provider]`
+ *  4. Pass-through: return the alias string unchanged (exact model IDs)
+ *
+ * When discovery data is available, the resolved model is validated
+ * against the known model list. Invalid models trigger a warning and
+ * fall back to the backend's default discovered model.
  *
  * @param {string} alias - Alias ('fast', 'balanced', 'powerful') or exact model string.
  * @param {string} backend - Backend name ('claude', 'codex', 'cursor').
  * @param {string} provider - AI provider ('openai' | 'anthropic').
  * @param {object} [config] - Config instance with a `get()` method.
+ * @param {Map} [discovered] - Discovery cache from BackendRegistry.
  * @returns {string} Resolved model identifier.
  */
-export function resolve(alias, backend, provider, config) {
-  // Config layer: highest priority
+export function resolve(alias, backend, provider, config, discovered) {
   const fromConfig = config?.get?.(`backends.${backend}.models.${alias}.${provider}`);
   if (fromConfig) return fromConfig;
 
-  // Built-in defaults layer
+  const fromDiscovery = discovered?.get(backend)?.tiers?.[alias]?.[provider];
+  if (fromDiscovery) return fromDiscovery;
+
   const fallback = defaults.backends?.[backend]?.models?.[alias]?.[provider];
-  if (fallback) return fallback;
+  if (fallback) {
+    if (discovered && !validateModel(fallback, backend, discovered)) {
+      log.warn(`model "${fallback}" (${alias}/${backend}/${provider}) not found in discovered models — using backend default`);
+      const def = discovered.get(backend)?.models?.find(function isDefault(m) { return m.marker === 'default'; });
+      if (def) return def.id;
+    }
+    return fallback;
+  }
 
   // Pass-through for exact model strings
   return alias;

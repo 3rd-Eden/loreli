@@ -51,17 +51,8 @@ export default {
     maxRounds: 7,
     maxClaims: 3
   },
-  review: {
-    skipRiskAssessment: false
-  },
   scaling: {
     maxAgents: 8,
-    maxPerRole: {
-      action: 3,
-      reviewer: 2,
-      risk: 3,
-      planner: 1
-    },
     maxPerTick: 2,
     cooldown: ms('30s')
   },
@@ -104,12 +95,7 @@ export default {
   trace: {
     enabled: true,
     includeOutput: true,
-    maxOutputChars: 8000,
-    workflows: {
-      planner: { enabled: true, maxOutputChars: 4000 },
-      reviewer: { enabled: true, maxOutputChars: 4000 },
-      risk: { enabled: true, maxOutputChars: 2000 }
-    }
+    maxOutputChars: 8000
   },
   agents: {
     disallowedTools: ['gh', 'curl']
@@ -124,11 +110,27 @@ export default {
     retention: ms('12h'),
     autoprune: true
   },
-  prompts: {
-    action: undefined,
-    reviewer: undefined,
-    planner: undefined,
-    risk: undefined
+  workflows: {
+    action: {
+      model: 'balanced',
+      maxAgents: 3
+    },
+    reviewer: {
+      model: 'balanced',
+      maxAgents: 2,
+      trace: { enabled: true, maxOutputChars: 4000 }
+    },
+    risk: {
+      model: 'fast',
+      maxAgents: 3,
+      skip: false,
+      trace: { enabled: true, maxOutputChars: 2000 }
+    },
+    planner: {
+      model: 'powerful',
+      maxAgents: 1,
+      trace: { enabled: true, maxOutputChars: 4000 }
+    }
   },
   feedback: {
     enabled: true,

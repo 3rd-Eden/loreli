@@ -70,6 +70,8 @@ Each role handoff drops information that was available to the preceding role:
 
 `packages/config/src/defaults.js` line 13 defines one global model: `model: 'balanced'`. The orchestrator's `enlist()` method (`packages/orchestrator/src/index.js` line 331) passes `model: this.cfg?.get?.('model')` to the factory for every agent regardless of role. The `add_agent` MCP tool accepts a model override, but the reactor's auto-spawn always uses the global value. There is no per-role model configuration. Planners, action agents, and reviewers all use the same model tier.
 
+**Addressed**: Per-role model selection is now supported via `workflows.{role}.model` (see R5).
+
 ### Fixed workflow order
 
 The reactor handler chain is registered at start in `packages/mcp/src/tools/start.js` (lines 238-269):
@@ -210,17 +212,31 @@ For the feedback loop, extend `forward()` to include file-level inline comments 
 
 ### R5: Per-role model config
 
-Extend `loreli.yml` schema:
+**Addressed** by the workflows consolidation. `loreli.yml` schema:
 
 ```yaml
 model: balanced               # Global fallback (existing)
-models:                        # Per-role overrides (new)
-  planner: fast
-  action: powerful
-  reviewer: balanced
+workflows:                    # Per-role config (new)
+  action:
+    model: balanced
+    maxAgents: 3
+  reviewer:
+    model: balanced
+    maxAgents: 2
+  risk:
+    model: fast
+    maxAgents: 3
+    skip: false
+  planner:
+    model: powerful
+    maxAgents: 1
 ```
 
-In `enlist()`, resolve model as: `config.get('models.' + role) ?? config.get('model')`.
+In `enlist()`:
+
+```js
+const model = this.cfg?.get?.(`workflows.${role}.model`) ?? this.cfg?.get?.('model');
+```
 
 ### R6: Handler enable/disable
 

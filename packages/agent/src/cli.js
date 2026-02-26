@@ -1,11 +1,8 @@
 import { execFile as execFileCb } from 'node:child_process';
-import { promisify } from 'node:util';
 import { Tmux } from 'loreli/tmux';
 import { Agent } from './base.js';
 import { inline } from './models.js';
 import { logger } from 'loreli/log';
-
-const execFile = promisify(execFileCb);
 
 const log = logger('agent');
 
@@ -57,19 +54,35 @@ export class CliAgent extends Agent {
    * Shared subprocess execution for all backend `oneshot()` methods.
    * Each backend calls this with its own binary, args, and env vars.
    *
+   * When `input` is provided it is written to the child's stdin and
+   * the stream is closed. CLI tools like `claude -p` and
+   * `cursor-agent -p` expect their prompt on stdin — passing it as
+   * a positional argument causes the process to block indefinitely
+   * waiting for piped input that never arrives.
+   *
    * @param {string} binary - CLI binary name (e.g. 'claude', 'codex').
    * @param {string[]} args - Command-line arguments.
    * @param {object} [vars] - Additional environment variables.
-   * @param {number} [timeout=30000] - Max execution time in ms.
+   * @param {number} [timeout=60000] - Max execution time in ms.
+   * @param {string} [input] - Text to write to stdin before closing.
    * @returns {Promise<string>} Trimmed stdout.
    */
-  static async _exec(binary, args, vars, timeout) {
-    const { stdout } = await execFile(binary, args, {
-      env: { ...process.env, ...vars },
-      timeout: timeout ?? 30000,
-      maxBuffer: 1024 * 1024
+  static _exec(binary, args, vars, timeout, input) {
+    return new Promise(function run(resolve, reject) {
+      const child = execFileCb(binary, args, {
+        env: { ...process.env, ...vars },
+        timeout: timeout ?? 60000,
+        maxBuffer: 1024 * 1024
+      }, function done(err, stdout) {
+        if (err) return reject(err);
+        resolve(stdout.trim());
+      });
+
+      if (input != null) {
+        child.stdin.write(input);
+        child.stdin.end();
+      }
     });
-    return stdout.trim();
   }
 
   /**

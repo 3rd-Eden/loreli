@@ -121,7 +121,7 @@ describe('ReviewWorkflow', function reviewScanSuite() {
       const orch = stubOrch([
         { identity: { name: 'act-0', provider: 'openai' }, role: 'action', state: 'working' },
         { identity: { name: 'rev-0', provider: 'anthropic' }, role: 'reviewer', state: 'working' }
-      ], { review: { skipRiskAssessment: true } });
+      ], { workflows: { risk: { skip: true } } });
 
       orch.identityRegistry.pair = function pair(identity, candidates) {
         if (!candidates.length) return null;

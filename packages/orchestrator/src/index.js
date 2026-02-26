@@ -650,7 +650,7 @@ export class Orchestrator extends EventEmitter {
 
     const agent = await this.factory.create(provider, role, {
       theme,
-      model: this.cfg?.get?.('model'),
+      model: this.cfg?.get?.(`workflows.${role}.model`) ?? this.cfg?.get?.('model'),
       config: this.cfg,
       context,
       taken: this.takenNames,
@@ -890,7 +890,6 @@ export class Orchestrator extends EventEmitter {
     if (!this.workflows.size) return [];
 
     const maxAgents = this.cfg?.get?.('scaling.maxAgents') ?? 8;
-    const maxPerRole = this.cfg?.get?.('scaling.maxPerRole') ?? {};
     const maxPerTick = this.cfg?.get?.('scaling.maxPerTick') ?? 2;
     const cooldown = this.cfg?.get?.('scaling.cooldown') ?? 30000;
 
@@ -934,7 +933,7 @@ export class Orchestrator extends EventEmitter {
       if (signal.deficit <= 0) continue;
 
       const { role } = signal;
-      const roleCap = maxPerRole[role] ?? Infinity;
+      const roleCap = this.cfg?.get?.(`workflows.${role}.maxAgents`) ?? Infinity;
       const current = [...this.agents.values()]
         .filter(function liveRole(a) { return a.role === role && a.state !== 'dormant'; }).length;
 
