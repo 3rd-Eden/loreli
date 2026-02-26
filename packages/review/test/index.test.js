@@ -510,6 +510,44 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
     });
 
+    it('escalates PRs with loreli:risk-unassessed label to HITL', async function scanEscalatesUnassessed(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      const hub = claimAware({
+        pulls: async () => [{
+          number: 42,
+          head: `${action.identity.name}/issue-1`,
+          base: 'main', title: 'Test PR', body: '',
+          labels: [{ name: 'loreli:risk-unassessed' }]
+        }],
+        files: async () => []
+      });
+
+      const riskConfig = new Config();
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: riskConfig
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      const dispatched = await workflow.scan('owner/repo');
+
+      assert.equal(dispatched.length, 0,
+        'scan() must not dispatch reviewer for unassessed PRs');
+      assert.ok(workflow._completed.has(42),
+        'unassessed PRs should be added to _completed after HITL escalation');
+
+      await orch.kill(action.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
     it('attaches risk context for medium-risk PRs', async function scanAttachesMediumContext(t) {
       if (await skipWithoutBackends(t, backends)) return;
 

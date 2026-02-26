@@ -42,12 +42,18 @@ const EMPTY_SCHEMA = { type: 'object', properties: {} };
  * start_work. Exposing those tools leads to confused agents calling
  * them, which destroys workspaces and starts duplicate reactor loops.
  *
- * `start` is included so agents that call it receive a no-op response
- * ("already configured") instead of an error.
+ * `start` was previously included so agents would receive a no-op
+ * response ("already configured") instead of an error. However, when
+ * agent hydration fails or env vars are missing, the no-op guard
+ * (`ctx.sessionId && ctx.agentName`) doesn't fire and the call falls
+ * through to the real implementation — which reaps the tmux session,
+ * killing every running agent. Observed in E2E: a Cursor Agent called
+ * `start` on its own repo, destroying the session it was living in.
+ * Safer to block it entirely and return a clean "not available" error.
  *
  * @type {Set<string>}
  */
-const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment', 'context', 'start']);
+const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment', 'context']);
 
 /**
  * Loreli MCP server for agentic team orchestration.
@@ -530,11 +536,18 @@ export class Loreli {
     // stub would treat every pane in the session as orphaned and kill
     // all sibling agents. Only the host process owns the real registry.
     const self = this;
-    async function gracefulExit() {
+
+    /**
+     * @param {'SIGINT'|'SIGTERM'|'transport-close'} reason - What triggered shutdown.
+     */
+    async function gracefulExit(reason) {
       if (self.ctx?.agentName) {
+        log.info(`agent ${self.ctx.agentName} MCP server exiting (${reason})`);
         process.exit(0);
         return;
       }
+
+      log.info(`host MCP server exiting (${reason})`);
 
       self.ctx?.orchestrator?.unwatch?.();
       self.ctx?.orchestrator?.stopMonitor?.();
@@ -560,16 +573,25 @@ export class Loreli {
       process.exit(0);
     }
 
-    process.on('SIGINT', gracefulExit);
-    process.on('SIGTERM', gracefulExit);
+    process.on('SIGINT', function onSigint() { gracefulExit('SIGINT'); });
+    process.on('SIGTERM', function onSigterm() { gracefulExit('SIGTERM'); });
 
     log.info('loreli MCP server starting');
+
+    transport.onerror = function onTransportError(err) {
+      log.error(`MCP transport error: ${err?.message ?? err}`);
+    };
+
     await this.server.connect(transport);
+
+    this.server.onerror = function onServerError(err) {
+      log.error(`MCP server error: ${err?.message ?? err}`);
+    };
 
     // Transport disconnect (client closed pipe, host exited) bypasses
     // process signals entirely. Wire the SDK's onclose so cleanup runs
     // regardless of how the connection ends.
-    this.server.onclose = gracefulExit;
+    this.server.onclose = function onTransportClose() { gracefulExit('transport-close'); };
 
     log.info('loreli MCP server connected');
 

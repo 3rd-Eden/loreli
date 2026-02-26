@@ -246,7 +246,7 @@ export class ReviewWorkflow extends Workflow {
       if (!skipRisk) {
         const hasRiskLabel = pr.labels?.some(function isRisk(l) {
           const name = l.name ?? l;
-          return name.endsWith('-risk') && name.startsWith('loreli:');
+          return (name.endsWith('-risk') || name === 'loreli:risk-unassessed') && name.startsWith('loreli:');
         });
         if (!hasRiskLabel) continue;
 
@@ -254,6 +254,11 @@ export class ReviewWorkflow extends Workflow {
           return (l.name ?? l) === 'loreli:critical-risk';
         });
         if (isCritical) continue;
+
+        const isUnassessed = pr.labels?.some(function isUn(l) {
+          return (l.name ?? l) === 'loreli:risk-unassessed';
+        });
+        if (isUnassessed) continue;
       }
 
       // Collect action providers from PR labels so scale() can spawn
@@ -629,13 +634,14 @@ export class ReviewWorkflow extends Workflow {
         ?? 'unknown';
 
       // Label gate: only dispatch reviewer for PRs that have been
-      // risk-assessed (carry a loreli:*-risk label), or when risk
-      // assessment is disabled. RiskWorkflow runs first in the
-      // reactor chain and applies labels before this handler fires.
+      // risk-assessed (carry a loreli:*-risk label) or flagged as
+      // unassessed, or when risk assessment is disabled. RiskWorkflow
+      // runs first in the reactor chain and applies labels before
+      // this handler fires.
       if (!skipRisk) {
         const hasRiskLabel = pr.labels?.some(function isRisk(l) {
           const name = l.name ?? l;
-          return name.endsWith('-risk') && name.startsWith('loreli:');
+          return (name.endsWith('-risk') || name === 'loreli:risk-unassessed') && name.startsWith('loreli:');
         });
         if (!hasRiskLabel) continue;
 
@@ -652,6 +658,23 @@ export class ReviewWorkflow extends Workflow {
           }
           this._completed.set(pr.number, Date.now());
           log.info(`scan: PR #${pr.number} escalated to HITL — risk verdict CRITICAL`);
+          continue;
+        }
+
+        // Unassessed PRs (risk agent crashed, timed out, or failed to
+        // dispatch) carry risk-unassessed and must escalate to HITL.
+        // Fail-safe: never let unassessed changes through to automated review.
+        const isUnassessed = pr.labels?.some(function isUn(l) {
+          return (l.name ?? l) === 'loreli:risk-unassessed';
+        });
+        if (isUnassessed) {
+          try {
+            await this.hitl(repo, pr.number);
+          } catch (err) {
+            log.warn(`scan: HITL failed for unassessed PR #${pr.number}: ${err.message}`);
+          }
+          this._completed.set(pr.number, Date.now());
+          log.info(`scan: PR #${pr.number} escalated to HITL — risk assessment failed`);
           continue;
         }
       }

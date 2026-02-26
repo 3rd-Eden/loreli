@@ -33,6 +33,15 @@ export class BackendRegistry {
      * @type {Map<string, {count: number, first: number, last: number}>}
      */
     this._failures = new Map();
+
+    /**
+     * Warning counts per backend. Tracks transient issues (dialogs,
+     * prompts) that were successfully remediated. Only promotes to a
+     * failure after reaching the warning threshold.
+     *
+     * @type {Map<string, {count: number, first: number, last: number}>}
+     */
+    this._warnings = new Map();
   }
 
   /**
@@ -151,6 +160,27 @@ export class BackendRegistry {
   }
 
   /**
+   * Record a transient warning for a backend. Warnings track
+   * recoverable issues (dialogs dismissed, prompts answered) that
+   * don't indicate a systemic failure. After 3 warnings within the
+   * degradation window, promotes to a full failure.
+   *
+   * @param {string} name - Backend name (e.g. 'codex', 'claude').
+   */
+  recordWarning(name) {
+    const entry = this._warnings.get(name) ?? { count: 0, first: 0, last: 0 };
+    entry.count++;
+    if (!entry.first) entry.first = Date.now();
+    entry.last = Date.now();
+    this._warnings.set(name, entry);
+
+    if (entry.count >= 3) {
+      this.recordFailure(name);
+      this.recordFailure(name);
+    }
+  }
+
+  /**
    * Clear failure history for a backend. Called when a backend
    * successfully completes work, proving it has recovered.
    *
@@ -158,6 +188,26 @@ export class BackendRegistry {
    */
   clearFailures(name) {
     this._failures.delete(name);
+    this._warnings.delete(name);
+  }
+
+  /**
+   * Detect known blocking patterns in agent pane output using the
+   * backend's static diagnose() method.
+   *
+   * Each backend knows its own CLI's quirks — update dialogs, trust
+   * prompts, selection menus. This method delegates to the correct
+   * backend based on name, providing a regex-based fallback when LLM
+   * classification is unavailable.
+   *
+   * @param {string} name - Backend name (e.g. 'codex', 'claude').
+   * @param {string} output - Captured pane content.
+   * @returns {{category: string, reasoning: string}|null} Diagnosis, or null.
+   */
+  diagnose(name, output) {
+    const info = this.backends.get(name);
+    if (!info?.cls?.diagnose) return null;
+    return info.cls.diagnose(output);
   }
 
   /**

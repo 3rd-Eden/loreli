@@ -39,6 +39,40 @@ const READY_TIMEOUT = 60000;
  */
 export class CodexBackend extends CliAgent {
   /**
+   * Regex patterns that identify known Codex CLI blocking dialogs.
+   * Matched against pane output by diagnose() for rapid-death
+   * remediation and stall monitor fallback.
+   *
+   * @type {Array<{pattern: RegExp, category: string, reasoning: string}>}
+   */
+  static patterns = [
+    {
+      pattern: /update available!.*\n.*press enter to continue/is,
+      category: 'option_dialog',
+      reasoning: 'Codex CLI showing update-available dialog requiring Enter to dismiss'
+    },
+    {
+      pattern: /press enter to continue/i,
+      category: 'option_dialog',
+      reasoning: 'Codex CLI waiting for Enter keypress to continue'
+    }
+  ];
+
+  /**
+   * Detect known Codex CLI blocking patterns in pane output.
+   *
+   * @param {string} output - Captured pane content.
+   * @returns {{category: string, reasoning: string}|null} Diagnosis, or null if unrecognized.
+   */
+  static diagnose(output) {
+    if (!output) return null;
+    for (const { pattern, category, reasoning } of CodexBackend.patterns) {
+      if (pattern.test(output)) return { category, reasoning };
+    }
+    return null;
+  }
+
+  /**
    * Return the scaffold descriptor for Codex workspaces.
    *
    * Codex uses TOML config with `env_vars` forwarding for

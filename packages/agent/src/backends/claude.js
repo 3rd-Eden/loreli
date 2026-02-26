@@ -39,6 +39,33 @@ const READY_TIMEOUT = 60000;
  */
 export class ClaudeBackend extends CliAgent {
   /**
+   * Regex patterns that identify known Claude CLI blocking dialogs.
+   *
+   * @type {Array<{pattern: RegExp, category: string, reasoning: string}>}
+   */
+  static patterns = [
+    {
+      pattern: /yes,\s*i\s+accept/i,
+      category: 'option_dialog',
+      reasoning: 'Claude CLI showing bypass-permissions dialog requiring selection'
+    }
+  ];
+
+  /**
+   * Detect known Claude CLI blocking patterns in pane output.
+   *
+   * @param {string} output - Captured pane content.
+   * @returns {{category: string, reasoning: string}|null} Diagnosis, or null if unrecognized.
+   */
+  static diagnose(output) {
+    if (!output) return null;
+    for (const { pattern, category, reasoning } of ClaudeBackend.patterns) {
+      if (pattern.test(output)) return { category, reasoning };
+    }
+    return null;
+  }
+
+  /**
    * Return the scaffold descriptor for Claude Code workspaces.
    *
    * Claude uses `${GITHUB_TOKEN}` interpolation in `.mcp.json` —

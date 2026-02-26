@@ -274,13 +274,48 @@ export class Orchestrator extends EventEmitter {
               }
             }
 
-            const category = diagnosis?.category;
+            // When LLM classify fails, fall back to backend-specific
+            // regex detection. Each backend knows its CLI's dialog patterns.
+            let category = diagnosis?.category;
+            if (!category && alive && output) {
+              const fallback = registry?.diagnose?.(backend, output);
+              if (fallback) {
+                category = fallback.category;
+                diagnosis = fallback;
+                log.info(`rapid-death fallback diagnose ${name}: ${category} — ${fallback.reasoning}`);
+              }
+            }
 
             if (!alive) {
               log.warn(`rapid death: ${name} died within ${self.rapidDeathDelay}ms of spawn (${category ?? 'unknown'}) — marking ${backend} degraded`);
               registry?.recordFailure(backend);
               try { await self.kill(name); } catch { /* already dead */ }
               self.emit('rapid-death', { name, backend, diagnosis });
+              return;
+            }
+
+            // Alive with recoverable dialog — send the appropriate
+            // input to dismiss it. Record a soft warning instead of a
+            // hard failure so the backend isn't blacklisted for a
+            // transient issue. Repeated warnings promote to failure.
+            if (category === 'option_dialog') {
+              log.info(`rapid-death remediation: ${name} has option dialog — sending Enter`);
+              try {
+                const tmux = new Tmux();
+                await tmux.keys(agent.paneId, 'Enter');
+              } catch (err) { log.debug(`rapid-death: keys failed for ${name}: ${err.message}`); }
+              registry?.recordWarning?.(backend);
+              self.emit('rapid-death', { name, backend, reason: 'remediated', diagnosis });
+              return;
+            }
+
+            if (category === 'waiting_for_input') {
+              log.info(`rapid-death remediation: ${name} waiting for input — sending continuation`);
+              try {
+                await agent.send('Please continue working or report your status.');
+              } catch (err) { log.debug(`rapid-death: send failed for ${name}: ${err.message}`); }
+              registry?.recordWarning?.(backend);
+              self.emit('rapid-death', { name, backend, reason: 'remediated', diagnosis });
               return;
             }
 

@@ -220,7 +220,7 @@ describe('Orchestrator', function rapidDeathSuite() {
 
     it('detects stuck-alive agent with budget_exceeded error in pane', async function stuckAlive() {
       const config = new Config();
-      config.merge({ timeouts: { rapidDeath: 50 } });
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 200 } });
 
       const backends = new BackendRegistry();
       backends.backends.set('claude', { cls: null, provider: 'anthropic' });
@@ -243,7 +243,7 @@ describe('Orchestrator', function rapidDeathSuite() {
       const agent = stuckAgent('megatron-0', 'claude', pane);
       await orch.spawn(agent);
 
-      await new Promise(function wait(r) { setTimeout(r, 150); });
+      await new Promise(function wait(r) { setTimeout(r, 500); });
 
       assert.equal(backends._failures.get('claude')?.count, 1,
         'should record failure for stuck-alive agent with budget error');
@@ -253,7 +253,7 @@ describe('Orchestrator', function rapidDeathSuite() {
 
     it('detects stuck-alive agent with rate limit error', async function stuckRateLimit() {
       const config = new Config();
-      config.merge({ timeouts: { rapidDeath: 50 } });
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 200 } });
 
       const backends = new BackendRegistry();
       backends.backends.set('claude', { cls: null, provider: 'anthropic' });
@@ -270,7 +270,7 @@ describe('Orchestrator', function rapidDeathSuite() {
       const agent = stuckAgent('megatron-0', 'claude', 'ERROR: rate limit exceeded for model');
       await orch.spawn(agent);
 
-      await new Promise(function wait(r) { setTimeout(r, 150); });
+      await new Promise(function wait(r) { setTimeout(r, 500); });
 
       assert.equal(backends._failures.get('claude')?.count, 1,
         'should record failure for rate-limited agent');
@@ -278,7 +278,7 @@ describe('Orchestrator', function rapidDeathSuite() {
 
     it('detects stuck-alive codex usage-limit prompt as fatal', async function stuckUsageLimitPrompt() {
       const config = new Config();
-      config.merge({ timeouts: { rapidDeath: 50 } });
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 200 } });
 
       const backends = new BackendRegistry();
       backends.backends.set('codex', { cls: null, provider: 'openai' });
@@ -300,7 +300,7 @@ describe('Orchestrator', function rapidDeathSuite() {
       const agent = stuckAgent('jazz-0', 'codex', pane);
       await orch.spawn(agent);
 
-      await new Promise(function wait(r) { setTimeout(r, 150); });
+      await new Promise(function wait(r) { setTimeout(r, 500); });
 
       assert.equal(backends._failures.get('codex')?.count, 1,
         'should record failure for codex usage-limit prompts');
@@ -357,6 +357,78 @@ describe('Orchestrator', function rapidDeathSuite() {
 
       assert.equal(backends._failures.size, 0,
         'should not fail when agent has no capture method');
+    });
+
+    it('falls back to backend diagnose() and remediates option_dialog with Enter', async function fallbackRemediation() {
+      const { CodexBackend } = await import('../../agent/src/backends/codex.js');
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 200 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: CodexBackend, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const keysSent = [];
+      const events = [];
+      orch.on('rapid-death', function capture(evt) { events.push(evt); });
+
+      const pane = '  ✨ Update available! 0.104.0 -> 0.105.0\n\n  Press enter to continue';
+      let state = 'idle';
+      const agent = {
+        identity: { name: 'jazz-0', provider: 'openai' },
+        role: 'risk',
+        backend: 'codex',
+        cwd: '/tmp',
+        paneId: '%99',
+        get state() { return state; },
+        async alive() { return true; },
+        async capture() { return pane; },
+        async spawn() { state = 'spawned'; },
+        async stop() { state = 'dormant'; },
+        canTransition(target) {
+          const transitions = {
+            idle: ['spawned', 'dormant'],
+            spawned: ['working', 'dormant'],
+            working: ['dormant'],
+            dormant: ['spawned']
+          };
+          return transitions[state]?.includes(target) ?? false;
+        },
+        transition(target) { state = target; }
+      };
+
+      const { Tmux } = await import('loreli/tmux');
+      const origKeys = Tmux.prototype.keys;
+      Tmux.prototype.keys = async function patchedKeys(paneId, key) { keysSent.push({ paneId, key }); };
+
+      try {
+        await orch.spawn(agent);
+
+        // classify timeout (200ms) + rapid-death delay (50ms) + slack
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        assert.ok(keysSent.length > 0,
+          'should fall back to backend diagnose() and send Enter');
+        assert.equal(keysSent[0].key, 'Enter');
+        assert.equal(backends._failures.size, 0,
+          'should NOT record hard failure for remediated dialog');
+        assert.ok(backends._warnings.get('codex')?.count >= 1,
+          'should record a soft warning');
+        assert.equal(events.length, 1, 'should emit rapid-death event');
+        assert.equal(events[0].reason, 'remediated');
+        assert.equal(events[0].name, 'jazz-0');
+        assert.equal(events[0].backend, 'codex');
+      } finally {
+        Tmux.prototype.keys = origKeys;
+      }
     });
 
     it('skips check when agent has no backend property', async function noBackend() {

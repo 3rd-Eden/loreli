@@ -27,6 +27,7 @@ const CLOSES_RE = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/i;
  * - `loreli:low-risk` — PR cleared for normal review
  * - `loreli:medium-risk` — PR cleared with risk context warning
  * - `loreli:critical-risk` — PR escalated to HITL, no reviewer dispatched
+ * - `loreli:risk-unassessed` — assessment failed; escalated to HITL (fail-safe)
  *
  * @extends Workflow
  */
@@ -73,7 +74,7 @@ export class RiskWorkflow extends Workflow {
 
       const hasRiskLabel = pr.labels?.some(function isRisk(l) {
         const name = l.name ?? l;
-        return name.endsWith('-risk') && name.startsWith('loreli:');
+        return (name.endsWith('-risk') || name === 'loreli:risk-unassessed') && name.startsWith('loreli:');
       });
       if (hasRiskLabel) continue;
 
@@ -127,7 +128,7 @@ export class RiskWorkflow extends Workflow {
 
       const hasRiskLabel = pr.labels?.some(function isRisk(l) {
         const name = l.name ?? l;
-        return name.endsWith('-risk') && name.startsWith('loreli:');
+        return (name.endsWith('-risk') || name === 'loreli:risk-unassessed') && name.startsWith('loreli:');
       });
       if (hasRiskLabel) {
         this._assessed.add(pr.number);
@@ -219,9 +220,10 @@ export class RiskWorkflow extends Workflow {
       if (this._assessed.has(pr.number)) continue;
 
       // Skip PRs that already have a risk label (from a previous assessment)
+      // or a risk-unassessed label (from a failed assessment)
       const hasRiskLabel = pr.labels?.some(function isRisk(l) {
         const name = l.name ?? l;
-        return name.endsWith('-risk') && name.startsWith('loreli:');
+        return (name.endsWith('-risk') || name === 'loreli:risk-unassessed') && name.startsWith('loreli:');
       });
       if (hasRiskLabel) continue;
 
@@ -281,6 +283,21 @@ export class RiskWorkflow extends Workflow {
           pr: pr.number
         });
 
+        const mapped = files.map(function fmt(f) {
+          return {
+            filename: f.filename,
+            status: f.status,
+            additions: f.additions ?? 0,
+            deletions: f.deletions ?? 0
+          };
+        });
+
+        const stats = {
+          total: mapped.length,
+          additions: mapped.reduce(function sum(s, f) { return s + f.additions; }, 0),
+          deletions: mapped.reduce(function sum(s, f) { return s + f.deletions; }, 0)
+        };
+
         const prompt = await this.render({
           objective: obj,
           issue: issueBody,
@@ -290,14 +307,8 @@ export class RiskWorkflow extends Workflow {
           base: pr.base,
           author: agent.identity.name,
           authorProvider: agent.identity.provider,
-          files: files.map(function fmt(f) {
-            return {
-              filename: f.filename,
-              status: f.status,
-              additions: f.additions ?? 0,
-              deletions: f.deletions ?? 0
-            };
-          }),
+          files: mapped,
+          stats,
           diff
         });
 
@@ -313,13 +324,14 @@ export class RiskWorkflow extends Workflow {
         log.warn(`assess: dispatch failed for PR #${pr.number}: ${err.message}`);
         try { await this.orchestrator.kill(riskAgent.identity.name); } catch { /* best-effort */ }
 
-        // Apply fallback low-risk label so review's label gate passes
+        // Fail-safe: unassessed PRs must not pass as low-risk.
+        // The risk-unassessed label routes to HITL in ReviewWorkflow.scan().
         try {
-          const label = 'loreli:low-risk';
-          await this.hub.ensure(repo, [{ name: label, color: '0e8a16', description: 'Risk: LOW' }]);
+          const label = 'loreli:risk-unassessed';
+          await this.hub.ensure(repo, [{ name: label, color: 'e11d48', description: 'Risk: assessment failed — requires human review' }]);
           await this.hub.label(repo, pr.number, [label]);
-          log.info(`assess: applied fallback ${label} to PR #${pr.number}`);
-        } catch { /* best-effort — review may still proceed on next scan */ }
+          log.info(`assess: applied fail-safe ${label} to PR #${pr.number}`);
+        } catch { /* best-effort */ }
 
         this._assessed.add(pr.number);
       }
@@ -352,22 +364,22 @@ export class RiskWorkflow extends Workflow {
     for (const [prNum, tracking] of this._assessing) {
       const elapsed = now - tracking.dispatchedAt;
 
-      // Stall timeout — risk agent didn't respond. Apply a fallback
-      // low-risk label so ReviewWorkflow.scan() can proceed — without
-      // a label the PR stays gated indefinitely.
+      // Stall timeout — risk agent didn't respond. Fail-safe: apply
+      // risk-unassessed label so ReviewWorkflow escalates to HITL
+      // instead of silently passing as low-risk.
       if (elapsed > stallTimeout) {
-        log.warn(`verdict: risk assessment timed out for PR #${prNum} — applying low-risk fallback`);
+        log.warn(`verdict: risk assessment timed out for PR #${prNum} — applying fail-safe label`);
         this._assessing.delete(prNum);
         this._assessed.add(prNum);
         try { await this.orchestrator.kill(tracking.riskAgent); } catch { /* best-effort */ }
 
         try {
-          const label = 'loreli:low-risk';
-          await this.hub.ensure(repo, [{ name: label, color: '0e8a16', description: 'Risk: LOW' }]);
+          const label = 'loreli:risk-unassessed';
+          await this.hub.ensure(repo, [{ name: label, color: 'e11d48', description: 'Risk: assessment failed — requires human review' }]);
           await this.hub.label(repo, prNum, [label]);
-          log.info(`verdict: applied fallback ${label} to PR #${prNum}`);
+          log.info(`verdict: applied fail-safe ${label} to PR #${prNum}`);
         } catch (err) {
-          log.warn(`verdict: failed to apply fallback label to PR #${prNum}: ${err.message}`);
+          log.warn(`verdict: failed to apply fail-safe label to PR #${prNum}: ${err.message}`);
         }
 
         results.push({ pr: prNum, level: 'TIMEOUT' });
@@ -411,16 +423,15 @@ export class RiskWorkflow extends Workflow {
         this._assessing.delete(prNum);
         this._assessed.add(prNum);
 
-        // Apply fallback low-risk label so ReviewWorkflow's label gate
-        // can proceed. Without this, the PR enters a dead zone: assessed
-        // in memory but unlabeled on GitHub, permanently skipped by scan().
+        // Fail-safe: unassessed PRs must not pass as low-risk.
+        // The risk-unassessed label routes to HITL in ReviewWorkflow.scan().
         try {
-          const label = 'loreli:low-risk';
-          await this.hub.ensure(repo, [{ name: label, color: '0e8a16', description: 'Risk: LOW' }]);
+          const label = 'loreli:risk-unassessed';
+          await this.hub.ensure(repo, [{ name: label, color: 'e11d48', description: 'Risk: assessment failed — requires human review' }]);
           await this.hub.label(repo, prNum, [label]);
-          log.info(`reap: applied fallback ${label} to PR #${prNum}`);
+          log.info(`reap: applied fail-safe ${label} to PR #${prNum}`);
         } catch (err) {
-          log.warn(`reap: failed to apply fallback label to PR #${prNum}: ${err.message}`);
+          log.warn(`reap: failed to apply fail-safe label to PR #${prNum}: ${err.message}`);
         }
       }
     }

@@ -59,6 +59,20 @@ const TRUST_SETTLE = 2000;
  */
 export class CursorBackend extends CliAgent {
   /**
+   * Detect known Cursor Agent CLI blocking patterns in pane output.
+   *
+   * Cursor Agent has no known blocking dialogs — trust approval is
+   * handled proactively in _navigate() via Enter keypress, and
+   * --force auto-approves tool usage.
+   *
+   * @param {string} _output - Captured pane content (unused).
+   * @returns {null} Always null.
+   */
+  static diagnose(_output) {
+    return null;
+  }
+
+  /**
    * Return the scaffold descriptor for Cursor Agent workspaces.
    *
    * Token propagation relies on process env inheritance and the

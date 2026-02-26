@@ -8,9 +8,10 @@
  */
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import Mustache from 'mustache';
 import { RiskWorkflow } from '../src/index.js';
 import { Orchestrator } from 'loreli/orchestrator';
 import { Registry } from 'loreli/identity';
@@ -86,6 +87,38 @@ describe('RiskWorkflow', { concurrency: 1 }, function riskSuite() {
 
     it('has static template pointing to risk.md', function hasTemplate() {
       assert.ok(RiskWorkflow.template.endsWith('risk.md'));
+    });
+
+    it('renders template with stats, files, and structural sections', async function rendersTemplate() {
+      const template = await readFile(RiskWorkflow.template, 'utf8');
+      const rendered = Mustache.render(template, {
+        objective: 'Add caching layer',
+        issue: 'Implement TTL-based caching for API responses',
+        number: 42,
+        title: 'feat: add caching',
+        head: 'agent-1/issue-5',
+        base: 'main',
+        author: 'agent-1',
+        authorProvider: 'openai',
+        stats: { total: 3, additions: 120, deletions: 5 },
+        files: [
+          { filename: 'src/cache.js', status: 'added', additions: 100, deletions: 0 },
+          { filename: 'test/cache.test.js', status: 'added', additions: 15, deletions: 0 },
+          { filename: 'README.md', status: 'modified', additions: 5, deletions: 5 }
+        ],
+        diff: '+ new cache code'
+      });
+
+      assert.ok(rendered.includes('3 files changed'), 'should render stats.total');
+      assert.ok(rendered.includes('+120'), 'should render stats.additions');
+      assert.ok(rendered.includes('Step 0'), 'should include evidence sufficiency step');
+      assert.ok(rendered.includes('Step 1'), 'should include categorize files step');
+      assert.ok(rendered.includes('Step 2'), 'should include evaluate criteria step');
+      assert.ok(rendered.includes('Test Coverage Gap'), 'should include test coverage gap criterion');
+      assert.ok(rendered.includes('Hard Escalation Triggers'), 'should include hard escalation triggers');
+      assert.ok(rendered.includes('Escalation Triggers Fired'), 'should include escalation triggers output section');
+      assert.ok(rendered.includes('src/cache.js'), 'should render file list');
+      assert.ok(rendered.includes('Add caching layer'), 'should render objective');
     });
 
     it('reactor returns assess, verdict, risk-reap handlers', function reactorHandlers() {
@@ -625,7 +658,7 @@ describe('RiskWorkflow', { concurrency: 1 }, function riskSuite() {
   // ── Reap ─────────────────────────────────────────────
 
   describe('#reap', function reapSuite() {
-    it('clears assessments and applies fallback label when risk agent is gone', async function reapClearsGone() {
+    it('clears assessments and applies risk-unassessed label when risk agent is gone', async function reapClearsGone() {
       const labeled = [];
       const ensured = [];
       const hub = {
@@ -645,7 +678,7 @@ describe('RiskWorkflow', { concurrency: 1 }, function riskSuite() {
       assert.ok(!workflow._assessing.has(42), 'PR should be cleared from _assessing');
       assert.ok(workflow._assessed.has(42), 'PR should be in _assessed so review proceeds');
       assert.equal(labeled.length, 1, 'should apply a label');
-      assert.deepEqual(labeled[0].labels, ['loreli:low-risk'], 'should apply low-risk fallback');
+      assert.deepEqual(labeled[0].labels, ['loreli:risk-unassessed'], 'should apply risk-unassessed fail-safe');
       assert.equal(labeled[0].number, 42, 'should label the correct PR');
       assert.equal(ensured.length, 1, 'should ensure the label exists');
     });
@@ -691,6 +724,112 @@ describe('RiskWorkflow', { concurrency: 1 }, function riskSuite() {
       assert.ok(!workflow._assessed.has(42), 'PR should not be marked assessed yet');
 
       await orch.kill(riskAgent.identity.name);
+    });
+
+    it('never applies low-risk label on reap', async function reapNeverLowRisk() {
+      const labeled = [];
+      const hub = {
+        ensure: async function ensure() {},
+        label: async function label(repo, number, labels) { labeled.push({ number, labels }); }
+      };
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new RiskWorkflow(orch, hub);
+      workflow._assessing.set(42, { riskAgent: 'dead-agent-0', dispatchedAt: Date.now() });
+
+      await workflow.reap('owner/repo');
+
+      for (const entry of labeled) {
+        assert.ok(
+          !entry.labels.includes('loreli:low-risk'),
+          'reap must never apply loreli:low-risk — fail-safe requires risk-unassessed'
+        );
+      }
+    });
+  });
+
+  // ── Fail-Safe Behavior ────────────────────────────────
+
+  describe('Fail-safe (no low-risk on failure)', function failSafeSuite() {
+    it('verdict timeout applies risk-unassessed, not low-risk', async function timeoutFailSafe(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const riskAgent = await createAgent(backends, registry, 'risk', 'anthropic');
+
+      const labeled = [];
+      const hub = {
+        comments: async () => [],
+        ensure: async function ensure() {},
+        label: async function label(repo, number, labels) { labeled.push({ number, labels }); }
+      };
+
+      const stallConfig = new Config();
+      stallConfig.merge({ timeouts: { stall: 200 } });
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: stallConfig
+      });
+
+      await orch.spawn(riskAgent);
+
+      const workflow = new RiskWorkflow(orch, hub);
+      workflow._assessing.set(42, { riskAgent: riskAgent.identity.name, dispatchedAt: Date.now() - 1000 });
+
+      await workflow.verdict('owner/repo');
+
+      assert.equal(labeled.length, 1, 'should apply exactly one label');
+      assert.deepEqual(labeled[0].labels, ['loreli:risk-unassessed'], 'timeout must apply risk-unassessed');
+
+      for (const entry of labeled) {
+        assert.ok(
+          !entry.labels.includes('loreli:low-risk'),
+          'timeout must never apply loreli:low-risk'
+        );
+      }
+    });
+
+    it('hydrate recognizes risk-unassessed as assessed', async function hydrateUnassessed() {
+      const hub = {
+        pulls: async () => [{
+          number: 42, head: 'agent/issue-1', labels: [{ name: 'loreli:risk-unassessed' }]
+        }]
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const workflow = new RiskWorkflow(orch, hub);
+      await workflow.hydrate('owner/repo');
+
+      assert.ok(workflow._assessed.has(42), 'PR with risk-unassessed label should be assessed');
+      assert.ok(!workflow._assessing.has(42), 'should not be in assessing');
+    });
+
+    it('demand excludes PRs with risk-unassessed label', async function demandUnassessed() {
+      const prs = [
+        { number: 1, labels: [], head: 'a/1' },
+        { number: 2, labels: [{ name: 'loreli:risk-unassessed' }], head: 'a/2' }
+      ];
+
+      const hub = {
+        pulls: async function pulls() { return prs; }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+      orch.cfg = config;
+
+      const workflow = new RiskWorkflow(orch, hub);
+      const signal = await workflow.demand('owner/repo');
+      assert.equal(signal.workload, 1, 'risk-unassessed PRs should not count as workload');
     });
   });
 });
