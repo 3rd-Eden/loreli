@@ -69,6 +69,24 @@ export class CodexBackend extends CliAgent {
     };
   }
   /**
+   * One-shot LLM call via `codex exec` (non-interactive mode).
+   *
+   * @param {string} prompt - Text prompt to send.
+   * @param {object} [opts] - Options.
+   * @param {string} [opts.model='fast'] - Model alias or exact string.
+   * @param {object} [opts.config] - Config instance for model resolution.
+   * @param {number} [opts.timeout=15000] - Max execution time in ms.
+   * @returns {Promise<string>} LLM response text.
+   */
+  static async oneshot(prompt, { model, config, timeout } = {}) {
+    const resolved = resolve(model ?? 'fast', 'codex', 'openai', config);
+    const vars = env('codex', config) ?? {};
+    return CliAgent._exec('codex', [
+      'exec', '--ephemeral', '--skip-git-repo-check', prompt, '-m', resolved
+    ], vars, timeout);
+  }
+
+  /**
    * @param {object} opts
    * @param {object} opts.identity - Agent identity.
    * @param {string} opts.role - Agent role.

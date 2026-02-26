@@ -495,12 +495,19 @@ export class PlannerWorkflow extends Workflow {
     for (const disc of needsRevision) {
       const full = await this.hub.discussion(repo, disc.number);
 
-      // ── Blocker detection via heuristic classification ──
       const refs = extractRefs(full.comments);
       if (refs.length) {
-        const classified = classifyRefs(full.comments, refs);
+        let classified;
+        try {
+          classified = await classifyRefs(full.comments, refs, {
+            backends: this.orchestrator.backendRegistry,
+            config: this.orchestrator.cfg
+          });
+        } catch (err) {
+          log.debug(`revise: blocker classification unavailable for #${disc.number}, skipping: ${err.message}`);
+        }
 
-        if (classified.blockers.length) {
+        if (classified?.blockers?.length) {
           // Verify classified blockers are actually open issues
           const open = [];
           for (const ref of classified.blockers) {
@@ -617,13 +624,13 @@ export class PlannerWorkflow extends Workflow {
     if (!this.categoryId) return { reviewer: null, discussions: 0 };
 
     // Clear stale in-flight entries when no productive reviewer exists.
-    // An active reviewer must be in a working state (spawned/running) —
+    // An active reviewer must be in a working state (spawned/working) —
     // dormant agents finished their work, dead agents crashed, and
     // stalled agents may never produce output.
     const reviewers = [...this.orchestrator.agents.values()]
       .filter(function isReviewer(a) { return a.role === 'reviewer'; });
-    const productive = reviewers.filter(function working(a) {
-      return a.state === 'spawned' || a.state === 'running';
+    const productive = reviewers.filter(function active(a) {
+      return a.state === 'spawned' || a.state === 'working';
     });
 
     if (!productive.length && this._inflight.size) {
@@ -661,7 +668,7 @@ export class PlannerWorkflow extends Workflow {
         const assignee = this._reviewerName
           ? this.orchestrator.agents.get(this._reviewerName)
           : null;
-        const alive = assignee && (assignee.state === 'spawned' || assignee.state === 'running' || assignee.state === 'working');
+        const alive = assignee && (assignee.state === 'spawned' || assignee.state === 'working');
         if (alive) {
           log.debug(`review: reviewer ${this._reviewerName} still working on #${this._reviewing} — waiting`);
           return { reviewer: null, discussions: 0 };

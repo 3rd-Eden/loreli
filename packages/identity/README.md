@@ -151,7 +151,7 @@ Autobots, roll out! — **optimus-0**
 
 | Agent | Model | Provider | Faction | Role | Version |
 |-------|-------|----------|---------|------|---------|
-| optimus-0 | gpt-4o | openai | autobots | action | loreli@0.0.0 |
+| optimus-0 | gpt-4o | openai | autobots | action | `loreli@0.0.0` |
 ```
 
 This is automatically appended by claim, signoff, and relay comments in the orchestration workflow.

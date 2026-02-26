@@ -227,6 +227,49 @@ describe('startup hydration', function startupHydration() {
     assert.ok(loreli.ctx.hub, 'ctx.hub should be created during agent hydration when GITHUB_TOKEN is set');
   });
 
+  it('hydration reads token from .git/loreli.env when GITHUB_TOKEN env is absent', async function hydratesFromEnvFile() {
+    if (!process.env.GITHUB_TOKEN) return;
+
+    const realToken = process.env.GITHUB_TOKEN;
+    const { mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+    const { mkdtemp: mkd } = await import('node:fs/promises');
+    const { tmpdir: tmp } = await import('node:os');
+
+    const storage = new Storage({ home: tmpDir });
+    await storage.init('hydrate-envfile-test');
+    await storage.save('hydrate-envfile-test', 'vegeta-0', {
+      identity: { name: 'vegeta-0', provider: 'openai', faction: 'decepticons', model: 'gpt-5', theme: 'transformers', instance: 0 },
+      role: 'action',
+      repo: 'owner/repo'
+    });
+
+    const fakeCwd = await mkd(join(tmp(), 'loreli-envfile-test-'));
+    mkdirSync(join(fakeCwd, '.git'), { recursive: true });
+    writeFileSync(join(fakeCwd, '.git', 'loreli.env'), `GITHUB_TOKEN=${realToken}\n`, { mode: 0o600 });
+
+    const origCwd = process.cwd();
+    const origToken = process.env.GITHUB_TOKEN;
+    try {
+      process.chdir(fakeCwd);
+      delete process.env.GITHUB_TOKEN;
+
+      process.env.LORELI_SESSION = 'hydrate-envfile-test';
+      process.env.LORELI_AGENT = 'vegeta-0';
+      process.env.LORELI_REPO = 'owner/repo';
+
+      const { Loreli } = await import('../src/index.js');
+      const loreli = new Loreli({ home: tmpDir });
+      await loreli.prepared;
+
+      assert.ok(loreli.ctx.hub,
+        'hub must be created from .git/loreli.env when process.env.GITHUB_TOKEN is absent — this is the cursor-agent token delivery path');
+    } finally {
+      process.chdir(origCwd);
+      process.env.GITHUB_TOKEN = origToken;
+      rmSync(fakeCwd, { recursive: true, force: true });
+    }
+  });
+
   it('does not hydrate when env vars are missing', async function noHydration() {
     delete process.env.LORELI_SESSION;
     delete process.env.LORELI_AGENT;

@@ -439,7 +439,7 @@ export class Identity {
    *
    * | Agent | Model | Provider | Faction | Role | Version |
    * |-------|-------|----------|---------|------|---------|
-   * | {name} | {displayModel} | {provider} | {faction} | {role} | loreli@{version} |
+   * | {name} | {displayModel} | {provider} | {faction} | {role} | `loreli@{version}` |
    * ```
    *
    * @param {string} role - The agent's current role.
@@ -460,7 +460,7 @@ export class Identity {
       '',
       '| Agent | Model | Provider | Faction | Role | Version |',
       '|-------|-------|----------|---------|------|---------|',
-      `| ${this.name} | ${model} | ${this.provider} | ${this.faction} | ${role} | loreli@${ver} |`
+      `| ${this.name} | ${model} | ${this.provider} | ${this.faction} | ${role} | \`loreli@${ver}\` |`
     ].join('\n');
   }
 }

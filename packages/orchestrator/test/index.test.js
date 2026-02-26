@@ -594,137 +594,321 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       orch.stopMonitor();
     });
 
-    it('tier 1: emits stall event with nudge severity', async function tier1Nudge(t) {
-      if (await skipWithoutBackends(t, backends)) return;
-
-      // Use a realistic stall timeout (2s) so that setInterval jitter
-      // doesn't push elapsed past the tier 2 boundary (4s).
+    it('classify: option_dialog triggers keystroke and emits nudge', async function classifyOptionDialog() {
       const config = new Config();
-      config.merge({ timeouts: { stall: 2000 } });
+      config.merge({ timeouts: { stall: 500 } });
+      const mockBackends = {
+        async oneshot() { return '{"category":"option_dialog","reasoning":"trust dialog detected","confidence":0.9}'; },
+        recordFailure() {}
+      };
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: mockBackends, storage, config
       });
 
-      const agent = await createAgent(backends, registry, 'action');
-      await orch.spawn(agent);
-
-      // Set last activity to 2.5s ago — firmly in tier 1 (> 2s)
-      // but well below tier 2 (> 4s).
-      orch._lastActivity.set(agent.identity.name, new Date(Date.now() - 2500).toISOString());
-
-      const events = [];
-      orch.on('stall', function handler(evt) { events.push(evt); });
-
-      orch.monitor();
-      // Monitor interval = min(stallTimeout/2, 60000) = 1000ms.
-      await new Promise(function wait(r) { setTimeout(r, 1500); });
-      orch.stopMonitor();
-
-      assert.ok(events.length >= 1, 'Should have emitted at least one stall event');
-      assert.equal(events[0].severity, 'nudge');
-      assert.equal(events[0].name, agent.identity.name);
-
-      await orch.kill(agent.identity.name);
-    });
-
-    it('tier 1: suppresses nudge send when timeouts.nudge is false', async function tier1NudgeSuppressed() {
-      const config = new Config();
-      config.merge({ timeouts: { stall: 1000, nudge: false } });
-      const orch = new Orchestrator({
-        hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage, config
-      });
-
-      let sends = 0;
-      const name = 'nudge-off-0';
+      let keySent = null;
+      const name = 'dialog-agent-0';
       const agent = {
+        identity: { name },
         state: 'working',
+        backend: 'claude',
+        paneId: '%fake-dialog',
         async alive() { return true; },
-        async capture() { return 'steady output'; },
-        async send() { sends++; }
+        async capture() { return 'Do you trust this folder?\n> Yes, I trust this folder\n  No'; },
+        async send() {},
+        async stop() {}
       };
 
       orch.agents.set(name, agent);
-      orch._lastActivity.set(name, new Date(Date.now() - 1200).toISOString());
+      orch._lastActivity.set(name, new Date(Date.now() - 700).toISOString());
 
       const events = [];
       orch.on('stall', function handler(evt) { events.push(evt); });
 
       orch.monitor();
-      await new Promise(function wait(r) { setTimeout(r, 650); });
+      await new Promise(function wait(r) { setTimeout(r, 600); });
       orch.stopMonitor();
 
-      assert.equal(sends, 0, 'tier 1 should not send nudge when disabled');
-      assert.ok(events.some(function hasNudge(e) { return e.severity === 'nudge'; }),
-        'monitor should still emit tier 1 signal when nudge is suppressed');
+      const evt = events.find(function hasDiag(e) { return e.diagnosis?.category === 'option_dialog'; });
+      assert.ok(evt, 'should emit stall with option_dialog diagnosis');
+      assert.equal(evt.severity, 'nudge');
     });
 
-    it('tier 3: emits stall event with critical severity and kills agent', async function tier3Critical(t) {
-      if (await skipWithoutBackends(t, backends)) return;
-
+    it('classify: fatal kills agent and emits critical', async function classifyFatal() {
       const config = new Config();
-      config.merge({ timeouts: { stall: 1000 } });
+      config.merge({ timeouts: { stall: 500 } });
+      const mockBackends = {
+        async oneshot() { return '{"category":"fatal","reasoning":"rate limit exceeded","confidence":0.95}'; },
+        recordFailure() {}
+      };
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: mockBackends, storage, config
       });
 
-      const agent = await createAgent(backends, registry, 'action');
-      await orch.spawn(agent);
+      let stopped = false;
+      const name = 'fatal-agent-0';
+      const agent = {
+        identity: { name },
+        state: 'working',
+        backend: 'claude',
+        paneId: '%fake-fatal',
+        session: null,
+        async alive() { return true; },
+        async capture() { return 'Error: 429 Too Many Requests\nrate_limit_exceeded\nquota exceeded'; },
+        async send() {},
+        async stop() { stopped = true; }
+      };
 
-      // Set last activity to 4s ago — past tier 3 boundary (3x = 3s)
-      orch._lastActivity.set(agent.identity.name, new Date(Date.now() - 4000).toISOString());
+      orch.agents.set(name, agent);
+      orch._lastActivity.set(name, new Date(Date.now() - 700).toISOString());
 
       const events = [];
       orch.on('stall', function handler(evt) { events.push(evt); });
 
       orch.monitor();
-      await new Promise(function wait(r) { setTimeout(r, 1500); });
+      await new Promise(function wait(r) { setTimeout(r, 600); });
       orch.stopMonitor();
 
-      const critical = events.find(function isCritical(e) { return e.severity === 'critical'; });
-      assert.ok(critical, 'Should have emitted a critical stall event');
-
-      // Agent should have been killed by tier 3
-      assert.equal(orch.agents.has(agent.identity.name), false, 'agent should be removed after tier 3');
+      assert.equal(orch.agents.has(name), false, 'agent should be killed after fatal classification');
+      const critical = events.find(function isCrit(e) { return e.severity === 'critical'; });
+      assert.ok(critical, 'should emit critical stall event');
     });
 
-    it('interactive agent escalates from tier 1 to tier 3 without activity', async function escalates(t) {
-      if (await skipWithoutBackends(t, backends)) return;
-
+    it('classify: waiting_for_input sends message and rehashes', async function classifyWaiting() {
       const config = new Config();
-      // 200ms stall timeout: tier 1 at >200ms, tier 2 >400ms, tier 3 >600ms
-      // Monitor interval = 100ms. Total wait: 800ms covers all tiers.
-      config.merge({ timeouts: { stall: 200 } });
+      config.merge({ timeouts: { stall: 500 } });
+      const mockBackends = {
+        async oneshot() { return '{"category":"waiting_for_input","reasoning":"agent at idle prompt","confidence":0.8}'; },
+        recordFailure() {}
+      };
       const orch = new Orchestrator({
         hub: null, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: mockBackends, storage, config
       });
 
-      const agent = await createAgent(backends, registry, 'action');
-      await orch.spawn(agent);
+      let sent = false;
+      const name = 'waiting-agent-0';
+      const agent = {
+        identity: { name },
+        state: 'working',
+        backend: 'codex',
+        paneId: '%fake-waiting',
+        async alive() { return true; },
+        async capture() { return 'Try "fix the tests" or "edit signup.tsx"\n\n>'; },
+        async send() { sent = true; },
+        async stop() {}
+      };
 
-      // Set activity far enough back to start at tier 1
-      orch._lastActivity.set(agent.identity.name, new Date(Date.now() - 250).toISOString());
+      orch.agents.set(name, agent);
+      orch._lastActivity.set(name, new Date(Date.now() - 700).toISOString());
+
+      orch.monitor();
+      await new Promise(function wait(r) { setTimeout(r, 600); });
+      orch.stopMonitor();
+
+      assert.ok(sent, 'should have sent a continuation message');
+      assert.ok(orch._lastPaneHash.has(name), '_lastPaneHash should be updated after send');
+    });
+
+    it('classify: error_loop emits warning without killing', async function classifyErrorLoop() {
+      const config = new Config();
+      config.merge({ timeouts: { stall: 500 } });
+      const mockBackends = {
+        async oneshot() { return '{"category":"error_loop","reasoning":"repeated module not found","confidence":0.85}'; },
+        recordFailure() {}
+      };
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: mockBackends, storage, config
+      });
+
+      const name = 'error-agent-0';
+      const agent = {
+        identity: { name },
+        state: 'working',
+        backend: 'claude',
+        paneId: '%fake-error',
+        async alive() { return true; },
+        async capture() { return 'Error: Module not found\nError: Module not found\nError: Module not found'; },
+        async send() {},
+        async stop() {}
+      };
+
+      orch.agents.set(name, agent);
+      orch._lastActivity.set(name, new Date(Date.now() - 700).toISOString());
 
       const events = [];
       orch.on('stall', function handler(evt) { events.push(evt); });
 
       orch.monitor();
-      // Wait enough time for the agent to escalate through all tiers.
-      // Tier 1 at >200ms, tier 2 at >400ms, tier 3 at >600ms.
-      // With 100ms interval, ~8 cycles in 800ms should cover progression.
-      await new Promise(function wait(r) { setTimeout(r, 1000); });
+      await new Promise(function wait(r) { setTimeout(r, 600); });
       orch.stopMonitor();
 
-      // Agent must have been killed by tier 3 — the nudge must NOT
-      // have reset the activity timer (which would trap it at tier 1).
-      assert.equal(orch.agents.has(agent.identity.name), false,
-        'agent should be killed by tier 3 — nudge must not reset activity timer');
+      assert.ok(orch.agents.has(name), 'agent should NOT be killed on error_loop');
+      const warning = events.find(function isWarn(e) { return e.severity === 'warning'; });
+      assert.ok(warning, 'should emit warning stall event');
+    });
 
-      const critical = events.find(function isCritical(e) { return e.severity === 'critical'; });
-      assert.ok(critical, 'should have reached critical (tier 3) severity');
+    it('safety net: kills agent after consecutive classify failures', async function safetyNet() {
+      const config = new Config();
+      config.merge({ timeouts: { stall: 200 }, classify: { maxRetries: 2 } });
+      const noopBackends = { async oneshot() { throw new Error('no backend'); }, recordFailure() {} };
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: noopBackends, storage, config
+      });
+
+      const name = 'unclassifiable-0';
+      const agent = {
+        identity: { name },
+        state: 'working',
+        backend: 'claude',
+        paneId: '%fake-unc',
+        session: null,
+        async alive() { return true; },
+        async capture() { return 'completely unrecognizable output xyz abc 123'; },
+        async send() {},
+        async stop() {}
+      };
+
+      orch.agents.set(name, agent);
+      orch._lastActivity.set(name, new Date(Date.now() - 300).toISOString());
+
+      const events = [];
+      orch.on('stall', function handler(evt) { events.push(evt); });
+
+      orch.monitor();
+      await new Promise(function wait(r) { setTimeout(r, 600); });
+      orch.stopMonitor();
+
+      assert.equal(orch.agents.has(name), false,
+        'agent should be killed after exceeding maxRetries classify failures');
+      const critical = events.find(function isCrit(e) { return e.severity === 'critical'; });
+      assert.ok(critical, 'should emit critical stall event as safety net');
+    });
+
+    it('rapid-death uses classifier instead of raw alive() when pane is capturable', async function rapidDeathClassifies() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 200 } });
+
+      let classifyCalled = false;
+      const mockBackends = {
+        async oneshot(prompt) {
+          classifyCalled = true;
+          return '{"category":"dead","reasoning":"process crashed on startup","confidence":0.9}';
+        },
+        recordFailure() {}
+      };
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: mockBackends, storage, config
+      });
+
+      let dead = false;
+      const name = 'rapid-classify-0';
+      const agent = {
+        identity: { name },
+        state: 'spawned',
+        backend: 'cursor',
+        paneId: '%fake-rapid',
+        session: null,
+        role: 'action',
+        async spawn() {},
+        async alive() { return !dead; },
+        async capture() { return 'Cursor Agent v1.0\nError: connection refused\nprocess exited'; },
+        async send() {},
+        async stop() {},
+        canTransition(s) { return s === 'dormant'; },
+        transition() {}
+      };
+
+      const events = [];
+      orch.on('rapid-death', function handler(evt) { events.push(evt); });
+
+      await orch.spawn(agent);
+      // Simulate process death after spawn
+      dead = true;
+
+      await new Promise(function wait(r) { setTimeout(r, 400); });
+
+      assert.ok(classifyCalled,
+        'rapid-death detector should classify pane output instead of just checking alive()');
+      assert.ok(events.length > 0, 'should still emit rapid-death event');
+      assert.ok(events[0].diagnosis, 'rapid-death event should include classification diagnosis');
+    });
+
+    it('rapid-death falls back to raw alive() when capture fails', async function rapidDeathFallback() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 200 } });
+
+      const mockBackends = {
+        async oneshot() { return '{}'; },
+        recordFailure() {}
+      };
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: mockBackends, storage, config
+      });
+
+      let dead = false;
+      const name = 'rapid-fallback-0';
+      const agent = {
+        identity: { name },
+        state: 'spawned',
+        backend: 'claude',
+        paneId: '%fake-fallback',
+        session: null,
+        role: 'action',
+        async spawn() {},
+        async alive() { return !dead; },
+        async capture() { throw new Error('pane gone'); },
+        async send() {},
+        async stop() {},
+        canTransition(s) { return s === 'dormant'; },
+        transition() {}
+      };
+
+      const events = [];
+      orch.on('rapid-death', function handler(evt) { events.push(evt); });
+
+      await orch.spawn(agent);
+      dead = true;
+
+      await new Promise(function wait(r) { setTimeout(r, 400); });
+
+      assert.ok(events.length > 0,
+        'should still emit rapid-death when capture fails (fallback to raw alive check)');
+    });
+
+    it('_rehash prevents refresh false positive after pane interaction', async function rehashFix() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const name = 'rehash-test-0';
+      const agent = {
+        identity: { name },
+        state: 'working',
+        async alive() { return true; },
+        async capture() { return 'static output that does not change'; },
+        async send() {},
+        async stop() {}
+      };
+
+      orch.agents.set(name, agent);
+      orch._lastActivity.set(name, new Date(Date.now() - 5000).toISOString());
+
+      // First refresh — sets the initial hash
+      const first = await orch.refresh(name);
+
+      // Rehash — simulates post-action hash update
+      await orch._rehash(name, agent);
+
+      // Second refresh with same content — should NOT detect activity
+      const second = await orch.refresh(name);
+      assert.equal(second, false, 'refresh should not detect activity after _rehash with same content');
     });
   });
 
@@ -1063,4 +1247,132 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
 
   // reassign() tests moved to packages/action/test/index.test.js —
   // reassign is now an action-specific concern.
+
+  // ── Reconcile ─────────────────────────────────────────────
+
+  describe('#reconcile', function reconcileSuite() {
+    it('reconcile treats alive() exception as dead', async function reconcileAliveThrows() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const fakeAgent = {
+        identity: { name: 'crash-test', provider: 'anthropic' },
+        state: 'working',
+        role: 'action',
+        alive: async function alive() { throw new Error('tmux broken'); },
+        stop: async function stop() {},
+        capture: async function capture() { return ''; },
+        canTransition: () => false,
+        transition: () => {}
+      };
+      orch.agents.set('crash-test', fakeAgent);
+      orch._lastActivity.set('crash-test', new Date().toISOString());
+
+      const reconciled = await orch.reconcile();
+      assert.ok(reconciled.includes('crash-test'), 'should reconcile agent whose alive() throws');
+      assert.ok(!orch.agents.has('crash-test'), 'agent should be removed');
+    });
+  });
+
+  // ── Halt (Full System Stop) ──────────────────────────────
+
+  describe('#halt', function haltSuite() {
+    it('clears reactor and monitor handles', function haltClearsHandles() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      orch.watch('owner/repo');
+      orch.monitor();
+      assert.ok(orch._watchHandle, 'reactor should be running before halt');
+      assert.ok(orch._monitorHandle, 'monitor should be running before halt');
+
+      return orch.halt().then(function verify(result) {
+        assert.equal(orch._watchHandle, null, 'reactor handle should be null after halt');
+        assert.equal(orch._monitorHandle, null, 'monitor handle should be null after halt');
+        assert.equal(result.reactor, true, 'result should report reactor was running');
+        assert.equal(result.monitor, true, 'result should report monitor was running');
+      });
+    });
+
+    it('kills all registered agents', async function haltKillsAll(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const a1 = await createAgent(backends, registry, 'action', 'openai');
+      const a2 = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      await orch.spawn(a1);
+      await orch.spawn(a2);
+      assert.equal(orch.agents.size, 2, 'should have 2 agents before halt');
+
+      const result = await orch.halt();
+      assert.equal(orch.agents.size, 0, 'should have 0 agents after halt');
+      assert.equal(result.agents.length, 2, 'result should list 2 killed agents');
+      assert.ok(result.agents.includes(a1.identity.name));
+      assert.ok(result.agents.includes(a2.identity.name));
+    });
+
+    it('emits halted event', async function haltEmitsEvent() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      orch.watch('owner/repo');
+
+      const events = [];
+      orch.on('halted', function handler(evt) { events.push(evt); });
+
+      await orch.halt();
+      assert.equal(events.length, 1, 'should emit exactly one halted event');
+      assert.equal(events[0].reactor, true);
+      assert.deepEqual(events[0].agents, []);
+    });
+
+    it('is idempotent — safe to call when already halted', async function haltIdempotent() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const first = await orch.halt();
+      assert.equal(first.reactor, false, 'first halt with nothing running');
+      assert.equal(first.monitor, false);
+
+      const second = await orch.halt();
+      assert.equal(second.reactor, false, 'second halt should also succeed');
+      assert.equal(second.monitor, false);
+      assert.deepEqual(second.agents, []);
+    });
+
+    it('prevents reactor from respawning agents after halt', async function haltStopsRespawn() {
+      const config = new Config();
+      config.merge({ watch: { interval: 50 } });
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const ticks = [];
+      orch.register('counter', async function counter() { ticks.push(Date.now()); });
+
+      orch.watch('owner/repo');
+      await new Promise(function wait(r) { setTimeout(r, 150); });
+
+      await orch.halt();
+      const ticksAtHalt = ticks.length;
+
+      await new Promise(function wait(r) { setTimeout(r, 200); });
+      assert.equal(ticks.length, ticksAtHalt,
+        'no new ticks should fire after halt — reactor must be stopped');
+    });
+  });
 });

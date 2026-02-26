@@ -1,7 +1,8 @@
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -335,6 +336,44 @@ describe('loreli/agent', function loreliAgent() {
         // But capture should still work because remain-on-exit is set
         const output = await tmux.capture(paneId);
         assert.ok(output.length > 0, 'should be able to capture output from dead pane');
+
+        await a.stop();
+      });
+
+      it('_launch sets remain-on-exit so dead panes are capturable', async function launchSetsRemainOnExit(t) {
+        if (!Tmux.available()) { t.skip('tmux not available'); return; }
+
+        // Subclass that overrides spawn() without manually calling
+        // tmux.set('remain-on-exit', 'on') — simulates what all three
+        // backends (cursor, claude, codex) currently do.
+        class BareSpawnAgent extends CliAgent {
+          async spawn() {
+            const cmd = this._shell(`exec ${this.command}`);
+            this.paneId = await this._launch(cmd);
+            this.transition('spawned');
+          }
+        }
+
+        const a = new BareSpawnAgent({
+          identity: { name: 'launch-roi-test' }, role: 'action', cwd: '/tmp',
+          command: '/bin/sh', session: SESSION
+        });
+
+        await a.spawn();
+        const paneId = a.paneId;
+
+        // Kill the process by sending exit
+        await tmux.keys(paneId, 'e', 'x', 'i', 't', 'Enter');
+        await new Promise(function wait(r) { setTimeout(r, 800); });
+
+        // Process should be dead
+        const alive = await tmux.alive(paneId);
+        assert.equal(alive, false, 'process should be dead after exit');
+
+        // Pane should still be capturable because _launch() sets remain-on-exit
+        const output = await tmux.capture(paneId);
+        assert.ok(output.length > 0,
+          '_launch() must set remain-on-exit so backend subclasses that override spawn() still preserve pane output for diagnosis');
 
         await a.stop();
       });
@@ -880,6 +919,65 @@ describe('loreli/agent', function loreliAgent() {
         await rm(cwd, { recursive: true, force: true });
       }
     });
+
+    it('waits for mcp-ready before sending when navigate timed out', async function sendWaitsMcpReady() {
+      const cwd = await mkdtemp(join(tmpdir(), 'loreli-claude-mcp-wait-'));
+      try {
+        const a = new ClaudeBackend({
+          identity: identity('claude-mcp-wait', 0), role: 'action', cwd,
+          readyTimeout: 0
+        });
+        a.paneId = 'fake-pane';
+
+        const mcpDir = join(cwd, '.loreli');
+        await mkdir(mcpDir, { recursive: true });
+        await writeFile(join(mcpDir, 'mcp-ready'), String(Date.now()));
+
+        try {
+          await a.send('line one\nline two');
+        } catch {
+          // tmux.send fails on fake pane — expected
+        }
+
+        assert.ok(!existsSync(join(mcpDir, 'mcp-ready')),
+          'send() should consume mcp-ready file when navigate did not complete Phase 2');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+
+    it('polls for mcp-ready before sending when file appears after delay', async function sendPollsMcpReady() {
+      const cwd = await mkdtemp(join(tmpdir(), 'loreli-claude-mcp-poll-'));
+      try {
+        const a = new ClaudeBackend({
+          identity: identity('claude-mcp-poll', 0), role: 'action', cwd,
+          readyTimeout: 0
+        });
+        a.paneId = 'fake-pane';
+
+        const mcpDir = join(cwd, '.loreli');
+        await mkdir(mcpDir, { recursive: true });
+
+        const timer = setTimeout(function createReady() {
+          writeFileSync(join(mcpDir, 'mcp-ready'), String(Date.now()));
+        }, 500);
+
+        const start = Date.now();
+        try {
+          await a.send('line one\nline two');
+        } catch {
+          // tmux.send fails on fake pane — expected
+        } finally {
+          clearTimeout(timer);
+        }
+        const elapsed = Date.now() - start;
+
+        assert.ok(elapsed >= 400,
+          `send() should poll for mcp-ready (elapsed: ${elapsed}ms, expected >= 400ms)`);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('CursorBackend', function cursorBackend() {
@@ -1111,6 +1209,52 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(!a.command.includes('disallowed'), 'cursor-agent should not have disallowedTools flag');
       assert.ok(!a.command.includes('rules.prefix_rules'), 'cursor-agent should not have prefix_rules');
     });
+
+    it('_navigate sends Enter to dismiss workspace trust dialog', { timeout: 30000 }, async function navigateTrustApproval(t) {
+      if (!Tmux.available()) { t.skip('tmux not available'); return; }
+
+      try {
+        execFileSync('which', ['cursor-agent'], { stdio: 'ignore' });
+      } catch {
+        t.skip('cursor-agent binary not installed');
+        return;
+      }
+
+      const a = new CursorBackend({
+        identity: cursorAnthropicIdentity(30), role: 'action', cwd: '/tmp',
+        session: SESSION, readyTimeout: 60000
+      });
+
+      const cmd = a._shell(`exec ${a.command}`, a._env);
+      a.paneId = await a._launch(cmd);
+      a.transition('spawned');
+
+      await a._navigate();
+
+      const output = await a.tmux.capture(a.paneId);
+      assert.ok(output.includes('Cursor Agent v') || output.includes('\u00b7'),
+        '_navigate() must send trust approval so cursor-agent renders its TUI');
+      await a.stop();
+    });
+
+    it('scaffold omits GITHUB_TOKEN from .cursor/mcp.json env section', function noTokenInCursorMcpEnv() {
+      const context = {
+        session: 'tok-test', agent: 'optimus-0', repo: 'o/r',
+        home: '/tmp/.loreli', token: 'ghp_real_token_value'
+      };
+      const descriptor = CursorBackend.scaffold(context);
+      const cursorConfig = descriptor.configs.find(function isCursorMcp(c) {
+        return c.path === '.cursor/mcp.json';
+      });
+      assert.ok(cursorConfig, 'scaffold should include a .cursor/mcp.json config');
+
+      const parsed = JSON.parse(cursorConfig.content);
+      const envSection = parsed.mcpServers?.loreli?.env ?? {};
+
+      assert.ok(!Object.hasOwn(envSection, 'GITHUB_TOKEN'),
+        'cursor-agent CLI does not expand ${env:GITHUB_TOKEN} — token must NOT appear in .cursor/mcp.json env; rely on process env inheritance or envFile fallback');
+    });
+
   });
 
   describe('CodexBackend', function codexBackend() {
@@ -1926,6 +2070,136 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(output.ANSI_RE instanceof RegExp);
       assert.equal(typeof output.MAX_CHARS, 'number');
       assert.equal(output.MAX_CHARS, 12000);
+    });
+  });
+
+  describe('oneshot', function oneshotSuite() {
+    describe('CliAgent#oneshot (base)', function baseSuite() {
+      it('throws by default — backends must override', async function throwsBase() {
+        await assert.rejects(
+          () => CliAgent.oneshot('hello'),
+          { message: /Backend does not support oneshot/ }
+        );
+      });
+    });
+
+    describe('CliAgent._exec', function execSuite() {
+      it('runs a binary and returns trimmed stdout', async function runsEcho() {
+        const result = await CliAgent._exec('echo', ['hello world'], {});
+        assert.equal(result, 'hello world');
+      });
+
+      it('rejects when binary does not exist', async function rejectsBadBinary() {
+        await assert.rejects(
+          () => CliAgent._exec('nonexistent-binary-xyz', [], {}),
+          function isSpawnError(err) {
+            return err.code === 'ENOENT';
+          }
+        );
+      });
+
+      it('merges env vars into subprocess environment', async function mergesEnv() {
+        const result = await CliAgent._exec(
+          'node', ['-e', 'process.stdout.write(process.env.LORELI_TEST_VAR)'],
+          { LORELI_TEST_VAR: 'injected' }
+        );
+        assert.equal(result, 'injected');
+      });
+    });
+
+    describe('ClaudeBackend.oneshot', function claudeOneshotSuite() {
+      it('is a static method', function isStatic() {
+        assert.equal(typeof ClaudeBackend.oneshot, 'function');
+      });
+
+      it('returns a non-empty string from a real CLI call', { timeout: 120000 }, async function realCall(t) {
+        try { execFileSync('which', ['claude']); }
+        catch { t.skip('claude CLI not installed'); return; }
+
+        const result = await ClaudeBackend.oneshot(
+          'Reply with exactly the word PONG and nothing else.',
+          { model: 'fast', timeout: 90000 }
+        );
+        assert.equal(typeof result, 'string');
+        assert.ok(result.length > 0, 'should return a non-empty response');
+      });
+
+      it('resolves model alias for the oneshot call', { timeout: 120000 }, async function resolvesModel(t) {
+        try { execFileSync('which', ['claude']); }
+        catch { t.skip('claude CLI not installed'); return; }
+
+        const config = new Config();
+        config.file = {
+          backends: { claude: { models: { fast: { anthropic: 'claude-haiku-4-5-20251001' } } } }
+        };
+
+        const result = await ClaudeBackend.oneshot(
+          'Reply with exactly the word PONG and nothing else.',
+          { model: 'fast', config, timeout: 90000 }
+        );
+        assert.equal(typeof result, 'string');
+        assert.ok(result.length > 0);
+      });
+    });
+
+    describe('CodexBackend.oneshot', function codexOneshotSuite() {
+      it('is a static method', function isStatic() {
+        assert.equal(typeof CodexBackend.oneshot, 'function');
+      });
+
+      it('returns a non-empty string from a real CLI call', { timeout: 120000 }, async function realCall(t) {
+        try { execFileSync('which', ['codex']); }
+        catch { t.skip('codex CLI not installed'); return; }
+
+        const result = await CodexBackend.oneshot(
+          'Reply with exactly the word PONG and nothing else.',
+          { model: 'fast', timeout: 90000 }
+        );
+        assert.equal(typeof result, 'string');
+        assert.ok(result.length > 0, 'should return a non-empty response');
+      });
+    });
+
+    describe('CursorBackend.oneshot', function cursorOneshotSuite() {
+      it('is a static method', function isStatic() {
+        assert.equal(typeof CursorBackend.oneshot, 'function');
+      });
+
+      it('returns a non-empty string from a real CLI call', { timeout: 120000 }, async function realCall(t) {
+        try { execFileSync('which', ['cursor-agent']); }
+        catch { t.skip('cursor-agent CLI not installed'); return; }
+
+        const result = await CursorBackend.oneshot(
+          'Reply with exactly the word PONG and nothing else.',
+          { model: 'fast', timeout: 90000 }
+        );
+        assert.equal(typeof result, 'string');
+        assert.ok(result.length > 0, 'should return a non-empty response');
+      });
+    });
+
+    describe('BackendRegistry#oneshot', function registryOneshotSuite() {
+      it('delegates to the default backend', { timeout: 120000 }, async function delegates(t) {
+        const r = await discoverOrSkip(t);
+        if (!r) return;
+
+        const result = await r.oneshot(
+          'Reply with exactly the word PONG and nothing else.',
+          { model: 'fast', timeout: 90000 }
+        );
+        assert.equal(typeof result, 'string');
+        assert.ok(result.length > 0, 'should return a non-empty response');
+      });
+
+      it('rejects when no backends are available', async function rejectsEmpty() {
+        const r = new BackendRegistry();
+        await assert.rejects(
+          () => r.oneshot('hello'),
+          function isError(err) {
+            return err instanceof Error;
+          }
+        );
+      });
     });
   });
 });

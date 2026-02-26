@@ -282,6 +282,72 @@ describe('tool handlers (direct exec)', function directToolExec() {
     });
   });
 
+  // ── Halt (Full System Stop) ───────────────────────────
+
+  describe('#stop (action=halt)', function haltTool() {
+    it('halts orchestrator and returns summary', async function haltReturnsSummary() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage: new Storage({ home: tmpdir() })
+      });
+
+      orch.watch('owner/repo');
+      orch.monitor();
+
+      const ctx = { orchestrator: orch };
+      const result = await tools.stop.exec({ action: 'halt' }, ctx);
+      const text = result.content[0].text;
+
+      assert.ok(text.includes('System halted'), 'should confirm halt');
+      assert.ok(text.includes('Reactor loop stopped'), 'should mention reactor');
+      assert.ok(text.includes('Stall monitor stopped'), 'should mention monitor');
+      assert.equal(orch._watchHandle, null);
+      assert.equal(orch._monitorHandle, null);
+    });
+
+    it('does not require a name parameter', async function haltNoName() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage: new Storage({ home: tmpdir() })
+      });
+
+      const ctx = { orchestrator: orch };
+      const result = await tools.stop.exec({ action: 'halt' }, ctx);
+      assert.ok(!result.isError, 'halt without name should succeed');
+      assert.ok(result.content[0].text.includes('System halted'));
+    });
+
+    it('reports killed agents in summary', async function haltReportsAgents(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage: new Storage({ home: tmpdir() })
+      });
+
+      const agent = await createAgent(backends, registry, 'action');
+      await orch.spawn(agent);
+
+      const ctx = { orchestrator: orch };
+      const result = await tools.stop.exec({ action: 'halt' }, ctx);
+      const text = result.content[0].text;
+
+      assert.ok(text.includes('Killed 1 agent(s)'), 'should report killed count');
+      assert.ok(text.includes(agent.identity.name), 'should include agent name');
+    });
+
+    it('reports no agents when none are running', async function haltNoAgents() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage: new Storage({ home: tmpdir() })
+      });
+
+      const ctx = { orchestrator: orch };
+      const result = await tools.stop.exec({ action: 'halt' }, ctx);
+      assert.ok(result.content[0].text.includes('No agents were running'));
+    });
+  });
+
   // ── Status tools ───────────────────────────────────────
 
   describe('#team_status', function teamStatusTool() {

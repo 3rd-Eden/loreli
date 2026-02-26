@@ -30,6 +30,13 @@ const READY_TIMEOUT = 60000;
 const INPUT_READY_TIMEOUT = 15000;
 
 /**
+ * Settle delay (ms) after Phase 1 before sending the trust-approval
+ * keystroke. Gives cursor-agent time to render the trust dialog.
+ * @type {number}
+ */
+const TRUST_SETTLE = 2000;
+
+/**
  * Cursor Agent CLI backend. Interactive: stays running in a tmux pane.
  *
  * Cursor Agent is the multi-provider workhorse — it can run models from
@@ -54,9 +61,10 @@ export class CursorBackend extends CliAgent {
   /**
    * Return the scaffold descriptor for Cursor Agent workspaces.
    *
-   * Keep both env interpolation and envFile fallback for token
-   * propagation. Cursor supports `${env:NAME}` in config, while
-   * envFile covers startup paths that previously missed interpolation.
+   * Token propagation relies on process env inheritance and the
+   * envFile fallback. cursor-agent CLI does not expand
+   * `${env:NAME}` interpolation — it passes the literal string
+   * to MCP subprocesses, poisoning `_hydrateHub()`.
    * Hooks use beforeShellExecution.
    *
    * @param {object} [context] - Agent context for env/token injection.
@@ -83,7 +91,6 @@ export class CursorBackend extends CliAgent {
         {
           path: '.cursor/mcp.json',
           content: mcpJson(context, context ? {
-            tokenRef: '${env:GITHUB_TOKEN}',
             envFile: '.git/loreli.env'
           } : {}),
           marker: 'loreli',
@@ -117,6 +124,26 @@ export class CursorBackend extends CliAgent {
 
     return descriptor;
   }
+  /**
+   * One-shot LLM call via `cursor-agent -p` (print mode).
+   *
+   * @param {string} prompt - Text prompt to send.
+   * @param {object} [opts] - Options.
+   * @param {string} [opts.model='fast'] - Model alias or exact string.
+   * @param {string} [opts.provider='anthropic'] - Provider for model resolution.
+   * @param {object} [opts.config] - Config instance for model resolution.
+   * @param {number} [opts.timeout=15000] - Max execution time in ms.
+   * @returns {Promise<string>} LLM response text.
+   */
+  static async oneshot(prompt, { model, provider, config, timeout } = {}) {
+    const v = vendor(provider ?? 'anthropic');
+    const resolved = resolve(model ?? 'fast', 'cursor', v, config);
+    const vars = env('cursor', config) ?? {};
+    return CliAgent._exec('cursor-agent', [
+      '-p', prompt, '--trust', '--model', resolved, '--output-format', 'text'
+    ], vars, timeout);
+  }
+
   /**
    * @param {object} opts
    * @param {object} opts.identity - Agent identity.
@@ -169,7 +196,7 @@ export class CursorBackend extends CliAgent {
   /**
    * Wait for cursor-agent to finish initializing.
    *
-   * Readiness is detected reactively through two phases:
+   * Readiness is detected reactively through three phases:
    *
    * **Phase 1 — Process detection** (up to `readyTimeout`):
    * Polls until the cursor-agent Node process is running. Two signals:
@@ -177,13 +204,20 @@ export class CursorBackend extends CliAgent {
    *  - Process: tmux reports `node` or a version string as the
    *    foreground command.
    *
+   * **Phase 1.5 — Trust approval**:
+   * cursor-agent shows a "Workspace Trust" dialog for directories
+   * not previously trusted. The dialog blocks all TUI rendering.
+   * `--force` only auto-approves command execution, not workspace
+   * trust, and `--trust` only works in `--print` mode. Sending
+   * Enter dismisses the dialog (default action = approve). When
+   * no dialog is showing, the keystroke enters the empty input
+   * field harmlessly.
+   *
    * **Phase 2 — Input readiness** (up to `INPUT_READY_TIMEOUT`):
    * After the process starts, continues polling pane output for the
    * TUI's workspace line (e.g. `~/path · branch`). This line renders
    * only after MCP connections are established and the input field is
-   * active. This replaces the previous fixed-delay STABILIZE_MS timer
-   * with an event-driven check — the method returns as soon as the
-   * signal appears, not after a fixed sleep.
+   * active.
    *
    * @returns {Promise<void>}
    */
@@ -211,18 +245,18 @@ export class CursorBackend extends CliAgent {
       await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
     }
 
+    // Phase 1.5: dismiss "Workspace Trust" dialog if present.
+    // cursor-agent blocks on an interactive trust prompt for
+    // programmatically-created workspaces. Enter approves it.
+    await new Promise(function settle(r) { setTimeout(r, TRUST_SETTLE); });
+    await this.tmux.keys(this.paneId, 'Enter');
+    log.info(`${name} phase 1.5 — sent trust approval (Enter)`);
+
     // Phase 2: wait for TUI input readiness (reactive, not fixed delay).
-    // cursor-agent renders a workspace line containing a middle dot (·)
-    // and/or the prompt indicator once MCP servers are connected and the
-    // input field is ready. Polling pane output for this is faster than
-    // a fixed timer and adapts to varying startup speeds.
     const inputDeadline = Date.now() + INPUT_READY_TIMEOUT;
     while (Date.now() < inputDeadline) {
       const output = await this.tmux.capture(this.paneId);
 
-      // The workspace line (`~/path · branch`) appears after MCP init.
-      // The middle dot (·) is a reliable delimiter cursor-agent uses
-      // between the path and branch name in its TUI header.
       if (output.includes('\u00b7')) {
         log.info(`${name} phase 2 — TUI input ready (workspace line detected)`);
         return;

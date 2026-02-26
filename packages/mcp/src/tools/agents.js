@@ -358,25 +358,26 @@ export default {
   stop: {
     title: 'Stop Agent',
     description: [
-      'Stop an agent by name. Use "shutdown" for graceful termination (agent finishes',
-      'current work, then cleans up) or "kill" for immediate forced termination of a',
-      'stuck or misbehaving agent. Graceful shutdown escalates to kill after timeout.',
+      'Stop agents or halt the entire system. Three escalation levels:',
       '',
       'Actions:',
-      '- "shutdown": Graceful stop. Agent completes current task, responds, then exits.',
-      '- "kill": Immediate forced termination. Kills tmux pane, cleans up session. Last resort.'
+      '- "shutdown": Graceful stop of a single agent by name. Agent completes current task, then exits.',
+      '- "kill": Immediate forced termination of a single agent by name. Last resort.',
+      '- "halt": Full system stop. Kills the reactor loop, stall monitor, and all agents.',
+      '  The MCP server stays alive so `start` can resume the system. Use when you need',
+      '  everything to stop and stay stopped. The "name" parameter is ignored for halt.'
     ].join('\n'),
     schema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          description: 'Operation: "shutdown" or "kill".',
-          enum: ['shutdown', 'kill']
+          description: 'Operation: "shutdown", "kill", or "halt".',
+          enum: ['shutdown', 'kill', 'halt']
         },
-        name: { type: 'string', description: 'Agent identity name to stop.' }
+        name: { type: 'string', description: 'Agent identity name to stop (not required for "halt").' }
       },
-      required: ['action', 'name']
+      required: ['action']
     },
 
     /**
@@ -387,11 +388,28 @@ export default {
     async exec(args, ctx) {
       const { action, name } = args;
 
-      if (action !== 'shutdown' && action !== 'kill') {
+      if (action !== 'shutdown' && action !== 'kill' && action !== 'halt') {
         return {
-          content: [{ type: 'text', text: `Unknown action: "${action}". Valid: shutdown, kill` }],
+          content: [{ type: 'text', text: `Unknown action: "${action}". Valid: shutdown, kill, halt` }],
           isError: true
         };
+      }
+
+      if (action === 'halt') {
+        try {
+          const result = await ctx.orchestrator.halt();
+          const parts = [`System halted.`];
+          if (result.reactor) parts.push('Reactor loop stopped.');
+          if (result.monitor) parts.push('Stall monitor stopped.');
+          if (result.agents.length) {
+            parts.push(`Killed ${result.agents.length} agent(s): ${result.agents.join(', ')}.`);
+          } else {
+            parts.push('No agents were running.');
+          }
+          return { content: [{ type: 'text', text: parts.join(' ') }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: err.message }], isError: true };
+        }
       }
 
       check.name(name);

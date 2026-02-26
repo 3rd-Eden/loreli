@@ -205,7 +205,7 @@ describe('loreli/identity', function loreliIdentity() {
         assert.ok(sig.includes('***'), 'Should contain horizontal rule');
         assert.ok(sig.includes('**optimus-0**'), 'Should contain bold agent name');
         assert.ok(sig.includes('| Agent | Model | Provider | Faction | Role | Version |'), 'Should contain header row');
-        assert.ok(sig.includes('| optimus-0 | gpt-4o | openai | autobots | action | loreli@'), 'Should contain value row');
+        assert.ok(sig.includes('| optimus-0 | gpt-4o | openai | autobots | action | `loreli@'), 'Should contain value row');
       });
 
       it('uses display names for models', function displayNames() {
@@ -241,8 +241,7 @@ describe('loreli/identity', function loreliIdentity() {
           provider: 'openai', model: 'gpt-4o', theme: 'transformers'
         });
         const sig = id.signature('action');
-        // Should contain loreli@ followed by a semver-like string
-        assert.ok(/loreli@\d+\.\d+\.\d+/.test(sig), `Version not found in: ${sig}`);
+        assert.ok(/`loreli@\d+\.\d+\.\d+.*`/.test(sig), `Version not found in: ${sig}`);
       });
 
       it('table has correct column structure', function tableStructure() {
@@ -272,7 +271,7 @@ describe('loreli/identity', function loreliIdentity() {
           '',
           '| Agent | Model | Provider | Faction | Role | Version |',
           '|-------|-------|----------|---------|------|---------|',
-          '| megatron-0 | claude-sonnet-4 | anthropic | decepticons | planner | loreli@0.0.0 |'
+          '| megatron-0 | claude-sonnet-4 | anthropic | decepticons | planner | `loreli@0.0.0` |'
         ].join('\n');
 
         const result = Identity.strip(body);
@@ -300,7 +299,7 @@ describe('loreli/identity', function loreliIdentity() {
           '',
           '| Agent | Model | Provider | Faction | Role | Version |',
           '|-------|-------|----------|---------|------|---------|',
-          '| optimus-0 | gpt-4o | openai | autobots | planner | loreli@0.0.0 |'
+          '| optimus-0 | gpt-4o | openai | autobots | planner | `loreli@0.0.0` |'
         ].join('\n');
 
         const body = `## Content${sig}${sig}`;

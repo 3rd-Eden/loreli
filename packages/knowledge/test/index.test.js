@@ -1,79 +1,92 @@
 /**
  * Tests for the knowledge capture engine (loreli/knowledge).
  *
- * classify() tests are pure — no external deps.
- * Hub-dependent tests require GITHUB_TOKEN.
+ * classify() and classifyRefs() tests use a mock backend.
+ * Hub-dependent tests use fake Hub objects.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { classify, extractRefs, classifyRefs, patterns, propose, apply } from '../src/index.js';
 import { mark } from 'loreli/marker';
 
+/**
+ * Create a mock backend that returns a canned JSON string.
+ *
+ * @param {string} json - JSON string the mock oneshot returns.
+ * @returns {{backends: object, calls: Array<{prompt: string}>}}
+ */
+function mock(json) {
+  const calls = [];
+  const backends = {
+    async oneshot(prompt, opts) {
+      calls.push({ prompt, opts });
+      return json;
+    }
+  };
+  return { backends, calls };
+}
+
 describe('loreli/knowledge', function loreliKnowledge() {
   describe('#classify', function classifyMethod() {
-    it('classifies naming feedback', function namingFeedback() {
-      const result = classify('The naming convention here does not follow camelCase standards');
+    it('classifies naming feedback', async function namingFeedback() {
+      const { backends } = mock('{"category":"naming","reasoning":"naming conventions","confidence":0.85}');
+      const result = await classify('The naming convention here does not follow camelCase standards', { backends });
       assert.equal(result.category, 'naming');
-      assert.ok(result.confidence > 0, 'should have positive confidence');
+      assert.ok(result.confidence > 0);
     });
 
-    it('classifies architecture feedback', function architectureFeedback() {
-      const result = classify('This module structure should be refactored into a separate package');
+    it('classifies architecture feedback', async function architectureFeedback() {
+      const { backends } = mock('{"category":"architecture","reasoning":"module structure","confidence":0.9}');
+      const result = await classify('This module structure should be refactored into a separate package', { backends });
       assert.equal(result.category, 'architecture');
       assert.ok(result.confidence > 0);
     });
 
-    it('classifies testing feedback', function testingFeedback() {
-      const result = classify('Missing test coverage for edge cases, need more assertions');
+    it('classifies testing feedback', async function testingFeedback() {
+      const { backends } = mock('{"category":"testing","reasoning":"test coverage","confidence":0.88}');
+      const result = await classify('Missing test coverage for edge cases, need more assertions', { backends });
       assert.equal(result.category, 'testing');
       assert.ok(result.confidence > 0);
     });
 
-    it('classifies documentation feedback', function documentationFeedback() {
-      const result = classify('The README needs to document this new API endpoint');
+    it('classifies documentation feedback', async function documentationFeedback() {
+      const { backends } = mock('{"category":"documentation","reasoning":"README missing","confidence":0.92}');
+      const result = await classify('The README needs to document this new API endpoint', { backends });
       assert.equal(result.category, 'documentation');
       assert.ok(result.confidence > 0);
     });
 
-    it('classifies performance feedback', function performanceFeedback() {
-      const result = classify('This query is slow and could use caching to optimize performance');
+    it('classifies performance feedback', async function performanceFeedback() {
+      const { backends } = mock('{"category":"performance","reasoning":"slow query","confidence":0.87}');
+      const result = await classify('This query is slow and could use caching to optimize performance', { backends });
       assert.equal(result.category, 'performance');
       assert.ok(result.confidence > 0);
     });
 
-    it('classifies security feedback', function securityFeedback() {
-      const result = classify('Hardcoded token found, this is a security vulnerability');
+    it('classifies security feedback', async function securityFeedback() {
+      const { backends } = mock('{"category":"security","reasoning":"hardcoded token","confidence":0.95}');
+      const result = await classify('Hardcoded token found, this is a security vulnerability', { backends });
       assert.equal(result.category, 'security');
       assert.ok(result.confidence > 0);
     });
 
-    it('defaults to documentation for unclassifiable text', function defaultCategory() {
-      const result = classify('xyz abc 123');
-      assert.equal(result.category, 'documentation');
-      assert.equal(result.confidence, 0, 'should have zero confidence for no matches');
+    it('propagates confidence from LLM', async function propagatesConfidence() {
+      const { backends } = mock('{"category":"naming","reasoning":"test","confidence":0.45}');
+      const result = await classify('some feedback', { backends });
+      assert.equal(result.confidence, 0.45);
     });
 
-    it('respects category filter', function filteredCategories() {
-      const result = classify('The test coverage needs improvement', { categories: ['testing', 'security'] });
-      assert.equal(result.category, 'testing', 'should return only from allowed categories when text matches');
-      assert.ok(result.confidence > 0);
+    it('defaults confidence to 0.8 when LLM omits it', async function defaultsConfidence() {
+      const { backends } = mock('{"category":"naming","reasoning":"test"}');
+      const result = await classify('some feedback', { backends });
+      assert.equal(result.confidence, 0.8);
     });
 
-    it('handles empty string input', function emptyString() {
-      const result = classify('');
-      assert.ok(result.category, 'should return a category');
-      assert.equal(result.confidence, 0);
-    });
-
-    it('caps confidence at 1.0', function confidenceCap() {
-      const result = classify('naming convention rename prefix camelCase naming');
-      assert.ok(result.confidence <= 1, 'confidence should not exceed 1.0');
-    });
-
-    it('handles multi-category text by picking highest', function multiCategory() {
-      const result = classify('The test coverage needs improvement and the naming convention should follow camelCase');
-      assert.ok(['testing', 'naming'].includes(result.category), 'should pick the dominant category');
-      assert.ok(result.confidence > 0);
+    it('throws when no backends provided', async function throwsNoBackends() {
+      await assert.rejects(
+        () => classify('feedback text'),
+        { message: /requires.*backends/ }
+      );
     });
   });
 
@@ -99,42 +112,47 @@ describe('loreli/knowledge', function loreliKnowledge() {
   });
 
   describe('#classifyRefs', function classifyRefsMethod() {
-    it('classifies blocker signals as blockers', function blockerSignals() {
+    it('classifies blockers and references via LLM', async function blockerSignals() {
+      const { backends } = mock('{"blockers":[10],"references":[11]}');
       const comments = [
         { body: 'We need #10 merged before we can start', author: 'alice' },
         { body: 'See #11 for prior art', author: 'bob' }
       ];
-      const refs = [10, 11];
-      const result = classifyRefs(comments, refs);
+      const result = await classifyRefs(comments, [10, 11], { backends });
       assert.deepEqual(result.blockers, [10]);
       assert.deepEqual(result.references, [11]);
     });
 
-    it('classifies "blocked by" as blocker', function blockedBy() {
-      const comments = [{ body: 'Blocked by #42', author: 'alice' }];
-      const result = classifyRefs(comments, [42]);
-      assert.deepEqual(result.blockers, [42]);
-      assert.deepEqual(result.references, []);
-    });
-
-    it('classifies "depends on" as blocker', function dependsOn() {
-      const comments = [{ body: 'This depends on #99 being merged', author: 'bob' }];
-      const result = classifyRefs(comments, [99]);
-      assert.deepEqual(result.blockers, [99]);
-      assert.deepEqual(result.references, []);
-    });
-
-    it('returns empty when no refs', function noRefs() {
-      const result = classifyRefs([{ body: 'text', author: 'a' }], []);
-      assert.deepEqual(result.blockers, []);
-      assert.deepEqual(result.references, []);
-    });
-
-    it('classifies refs without blocker signals as references', function informationalOnly() {
+    it('returns all as references when no blockers', async function noBlockers() {
+      const { backends } = mock('{"blockers":[],"references":[5,6]}');
       const comments = [{ body: 'See #5 and #6 for background', author: 'alice' }];
-      const result = classifyRefs(comments, [5, 6]);
+      const result = await classifyRefs(comments, [5, 6], { backends });
       assert.deepEqual(result.blockers, []);
       assert.deepEqual(result.references, [5, 6]);
+    });
+
+    it('returns empty for no refs without calling backend', async function noRefs() {
+      let called = false;
+      const backends = { async oneshot() { called = true; return '{}'; } };
+      const result = await classifyRefs([{ body: 'text', author: 'a' }], [], { backends });
+      assert.deepEqual(result.blockers, []);
+      assert.deepEqual(result.references, []);
+      assert.equal(called, false, 'should not call backend for empty refs');
+    });
+
+    it('passes refs in vars to template', async function passesRefs() {
+      const { backends, calls } = mock('{"blockers":[42],"references":[]}');
+      const comments = [{ body: 'Blocked by #42', author: 'alice' }];
+      await classifyRefs(comments, [42], { backends });
+      assert.ok(calls[0].prompt.includes('#42'),
+        'prompt should contain the formatted ref string');
+    });
+
+    it('throws when no backends provided', async function throwsNoBackends() {
+      await assert.rejects(
+        () => classifyRefs([{ body: 'blocked by #10', author: 'a' }], [10]),
+        { message: /requires.*backends/ }
+      );
     });
   });
 

@@ -637,6 +637,50 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       for (const a of agents) await orch.kill(a.identity.name);
     });
 
+    it('does not re-dispatch when reviewer is in working state', async function noRedispatchWhileWorking(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const hub = discussionClaimAware({
+        discussions: async () => [
+          { number: 20, closed: false, labels: [] }
+        ],
+        discussion: async () => ({
+          id: 'D_20', number: 20, title: 'Test',
+          body: 'Plan', comments: []
+        })
+      });
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'openai');
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      await orch.spawn(reviewer);
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+
+      // Tick 1: dispatches reviewer for #20
+      const first = await workflow.review('owner/repo');
+      assert.equal(first.discussions, 1, 'first tick dispatches');
+      assert.ok(workflow._inflight.has(20), '#20 in-flight');
+
+      // After dispatch, reviewer transitions to 'working' (send() triggers this)
+      assert.equal(reviewer.state, 'working', 'reviewer should be in working state after send()');
+
+      // Tick 2: reviewer is still working — must NOT clear in-flight or re-dispatch
+      const second = await workflow.review('owner/repo');
+      assert.equal(second.discussions, 0,
+        'must not re-dispatch while reviewer is in working state');
+      assert.ok(workflow._inflight.has(20),
+        'in-flight entry must not be cleared for a working reviewer');
+
+      await orch.kill(reviewer.identity.name);
+      await orch.kill(planner.identity.name);
+    });
+
     it('selects adversarial reviewer when planner is dead by reading agent stamp from discussion body', async function adversarialFallback(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
@@ -960,9 +1004,13 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       };
 
       const config = new Config();
+      const blockerBackends = {
+        async oneshot() { return '{"blockers":[5],"references":[]}'; },
+        recordFailure() {}
+      };
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: blockerBackends, storage, config
       });
 
       const planner = await createAgent(backends, registry, 'planner');
@@ -1005,9 +1053,13 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       };
 
       const config = new Config();
+      const infoBackends = {
+        async oneshot() { return '{"blockers":[],"references":[3]}'; },
+        recordFailure() {}
+      };
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: infoBackends, storage, config
       });
 
       const planner = await createAgent(backends, registry, 'planner');
@@ -1018,7 +1070,6 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       const result = await workflow.revise('owner/repo');
 
-      // Should proceed with normal revision, not park
       assert.equal(result.length, 1,
         'should dispatch planner for normal revision — #3 is informational');
       assert.ok(!workflow._blocked.has(10),
@@ -1045,9 +1096,13 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       };
 
       const config = new Config();
+      const infoBackends = {
+        async oneshot() { return '{"blockers":[],"references":[5]}'; },
+        recordFailure() {}
+      };
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: infoBackends, storage, config
       });
 
       const planner = await createAgent(backends, registry, 'planner');
@@ -1058,7 +1113,6 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       const result = await workflow.revise('owner/repo');
 
-      // Comment "See #5 for context" has no blocker signals — heuristic classifies as reference, proceeds with revision
       assert.equal(result.length, 1,
         'should dispatch planner normally when comment has no blocker signals');
       assert.ok(!workflow._blocked.has(10),
@@ -1089,9 +1143,13 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       };
 
       const config = new Config();
+      const blockerBackends = {
+        async oneshot() { return '{"blockers":[5],"references":[]}'; },
+        recordFailure() {}
+      };
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: blockerBackends, storage, config
       });
 
       const planner = await createAgent(backends, registry, 'planner');

@@ -296,6 +296,28 @@ export class BackendRegistry {
   }
 
   /**
+   * One-shot LLM call using the best available backend.
+   *
+   * Picks the default backend via {@link defaultBackend}, calls its
+   * static `oneshot()` method, and returns the response. No agent
+   * lifecycle, no tmux, no workspace — just a subprocess that
+   * prints and exits.
+   *
+   * @param {string} prompt - Text prompt to send.
+   * @param {object} [opts] - Options forwarded to the backend's oneshot().
+   * @param {string} [opts.model='fast'] - Model alias or exact string.
+   * @param {object} [opts.config] - Config instance for model resolution.
+   * @param {number} [opts.timeout=15000] - Max execution time in ms.
+   * @returns {Promise<string>} LLM response text.
+   */
+  async oneshot(prompt, opts = {}) {
+    await this.discover();
+    const name = this.defaultBackend();
+    const info = this.backends.get(name);
+    return info.cls.oneshot(prompt, opts);
+  }
+
+  /**
    * Create a backend instance.
    *
    * @param {string} name - Backend name.

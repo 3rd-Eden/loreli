@@ -4,7 +4,45 @@ import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-const run = promisify(execFile);
+const exec = promisify(execFile);
+
+/**
+ * Timeout for git network operations (fetch, clone, push) in ms.
+ * Prevents hung network connections from blocking the orchestrator.
+ * @type {number}
+ */
+const GIT_TIMEOUT = 30_000;
+
+/**
+ * Run a child process with an optional timeout.
+ *
+ * @param {string} cmd - Command to execute.
+ * @param {string[]} args - Arguments.
+ * @param {object} [opts] - execFile options.
+ * @returns {Promise<{stdout: string, stderr: string}>}
+ */
+function run(cmd, args, opts = {}) {
+  return exec(cmd, args, opts);
+}
+
+/**
+ * Pattern for safe path segments — alphanumeric, hyphens, and underscores only.
+ * Prevents path traversal, tmux injection, and shell metacharacter issues.
+ * @type {RegExp}
+ */
+const SAFE_NAME = /^[a-zA-Z0-9_-]+$/;
+
+/**
+ * Validate that a name is safe for use in file paths and tmux session IDs.
+ *
+ * @param {string} value - The name to validate.
+ * @param {string} label - Human-readable label for error messages.
+ * @throws {Error} When the value contains unsafe characters.
+ */
+function assertSafe(value, label) {
+  if (!SAFE_NAME.test(value))
+    throw new Error(`Invalid ${label} "${value}": must match ${SAFE_NAME}`);
+}
 
 /**
  * Default root directory for agent workspaces.
@@ -317,12 +355,19 @@ export async function mirror(url, opts = {}) {
     authUrl = parsed.toString();
   }
 
+  const gitEnv = { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: GIT_TIMEOUT };
+
+  let exists = false;
   try {
     await access(dir);
-    await run('git', ['-C', dir, 'fetch', '--prune'], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
-  } catch {
+    exists = true;
+  } catch { /* directory doesn't exist */ }
+
+  if (exists) {
+    await run('git', ['-C', dir, 'fetch', '--prune'], gitEnv);
+  } else {
     await mkdir(reposDir, { recursive: true });
-    await run('git', ['clone', '--bare', authUrl, dir], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    await run('git', ['clone', '--bare', authUrl, dir], gitEnv);
   }
 
   return dir;
@@ -340,6 +385,7 @@ export async function mirror(url, opts = {}) {
  * @returns {string} Absolute path to the agent's workspace.
  */
 export function pathFor(name, root = DEFAULT_ROOT) {
+  assertSafe(name, 'agent name');
   return join(root, `loreli-${name}`);
 }
 
@@ -436,7 +482,6 @@ function legacyDescriptors(context) {
       configs: [{
         path: '.cursor/mcp.json',
         content: mcpJson(context, context ? {
-          tokenRef: '${env:GITHUB_TOKEN}',
           envFile: '.git/loreli.env'
         } : {}),
         marker: 'loreli',
@@ -675,7 +720,7 @@ export async function create(repo, branch, name, root = DEFAULT_ROOT, context, d
   const cloneArgs = ['clone', '--single-branch'];
   if (branch && branch !== 'HEAD') cloneArgs.push('--branch', branch);
   cloneArgs.push(repo, cwd);
-  await run('git', cloneArgs);
+  await run('git', cloneArgs, { timeout: GIT_TIMEOUT });
 
   // Create a named branch for the agent. A named branch lets agents
   // commit and push without extra setup — no "HEAD (no branch)" state.
@@ -877,7 +922,7 @@ export async function reset(cwd, name, issue, base = 'main', opts = {}) {
   // tracked branch. When merge.base differs (e.g. 'loreli'), the ref
   // won't exist locally without an explicit refspec.
   await run('git', ['-C', cwd, 'fetch', 'origin',
-    `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    `+refs/heads/${base}:refs/remotes/origin/${base}`], { timeout: GIT_TIMEOUT });
 
   // Discard any uncommitted changes from the previous run
   await run('git', ['-C', cwd, 'checkout', '--', '.']);
@@ -921,7 +966,7 @@ export async function reset(cwd, name, issue, base = 'main', opts = {}) {
 export async function checkout(cwd, branch, base = 'main', opts = {}) {
   await run('git', ['-C', cwd, 'fetch', 'origin',
     `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
-    `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    `+refs/heads/${base}:refs/remotes/origin/${base}`], { timeout: GIT_TIMEOUT });
   await run('git', ['-C', cwd, 'checkout', '--', '.']);
   try { await run('git', ['-C', cwd, 'clean', '-fd']); } catch { /* ok */ }
   await cleanScaffolding(cwd);
@@ -1024,7 +1069,7 @@ export async function commitAndPush(cwd, message) {
   // The caller decides whether push failure is fatal.
   let pushed = false;
   try {
-    await run('git', ['-C', cwd, 'push', '-u', 'origin', 'HEAD']);
+    await run('git', ['-C', cwd, 'push', '-u', 'origin', 'HEAD'], { timeout: GIT_TIMEOUT });
     pushed = true;
   } catch { /* push failure is non-fatal — caller may retry */ }
 

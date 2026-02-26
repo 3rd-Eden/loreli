@@ -125,7 +125,7 @@ const normalize = {
    * Normalize a GitHub pull request object.
    *
    * @param {object} raw - Raw GitHub PR API response.
-   * @returns {{number: number, title: string, body: string, state: string, head: string, headSha: string, base: string, author: string, url: string, labels: string[], merged: boolean, created: string, updated: string}}
+   * @returns {{number: number, title: string, body: string, state: string, head: string, headSha: string, base: string, author: string, url: string, labels: string[], merged: boolean, mergeable: boolean|null, mergeableState: string|null, created: string, updated: string}}
    */
   pull(raw) {
     return {
@@ -142,6 +142,8 @@ const normalize = {
         return typeof l === 'string' ? l : l.name;
       }),
       merged: raw.merged ?? false,
+      mergeable: raw.mergeable ?? null,
+      mergeableState: raw.mergeable_state ?? null,
       created: raw.created_at,
       updated: raw.updated_at
     };
@@ -247,6 +249,29 @@ export class GitHubHub extends BaseHub {
         return response;
       }
     });
+  }
+
+  /**
+   * Execute a GraphQL query/mutation with error checking and rate limit tracking.
+   *
+   * GraphQL responses can return partial data alongside an `errors` array.
+   * This method throws on errors instead of silently using partial data.
+   * Also extracts `x-ratelimit-*` headers that the REST hook misses.
+   *
+   * @param {string} query - GraphQL query or mutation string.
+   * @param {object} [variables] - Query variables.
+   * @returns {Promise<object>} The response data.
+   * @throws {Error} When the response contains GraphQL errors.
+   */
+  async _graphql(query, variables) {
+    const result = await this.client.graphql(query, variables);
+
+    if (result.errors?.length) {
+      const messages = result.errors.map(function msg(e) { return e.message; }).join('; ');
+      throw new Error(`GraphQL errors: ${messages}`);
+    }
+
+    return result;
   }
 
   /**
@@ -357,8 +382,10 @@ export class GitHubHub extends BaseHub {
    * @returns {[string, string]} Tuple of [owner, repo].
    */
   parse(repo) {
-    const [owner, name] = repo.split('/');
-    return [owner, name];
+    const slash = repo.indexOf('/');
+    if (slash <= 0 || slash === repo.length - 1)
+      throw new Error(`Invalid repo format "${repo}": expected "owner/name"`);
+    return [repo.slice(0, slash), repo.slice(slash + 1)];
   }
 
   /**
@@ -589,7 +616,7 @@ export class GitHubHub extends BaseHub {
    *
    * @param {string} repo - "owner/name" repository.
    * @param {number} number - Pull request number.
-   * @returns {Promise<{number: number, title: string, body: string, state: string, head: string, base: string, author: string, url: string, labels: string[], merged: boolean, created: string, updated: string}>}
+   * @returns {Promise<{number: number, title: string, body: string, state: string, head: string, base: string, author: string, url: string, labels: string[], merged: boolean, mergeable: boolean|null, mergeableState: string|null, created: string, updated: string}>}
    */
   async pull(repo, number) {
     const [owner, name] = this.parse(repo);
@@ -1081,7 +1108,7 @@ export class GitHubHub extends BaseHub {
       }
     }`;
 
-    const result = await this.client.graphql(query, { owner, name: repoName });
+    const result = await this._graphql(query, { owner, name: repoName });
     const cats = result.repository?.discussionCategories?.nodes ?? [];
     const match = cats.find(function byName(c) { return c.name === name; });
     if (!match) {
@@ -1117,7 +1144,7 @@ export class GitHubHub extends BaseHub {
       }
     }`;
 
-    const result = await this.client.graphql(mutation, {
+    const result = await this._graphql(mutation, {
       repositoryId: opts.repositoryId,
       categoryId: opts.categoryId,
       title: opts.title,
@@ -1166,7 +1193,7 @@ export class GitHubHub extends BaseHub {
       }
     }`;
 
-    const result = await this.client.graphql(query, { owner, name: repoName, categoryId });
+    const result = await this._graphql(query, { owner, name: repoName, categoryId });
     const nodes = result.repository?.discussions?.nodes ?? [];
     return nodes.map(function norm(d) {
       return {
@@ -1207,7 +1234,7 @@ export class GitHubHub extends BaseHub {
       }
     }`;
 
-    const result = await this.client.graphql(query, { owner, name: repoName, number });
+    const result = await this._graphql(query, { owner, name: repoName, number });
     const d = result.repository?.discussion;
     if (!d) throw new Error(`Discussion #${number} not found in ${repo}`);
     return {
@@ -1245,7 +1272,7 @@ export class GitHubHub extends BaseHub {
       }
     }`;
 
-    const result = await this.client.graphql(query, { id: discussionId });
+    const result = await this._graphql(query, { id: discussionId });
     const nodes = result.node?.comments?.nodes ?? [];
     return nodes.map(function norm(c) {
       return { id: c.id, body: c.body ?? '', author: c.author?.login ?? '', created: c.createdAt };
@@ -1269,7 +1296,7 @@ export class GitHubHub extends BaseHub {
       }
     }`;
 
-    const result = await this.client.graphql(mutation, {
+    const result = await this._graphql(mutation, {
       discussionId,
       body: this._stamp(body)
     });
@@ -1304,7 +1331,7 @@ export class GitHubHub extends BaseHub {
       }
     }`;
 
-    const result = await this.client.graphql(mutation, input);
+    const result = await this._graphql(mutation, input);
     return {
       id: result.updateDiscussion.discussion.id,
       title: result.updateDiscussion.discussion.title
@@ -1323,14 +1350,14 @@ export class GitHubHub extends BaseHub {
         discussion { id }
       }
     }`;
-    await this.client.graphql(closeMutation, { id: discussionId });
+    await this._graphql(closeMutation, { id: discussionId });
 
     const lockMutation = `mutation($id: ID!) {
       lockLockable(input: { lockableId: $id }) {
         lockedRecord { locked }
       }
     }`;
-    await this.client.graphql(lockMutation, { id: discussionId });
+    await this._graphql(lockMutation, { id: discussionId });
   }
 
   /**
@@ -1345,7 +1372,7 @@ export class GitHubHub extends BaseHub {
         discussion { id }
       }
     }`;
-    const result = await this.client.graphql(mutation, { id: discussionId });
+    const result = await this._graphql(mutation, { id: discussionId });
     const deletedId = result.deleteDiscussion?.discussion?.id;
 
     // Verify the discussion is no longer fetchable by node ID
@@ -1402,7 +1429,7 @@ export class GitHubHub extends BaseHub {
         labelable { ... on Discussion { id } }
       }
     }`;
-    await this.client.graphql(mutation, { labelableId: discussionId, labelIds });
+    await this._graphql(mutation, { labelableId: discussionId, labelIds });
   }
 
   /**
@@ -1435,7 +1462,7 @@ export class GitHubHub extends BaseHub {
         labelable { ... on Discussion { id } }
       }
     }`;
-    await this.client.graphql(mutation, { labelableId: discussionId, labelIds });
+    await this._graphql(mutation, { labelableId: discussionId, labelIds });
   }
 
   // --- Search & Commits ---

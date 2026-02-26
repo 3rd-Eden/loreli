@@ -1,7 +1,11 @@
+import { execFile as execFileCb } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Tmux } from 'loreli/tmux';
 import { Agent } from './base.js';
 import { inline } from './models.js';
 import { logger } from 'loreli/log';
+
+const execFile = promisify(execFileCb);
 
 const log = logger('agent');
 
@@ -48,6 +52,42 @@ export class CliAgent extends Agent {
     return null;
   }
   /**
+   * Run a CLI binary and return its stdout.
+   *
+   * Shared subprocess execution for all backend `oneshot()` methods.
+   * Each backend calls this with its own binary, args, and env vars.
+   *
+   * @param {string} binary - CLI binary name (e.g. 'claude', 'codex').
+   * @param {string[]} args - Command-line arguments.
+   * @param {object} [vars] - Additional environment variables.
+   * @param {number} [timeout=30000] - Max execution time in ms.
+   * @returns {Promise<string>} Trimmed stdout.
+   */
+  static async _exec(binary, args, vars, timeout) {
+    const { stdout } = await execFile(binary, args, {
+      env: { ...process.env, ...vars },
+      timeout: timeout ?? 30000,
+      maxBuffer: 1024 * 1024
+    });
+    return stdout.trim();
+  }
+
+  /**
+   * One-shot LLM call via the CLI's non-interactive mode.
+   *
+   * Backends override this with their own binary, flags, model
+   * resolution, and env var collection. The base implementation
+   * throws to signal that the backend has not implemented it.
+   *
+   * @param {string} _prompt - Text prompt to send.
+   * @param {object} [_opts] - Options (model, config, timeout).
+   * @returns {Promise<string>} LLM response text.
+   */
+  static async oneshot(_prompt, _opts) {
+    throw new Error('Backend does not support oneshot — override static oneshot()');
+  }
+
+  /**
    * @param {object} opts
    * @param {object} opts.identity - Agent identity.
    * @param {string} opts.role - Agent role.
@@ -92,7 +132,6 @@ export class CliAgent extends Agent {
   async spawn() {
     const cmd = this._shell(`exec ${this.command}`);
     this.paneId = await this._launch(cmd);
-    await this.tmux.set(this.paneId, 'remain-on-exit', 'on');
 
     log.info(`spawning ${this.identity?.name ?? '?'} in pane ${this.paneId}: ${this.command}`);
     this.transition('spawned');
@@ -123,14 +162,23 @@ export class CliAgent extends Agent {
    *
    * When the session already exists, a new window is added.
    *
+   * Sets `remain-on-exit` on every pane so dead process output is
+   * preserved for diagnosis. Backend subclasses override spawn() but
+   * all call _launch(), so this is the single point of enforcement.
+   *
    * @param {string} command - Shell command string.
    * @returns {Promise<string>} The assigned pane ID.
    */
   async _launch(command) {
+    let paneId;
     if (!await this.tmux.has(this.session)) {
-      return this.tmux.create(this.session, { cwd: this.cwd, command });
+      paneId = await this.tmux.create(this.session, { cwd: this.cwd, command });
+    } else {
+      paneId = await this.tmux.window(this.session, { cwd: this.cwd, command });
     }
-    return this.tmux.window(this.session, { cwd: this.cwd, command });
+
+    await this.tmux.set(paneId, 'remain-on-exit', 'on');
+    return paneId;
   }
 
   /**

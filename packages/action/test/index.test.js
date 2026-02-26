@@ -328,6 +328,21 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
       await cleanup.flush();
     });
 
+    it('claimant returns null when claim marker has no agent key', async function claimantNoAgentKey() {
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const hub = {
+        comments: async () => [{ body: mark('claim', {}), author: 'someone' }]
+      };
+
+      const workflow = new ActionWorkflow(orch, hub);
+      const result = await workflow.claimant('owner/repo', 1);
+      assert.equal(result, null, 'claimant should return null when parse gives object without agent key');
+    });
+
     it('claimant returns author after claim', async function claimantReturns(t) {
       if (skipWithoutToken(t)) return;
       if (skipWithoutTestRepo(t)) return;
@@ -913,6 +928,54 @@ describe('ActionWorkflow', { concurrency: 1 }, function actionSuite() {
         `demand workload (${workload}) should be less than raw unclaimed count (${rawUnclaimed}) because blocked issue is excluded`);
 
       await cleanup.flush();
+    });
+
+    it('skips dispatch when workspace reset throws', async function dispatchSkipsOnResetFailure() {
+      const badCwd = join(tmpDir, 'no-git-workspace');
+      await mkdir(badCwd, { recursive: true });
+
+      const sent = [];
+      const agent = {
+        identity: {
+          name: 'reset-fail-0',
+          provider: 'openai',
+          claim: () => 'Claimed',
+          labels: () => ['loreli']
+        },
+        role: 'action',
+        state: 'dormant',
+        cwd: badCwd,
+        async spawn() {},
+        async send(prompt) { sent.push(prompt); },
+        canTransition: () => false,
+        transition: () => {}
+      };
+
+      const hub = {
+        issues: async () => [{ number: 99, title: 'Reset test', body: '', labels: ['loreli'] }],
+        comments: async () => [],
+        as: () => ({ comment: async () => {} }),
+        ensure: async () => {},
+        label: async () => {}
+      };
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage
+      });
+      orch.clientIdentity = testIdentity();
+      orch.repo = 'owner/repo';
+      orch.agents.set(agent.identity.name, agent);
+
+      const workflow = new ActionWorkflow(orch, hub);
+      workflow.claimFirst = async function claimFirst() { return true; };
+      workflow.saveTask = async function saveTask() {};
+
+      await workflow._dispatch('owner/repo');
+
+      assert.equal(sent.length, 0, 'agent should NOT receive send() when reset throws');
     });
 
     it('trips circuit breaker after maxClaims releases', async function circuitBreakerTrips(t) {

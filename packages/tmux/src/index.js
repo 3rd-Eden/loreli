@@ -1,7 +1,18 @@
 import { execFile as execFileCb, execFileSync } from 'node:child_process';
+import { writeFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCb);
+
+/**
+ * Pattern for safe tmux session names — alphanumeric, hyphens, and underscores only.
+ * Prevents shell injection and tmux command-line metacharacter issues.
+ * @type {RegExp}
+ */
+const SAFE_SESSION_NAME = /^[a-zA-Z0-9_-]+$/;
 
 /**
  * Clean, modern, ESM Node.js wrapper for tmux with pane-level control.
@@ -85,6 +96,9 @@ export class Tmux {
    * @throws {Error} When a session with the same name already exists.
    */
   async create(name, opts = {}) {
+    if (!SAFE_SESSION_NAME.test(name))
+      throw new Error(`Invalid session name "${name}": must match ${SAFE_SESSION_NAME}`);
+
     if (await this.has(name)) {
       throw new Error(`Session "${name}" already exists`);
     }
@@ -98,7 +112,13 @@ export class Tmux {
       args.push('-P', '-F', '#{pane_id}');
       if (opts.cwd) args.push('-c', opts.cwd);
       args.push(opts.command);
-      const paneId = await this.#exec(args);
+      let paneId;
+      try {
+        paneId = await this.#exec(args);
+      } catch (err) {
+        try { await this.#exec(['kill-session', '-t', name]); } catch { /* best-effort */ }
+        throw err;
+      }
       this.#sessions.add(name);
       return paneId;
     }
@@ -296,23 +316,48 @@ export class Tmux {
   }
 
   /**
+   * Maximum length for direct send-keys. Longer text uses load-buffer
+   * to avoid terminal truncation.
+   * @type {number}
+   */
+  static SEND_MAX = 200;
+
+  /**
    * Send text to a pane followed by Enter.
    *
+   * Clears any partial input first with C-u, then delivers the text.
+   * For short single-line text, uses `send-keys -l` (literal mode) so
+   * strings like "Enter" or "Space" are not interpreted as key names.
+   * For long or multiline text, writes to a temp file and uses
+   * `load-buffer` / `paste-buffer` to avoid terminal truncation.
+   *
    * Text and Enter are sent as separate operations with a brief delay.
-   * TUI applications (Claude Code, Cursor Agent) run in raw TTY mode
-   * and process keystrokes via an async event loop. When send-keys
-   * delivers text + Enter in a single call, both arrive in one PTY
-   * read buffer. The TUI's event loop processes them in a single tick,
-   * causing Enter to be consumed by the text rendering pipeline instead
-   * of triggering "submit". Splitting into two calls guarantees Enter
-   * arrives in a separate stdin data event.
+   * TUI applications process keystrokes asynchronously — splitting
+   * guarantees Enter arrives in a separate stdin data event.
    *
    * @param {string} target - Pane ID or session:window.pane target.
    * @param {string} text - The text to send.
    * @returns {Promise<void>}
    */
   async send(target, text) {
-    await this.#exec(['send-keys', '-t', target, text]);
+    await this.#exec(['send-keys', '-t', target, 'C-u']);
+
+    if (text.includes('\n') || text.length > Tmux.SEND_MAX) {
+      const id = randomUUID().slice(0, 8);
+      const bufName = `loreli-${id}`;
+      const tmpPath = join(tmpdir(), `loreli-send-${id}.txt`);
+      writeFileSync(tmpPath, text, { encoding: 'utf-8', mode: 0o600 });
+      try {
+        await this.#exec(['load-buffer', '-b', bufName, tmpPath]);
+        await this.#exec(['paste-buffer', '-b', bufName, '-t', target, '-d']);
+      } finally {
+        try { unlinkSync(tmpPath); } catch { /* may already be removed */ }
+        try { await this.#exec(['delete-buffer', '-b', bufName]); } catch { /* may already be deleted */ }
+      }
+    } else {
+      await this.#exec(['send-keys', '-l', '-t', target, text]);
+    }
+
     await new Promise(function settle(r) { setTimeout(r, 200); });
     await this.#exec(['send-keys', '-t', target, 'Enter']);
   }
@@ -342,9 +387,13 @@ export class Tmux {
    * @returns {Promise<string>} The captured pane content.
    */
   async capture(target, lines = 500) {
-    return this.#exec([
-      'capture-pane', '-p', '-J', '-t', target, '-S', `-${lines}`
-    ]);
+    try {
+      return await this.#exec([
+        'capture-pane', '-p', '-J', '-t', target, '-S', `-${lines}`
+      ]);
+    } catch {
+      return '';
+    }
   }
 
   /**

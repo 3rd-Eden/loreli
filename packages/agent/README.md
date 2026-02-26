@@ -501,6 +501,54 @@ Backend selection is handled entirely by `BackendRegistry.forProvider()`. The or
 | Mixed (e.g. claude + cursor-agent) | Exact match first, cursor fills the gap |
 | Nothing available | Error with installation guidance |
 
+## One-Shot LLM Calls (`oneshot`)
+
+Each backend provides a static `oneshot(prompt, opts)` method for non-interactive LLM calls. This uses the CLI's print/exec mode (`child_process.execFile`) — no tmux, no workspace, no agent lifecycle. It reuses the same model resolution and environment variable collection as interactive agents.
+
+The `BackendRegistry` also exposes a convenience `oneshot()` that picks the best available backend automatically.
+
+### Usage
+
+```js
+import { BackendRegistry, ClaudeBackend } from 'loreli/agent';
+
+// Via specific backend
+const answer = await ClaudeBackend.oneshot('Summarize this text...', {
+  model: 'fast',
+  timeout: 30000
+});
+
+// Via registry (auto-selects best backend)
+const backends = new BackendRegistry();
+await backends.discover();
+const result = await backends.oneshot('Classify this output...', { model: 'fast' });
+```
+
+### Backend CLI Flags
+
+| Backend | Binary | Print Mode |
+|---------|--------|------------|
+| Claude | `claude` | `-p <prompt> --model <model> --output-format text` |
+| Codex | `codex` | `exec --ephemeral --skip-git-repo-check <prompt> -m <model>` |
+| Cursor | `cursor-agent` | `-p <prompt> --model <model> --output-format text` |
+
+### API
+
+#### `Backend.oneshot(prompt, opts)` (static)
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `prompt` | `string` | — | Text prompt to send. |
+| `opts.model` | `string` | `'fast'` | Model alias or exact string. |
+| `opts.config` | `Config` | `undefined` | Config instance for model resolution. |
+| `opts.timeout` | `number` | `30000` | Max execution time in ms. |
+
+**Returns:** `Promise<string>` — LLM response text (trimmed).
+
+#### `BackendRegistry.oneshot(prompt, opts)`
+
+Same parameters as above. Discovers backends, picks the default, and delegates to its static `oneshot()`.
+
 ## Session Persistence
 
 Agents are spawned detached — they survive orchestrator shutdown. State is persisted to `~/.loreli/sessions/<id>/`:

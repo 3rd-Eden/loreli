@@ -1,6 +1,18 @@
 import ms from 'ms';
 
 /**
+ * Valid merge methods supported by GitHub.
+ * @type {Set<string>}
+ */
+const MERGE_METHODS = new Set(['merge', 'squash', 'rebase']);
+
+/**
+ * Pattern for valid "owner/name" repository format.
+ * @type {RegExp}
+ */
+const REPO_RE = /^[^/]+\/[^/]+$/;
+
+/**
  * Validates and normalizes a raw config object parsed from loreli.yml.
  * Ensures types are correct and unknown keys are stripped.
  *
@@ -15,7 +27,7 @@ export function validate(raw) {
 
   const out = {};
 
-  if (typeof raw.repo === 'string') out.repo = raw.repo;
+  if (typeof raw.repo === 'string' && REPO_RE.test(raw.repo)) out.repo = raw.repo;
 
   if (typeof raw.theme === 'string') {
     out.theme = raw.theme;
@@ -34,7 +46,7 @@ export function validate(raw) {
 
   if (raw.merge && typeof raw.merge === 'object') {
     out.merge = {};
-    if (typeof raw.merge.method === 'string') out.merge.method = raw.merge.method;
+    if (typeof raw.merge.method === 'string' && MERGE_METHODS.has(raw.merge.method)) out.merge.method = raw.merge.method;
     if (typeof raw.merge.base === 'string') out.merge.base = raw.merge.base;
 
     if (typeof raw.merge.hitl === 'boolean') {
@@ -192,6 +204,18 @@ export function validate(raw) {
     if (!Object.keys(out.backends).length) delete out.backends;
   }
 
+  if (raw.classify && typeof raw.classify === 'object') {
+    out.classify = {};
+    if (typeof raw.classify.model === 'string') out.classify.model = raw.classify.model;
+    if (typeof raw.classify.maxLines === 'number' && raw.classify.maxLines > 0) out.classify.maxLines = raw.classify.maxLines;
+    if (typeof raw.classify.maxRetries === 'number' && raw.classify.maxRetries > 0) out.classify.maxRetries = raw.classify.maxRetries;
+    const t = raw.classify.timeout;
+    if (t != null) {
+      try { out.classify.timeout = typeof t === 'number' ? t : ms(t); } catch { /* invalid — falls to default */ }
+    }
+    if (!Object.keys(out.classify).length) delete out.classify;
+  }
+
   if (raw.trace && typeof raw.trace === 'object') {
     out.trace = {};
     if (typeof raw.trace.enabled === 'boolean') out.trace.enabled = raw.trace.enabled;
@@ -268,7 +292,7 @@ export function validate(raw) {
 
   if (raw.github && typeof raw.github === 'object') {
     out.github = {};
-    if (typeof raw.github.token === 'string') out.github.token = raw.github.token;
+    if (typeof raw.github.token === 'string' && raw.github.token.length > 0) out.github.token = raw.github.token;
   }
 
   return out;

@@ -83,10 +83,11 @@ export class ReviewWorkflow extends Workflow {
   /**
    * PRs that have been fully processed (merged, failed, or escalated).
    * Prevents scan() from re-adding PRs after land() removes them.
+   * Entries are `{ addedAt: number }` for TTL-based pruning.
    *
-   * @type {Set<number>}
+   * @type {Map<number, number>}
    */
-  _completed = new Set();
+  _completed = new Map();
 
   /**
    * Preserved round counts for evicted PRs. When a reviewer is evicted
@@ -94,10 +95,18 @@ export class ReviewWorkflow extends Workflow {
    * the round count must carry over so the escalation threshold
    * (maxRounds) is eventually reached. Without this, evict → scan
    * cycles reset rounds to 0 indefinitely.
+   * Entries are `{ rounds, addedAt }` for TTL-based pruning.
    *
-   * @type {Map<number, number>}
+   * @type {Map<number, {rounds: number, addedAt: number}>}
    */
   _evictedRounds = new Map();
+
+  /**
+   * TTL for completed/evicted entries (1 hour). Entries older than
+   * this are pruned during hydrate() to prevent unbounded growth.
+   * @type {number}
+   */
+  static PRUNE_TTL = 3_600_000;
 
   /**
    * Extract linked issue numbers from a PR body using GitHub closing
@@ -346,7 +355,7 @@ export class ReviewWorkflow extends Workflow {
                name === 'loreli:merge-failed';
       });
       if (isTerminal) {
-        this._completed.add(pr.number);
+        this._completed.set(pr.number, Date.now());
         continue;
       }
 
@@ -388,8 +397,18 @@ export class ReviewWorkflow extends Workflow {
     for (const prNum of this._watched.keys()) {
       if (!prs.some(function match(p) { return p.number === prNum; })) {
         this._watched.delete(prNum);
-        this._completed.add(prNum);
+        this._completed.set(prNum, Date.now());
       }
+    }
+
+    // Prune stale entries to prevent unbounded growth in long-running sessions
+    const ttl = ReviewWorkflow.PRUNE_TTL;
+    const now = Date.now();
+    for (const [prNum, addedAt] of this._completed) {
+      if (now - addedAt > ttl) this._completed.delete(prNum);
+    }
+    for (const [prNum, entry] of this._evictedRounds) {
+      if (now - entry.addedAt > ttl) this._evictedRounds.delete(prNum);
     }
   }
 
@@ -448,7 +467,7 @@ export class ReviewWorkflow extends Workflow {
         // be evicted immediately — no proof-of-life needed.
         if (this.orchestrator._removed?.has(tracking.reviewer)) {
           log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} was locally removed`);
-          this._evictedRounds.set(prNum, tracking.rounds);
+          this._evictedRounds.set(prNum, { rounds: tracking.rounds, addedAt: Date.now() });
           this._watched.delete(prNum);
           await this._releaseReviewer(repo, prNum, tracking.reviewer,
             `Review claim released — reviewer \`${tracking.reviewer}\` is no longer active.`);
@@ -462,7 +481,7 @@ export class ReviewWorkflow extends Workflow {
           continue;
         }
         log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} proof-of-life expired`);
-        this._evictedRounds.set(prNum, tracking.rounds);
+        this._evictedRounds.set(prNum, { rounds: tracking.rounds, addedAt: Date.now() });
         this._watched.delete(prNum);
         await this._releaseReviewer(repo, prNum, tracking.reviewer,
           `Review claim released — no proof of life from \`${tracking.reviewer}\`.`);
@@ -475,7 +494,7 @@ export class ReviewWorkflow extends Workflow {
       // recovery.
       if (reviewer.state === 'dormant') {
         log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} is dormant`);
-        this._evictedRounds.set(prNum, tracking.rounds);
+        this._evictedRounds.set(prNum, { rounds: tracking.rounds, addedAt: Date.now() });
         this._watched.delete(prNum);
         await this._releaseReviewer(repo, prNum, tracking.reviewer,
           `Review claim released — reviewer \`${tracking.reviewer}\` is dormant.`);
@@ -498,7 +517,7 @@ export class ReviewWorkflow extends Workflow {
           });
           if (!submitted) {
             log.warn(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} dispatched ${Math.round(elapsed / 1000)}s ago with no review`);
-            this._evictedRounds.set(prNum, tracking.rounds);
+            this._evictedRounds.set(prNum, { rounds: tracking.rounds, addedAt: Date.now() });
             this._watched.delete(prNum);
             await this._releaseReviewer(repo, prNum, tracking.reviewer,
               `Review claim released — reviewer \`${tracking.reviewer}\` stalled (${Math.round(elapsed / 1000)}s, no review submitted).`);
@@ -516,7 +535,7 @@ export class ReviewWorkflow extends Workflow {
           continue;
         }
         log.info(`scan: evicting PR #${prNum} — reviewer ${tracking.reviewer} confirmed stalled via PoL`);
-        this._evictedRounds.set(prNum, tracking.rounds);
+        this._evictedRounds.set(prNum, { rounds: tracking.rounds, addedAt: Date.now() });
         this._watched.delete(prNum);
         await this._releaseReviewer(repo, prNum, tracking.reviewer,
           `Review claim released — reviewer \`${tracking.reviewer}\` confirmed stalled.`);
@@ -631,7 +650,7 @@ export class ReviewWorkflow extends Workflow {
           } catch (err) {
             log.warn(`scan: HITL failed for CRITICAL PR #${pr.number}: ${err.message}`);
           }
-          this._completed.add(pr.number);
+          this._completed.set(pr.number, Date.now());
           log.info(`scan: PR #${pr.number} escalated to HITL — risk verdict CRITICAL`);
           continue;
         }
@@ -696,7 +715,8 @@ export class ReviewWorkflow extends Workflow {
         await checkout(reviewerCwd, pr.head, base, options);
         log.info(`scan: checked out ${pr.head} in ${reviewer.identity.name}'s workspace`);
       } catch (err) {
-        log.warn(`scan: branch checkout failed for ${reviewer.identity.name}: ${err.message}`);
+        log.warn(`scan: branch checkout failed for ${reviewer.identity.name}: ${err.message} — skipping PR`);
+        continue;
       }
 
       const files = await this.hub.files(repo, pr.number);
@@ -729,7 +749,7 @@ export class ReviewWorkflow extends Workflow {
       await this.dispatch(reviewer, templateVars);
       this.orchestrator.activity(reviewer.identity.name);
 
-      const restored = this._evictedRounds.get(pr.number) ?? 0;
+      const restored = this._evictedRounds.get(pr.number)?.rounds ?? 0;
       this._evictedRounds.delete(pr.number);
 
       this._watched.set(pr.number, {
@@ -814,7 +834,7 @@ export class ReviewWorkflow extends Workflow {
     }
 
     this._watched.delete(prNum);
-    this._completed.add(prNum);
+    this._completed.set(prNum, Date.now());
 
     // Kill the reviewer — the PR is closed, no review needed.
     if (tracking.reviewer && this.orchestrator.agents.has(tracking.reviewer)) {
@@ -906,18 +926,22 @@ export class ReviewWorkflow extends Workflow {
 
       const feedbackEnabled = this.orchestrator.cfg?.get?.('feedback.enabled') ?? true;
       if (feedbackEnabled && latest.body) {
-        const categories = this.orchestrator.cfg?.get?.('feedback.categories');
-        const { category, confidence } = classify(latest.body, { categories });
-        if (confidence > 0) {
-          const identity = this.orchestrator.clientIdentity;
-          const provider = this.orchestrator.agents.get(tracking.reviewer)?.identity?.provider ?? 'unknown';
-          const marker = mark('feedback', { category, confidence: confidence.toFixed(2), provider });
-          const visible = `Feedback routing note: classified latest review as **${category}** (${confidence.toFixed(2)} confidence).`;
-          try {
-            if (identity) await this.hub.as(identity, 'orchestrator').comment(repo, prNum, `${marker}\n${visible}`);
-            log.debug(`forward: classified feedback on PR #${prNum} as ${category} (${confidence.toFixed(2)})`);
-          } catch (err) { log.debug(`forward: feedback marker failed: ${err.message}`); }
-        }
+        try {
+          const { category, confidence } = await classify(latest.body, {
+            backends: this.orchestrator.backendRegistry,
+            config: this.orchestrator.cfg
+          });
+          if (confidence > 0) {
+            const identity = this.orchestrator.clientIdentity;
+            const provider = this.orchestrator.agents.get(tracking.reviewer)?.identity?.provider ?? 'unknown';
+            const marker = mark('feedback', { category, confidence: confidence.toFixed(2), provider });
+            const visible = `Feedback routing note: classified latest review as **${category}** (${confidence.toFixed(2)} confidence).`;
+            try {
+              if (identity) await this.hub.as(identity, 'orchestrator').comment(repo, prNum, `${marker}\n${visible}`);
+              log.debug(`forward: classified feedback on PR #${prNum} as ${category} (${confidence.toFixed(2)})`);
+            } catch (err) { log.debug(`forward: feedback marker failed: ${err.message}`); }
+          }
+        } catch (err) { log.debug(`forward: feedback classification unavailable, skipping marker: ${err.message}`); }
       }
 
       // Reset so _redispatch can fire again when the action agent
@@ -927,6 +951,47 @@ export class ReviewWorkflow extends Workflow {
       forwarded.push({ pr: prNum, action: tracking.agent });
 
       log.info(`forward: relayed feedback on PR #${prNum} to ${tracking.agent} (round ${tracking.rounds})`);
+    }
+
+    // ── Conflict nudge ──────────────────────────────────
+    // Check watched PRs for merge conflicts and nudge the action agent
+    // to rebase. GitHub computes mergeable asynchronously on single-PR
+    // fetches — null means pending, skip until next tick.
+    for (const [prNum, tracking] of this._watched) {
+      const agent = this.orchestrator.agents.get(tracking.agent);
+      if (!agent) continue;
+
+      let pr;
+      try {
+        pr = await this.hub.pull(repo, prNum);
+      } catch (err) {
+        log.debug(`forward: conflict check skipped for PR #${prNum}: ${err.message}`);
+        continue;
+      }
+      if (pr.mergeable == null) continue;
+
+      if (pr.mergeable) {
+        if (tracking.conflictNotifiedSha) {
+          log.info(`forward: PR #${prNum} conflict resolved`);
+          tracking.conflictNotifiedSha = null;
+        }
+        continue;
+      }
+
+      if (tracking.conflictNotifiedSha === pr.headSha) continue;
+
+      if (agent.state === 'dormant') await agent.spawn();
+
+      const base = pr.base || 'main';
+      await agent.send(
+        `Your pull request #${prNum} has merge conflicts with \`${base}\`. ` +
+        `Rebase your branch onto \`origin/${base}\`, resolve the conflicts, ` +
+        `and force-push to update the PR.`
+      );
+      this.orchestrator.activity(agent.identity.name);
+      tracking.conflictNotifiedSha = pr.headSha;
+
+      log.info(`forward: nudged ${tracking.agent} to resolve conflict on PR #${prNum}`);
     }
 
     return forwarded;
@@ -939,7 +1004,7 @@ export class ReviewWorkflow extends Workflow {
  * approval. Auto-merges or triggers Human In The Loop (HITL).
    *
    * @param {string} repo - Repository in "owner/name" format.
-   * @returns {Promise<Array<{pr: number, merged: boolean, gated: boolean}>>}
+   * @returns {Promise<Array<{pr: number, merged: boolean, gated: boolean, agent: string}>>}
    */
   async land(repo) {
     if (!this._watched.size) return [];
@@ -987,36 +1052,37 @@ export class ReviewWorkflow extends Workflow {
       if (hitlEnabled && humanReviewers.length) {
         await this.hitl(repo, prNum);
         this._watched.delete(prNum);
-        this._completed.add(prNum);
-        landed.push({ pr: prNum, merged: false, gated: true });
+        this._completed.set(prNum, Date.now());
+        landed.push({ pr: prNum, merged: false, gated: true, agent: tracking.agent });
         log.info(`land: PR #${prNum} escalated to HITL`);
       } else {
         try {
           await this.hub.merge(repo, prNum, { method });
           await this.reconcile(repo, prNum);
           this._watched.delete(prNum);
-          this._completed.add(prNum);
-          landed.push({ pr: prNum, merged: true, gated: false });
+          this._completed.set(prNum, Date.now());
+          landed.push({ pr: prNum, merged: true, gated: false, agent: tracking.agent });
           log.info(`land: PR #${prNum} merged via ${method}`);
         } catch (err) {
           // Merge failure escalation: alert humans instead of silently
           // abandoning. 405 = not mergeable, 409 = merge conflict.
           this._watched.delete(prNum);
-          this._completed.add(prNum);
-          landed.push({ pr: prNum, merged: false, gated: false });
+          this._completed.set(prNum, Date.now());
+          landed.push({ pr: prNum, merged: false, gated: false, agent: tracking.agent });
 
-          const signer = this.agents()[0]?.identity ?? this.orchestrator.clientIdentity;
-          if (signer) {
-            try {
-              const scoped = this.hub.as(signer, 'reviewer');
-              await scoped.comment(repo, prNum,
-                `${mark('hitl')}\n**Merge failed — needs human attention**\n\n` +
-                `Auto-merge failed: \`${err.message}\`\n\n` +
-                `Please resolve the issue and merge manually.`);
-              await this.hub.label(repo, prNum, ['loreli:needs-attention', 'loreli:merge-failed']);
-            } catch (labelErr) {
-              log.warn(`land: failed to label merge-failure on PR #${prNum}: ${labelErr.message}`);
+          try {
+            const signer = this.agents()[0]?.identity ?? this.orchestrator.clientIdentity;
+            const body = `${mark('hitl')}\n**Merge failed — needs human attention**\n\n` +
+              `Auto-merge failed: \`${err.message}\`\n\n` +
+              `Please resolve the issue and merge manually.`;
+            if (signer) {
+              await this.hub.as(signer, 'reviewer').comment(repo, prNum, body);
+            } else {
+              await this.hub.comment(repo, prNum, body);
             }
+            await this.hub.label(repo, prNum, ['loreli:needs-attention', 'loreli:merge-failed']);
+          } catch (labelErr) {
+            log.warn(`land: failed to label merge-failure on PR #${prNum}: ${labelErr.message}`);
           }
 
           log.warn(`land: merge failed for PR #${prNum}: ${err.message}`);
@@ -1036,26 +1102,17 @@ export class ReviewWorkflow extends Workflow {
       }
     }
 
-    // Kill action agents when all watched PRs have been finalized.
-    // GitHub's issue auto-close ("Closes #N") is asynchronous — the
-    // linked issue may still appear "open" milliseconds after merge.
-    // Checking issue state here causes a race: land() sees open issues,
-    // skips the kill, and the action agent stays "working" forever
-    // (reap only touches dormant agents). Instead, unconditionally
-    // kill action agents when no PRs remain in flight. If new issues
-    // appear (human-created or from another planning cycle), the
-    // reactor's next tick will re-enlist fresh agents via start_work.
-    if (landed.length > 0 && this._watched.size === 0) {
-      const actions = [...this.orchestrator.agents.values()]
-        .filter(function isAction(a) { return a.role === 'action'; });
-
-      for (const a of actions) {
-        try {
-          await this.orchestrator.kill(a.identity.name);
-          log.info(`land: stopped action agent ${a.identity.name} — all PRs finalized`);
-        } catch (err) {
-          log.warn(`land: failed to stop action agent ${a.identity.name}: ${err.message}`);
-        }
+    // Kill action agents whose PRs were finalized (merged, gated, or
+    // failed). Only targets agents that owned a landed PR — unrelated
+    // action agents working on other issues are left untouched.
+    const landedAgents = new Set(landed.map(function agent(l) { return l.agent; }));
+    for (const name of landedAgents) {
+      if (!name || !this.orchestrator.agents.has(name)) continue;
+      try {
+        await this.orchestrator.kill(name);
+        log.info(`land: stopped action agent ${name} — PR finalized`);
+      } catch (err) {
+        log.warn(`land: failed to stop action agent ${name}: ${err.message}`);
       }
     }
 
@@ -1253,7 +1310,7 @@ export class ReviewWorkflow extends Workflow {
     if (humanReviewers.length) {
       await this.hitl(repo, prNum);
       this._watched.delete(prNum);
-      this._completed.add(prNum);
+      this._completed.set(prNum, Date.now());
       log.info(`escalate: PR #${prNum} handed to human reviewers after ${tracking.rounds} rounds`);
       return;
     }

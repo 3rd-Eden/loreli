@@ -439,6 +439,38 @@ describe('loreli/config', function loreliConfig() {
         assert.deepEqual(result.feedback.categories, ['valid', 'also-valid']);
       });
     });
+
+    it('rejects invalid repo format', function invalidRepoFormat() {
+      const result = validate({ repo: 'invalid' });
+      assert.equal(result.repo, undefined);
+    });
+
+    it('accepts valid owner/name repo format', function validRepoFormat() {
+      const result = validate({ repo: 'owner/name' });
+      assert.equal(result.repo, 'owner/name');
+    });
+
+    it('rejects invalid merge method', function invalidMergeMethod() {
+      const result = validate({ merge: { method: 'invalid' } });
+      assert.equal(result.merge?.method, undefined);
+    });
+
+    it('accepts valid merge methods', function validMergeMethods() {
+      for (const method of ['merge', 'squash', 'rebase']) {
+        const result = validate({ merge: { method } });
+        assert.equal(result.merge.method, method);
+      }
+    });
+
+    it('rejects empty github token', function emptyToken() {
+      const result = validate({ github: { token: '' } });
+      assert.equal(result.github?.token, undefined);
+    });
+
+    it('accepts non-empty github token', function validToken() {
+      const result = validate({ github: { token: 'ghp_test' } });
+      assert.equal(result.github.token, 'ghp_test');
+    });
   });
 
   describe('Config', function configClass() {

@@ -1,7 +1,7 @@
 /**
  * Knowledge capture engine — the write path.
  *
- * Classifies review feedback, detects recurring patterns across PRs,
+ * Classifies review feedback via LLM, detects recurring patterns across PRs,
  * proposes promotions via GitHub Discussions, and applies approved
  * promotions by creating issues.
  *
@@ -9,58 +9,31 @@
  */
 
 import { mark, parse } from 'loreli/marker';
+import { classify as llmClassify } from 'loreli/classify';
 import { logger } from 'loreli/log';
 import { createHash } from 'node:crypto';
 
 const log = logger('knowledge');
 
 /**
- * Keyword patterns for heuristic feedback classification.
- * Each entry maps a category to an array of regex patterns.
+ * Classify review feedback text into a category via LLM.
  *
- * @type {Record<string, RegExp[]>}
- */
-const KEYWORDS = {
-  naming: [/\bnam(e|ing)\b/i, /\brename\b/i, /\bprefix\b/i, /\bconvention\b/i, /\bcamelCase\b/i],
-  architecture: [/\barchitect/i, /\bstructur/i, /\bmodule\b/i, /\bpackage\b/i, /\brefactor/i, /\bdecouple/i],
-  testing: [/\btest/i, /\bcoverage\b/i, /\bassert/i, /\bfixture/i, /\bTDD\b/i, /\bmock\b/i],
-  documentation: [/\bdoc(s|ument)/i, /\bREADME\b/i, /\bJSDoc\b/i, /\bcomment/i, /\bexplain/i],
-  performance: [/\bperform/i, /\boptimiz/i, /\bslow\b/i, /\bmemory\b/i, /\bN\+1\b/i, /\bcache\b/i],
-  security: [/\bsecur/i, /\bsecret/i, /\btoken\b/i, /\bauth/i, /\bvulnerab/i, /\binject/i]
-};
-
-/**
- * Classify review feedback text into a category using keyword heuristics.
+ * Delegates to `loreli/classify` using the `feedback` prompt template.
+ * The prompt defines six categories: naming, architecture, testing,
+ * documentation, performance, security.
  *
  * @param {string} feedback - Review comment text.
  * @param {object} [opts] - Options.
- * @param {string[]} [opts.categories] - Allowed categories (defaults to all).
- * @returns {{category: string, confidence: number}}
+ * @param {object} opts.backends - BackendRegistry instance. Required.
+ * @param {object} [opts.config] - Config instance for model/timeout resolution.
+ * @returns {Promise<{category: string, confidence: number}>}
  */
-export function classify(feedback, opts = {}) {
-  const allowed = opts.categories ?? Object.keys(KEYWORDS);
-  const scores = {};
-
-  for (const cat of allowed) {
-    const patterns = KEYWORDS[cat];
-    if (!patterns) continue;
-    scores[cat] = 0;
-    for (const re of patterns) {
-      if (re.test(feedback)) scores[cat]++;
-    }
-  }
-
-  let best = 'documentation';
-  let max = 0;
-  for (const [cat, score] of Object.entries(scores)) {
-    if (score > max) {
-      max = score;
-      best = cat;
-    }
-  }
-
-  const confidence = max > 0 ? Math.min(max / 3, 1) : 0;
-  return { category: best, confidence };
+export async function classify(feedback, opts = {}) {
+  const result = await llmClassify('feedback', feedback, {
+    backends: opts.backends,
+    config: opts.config
+  });
+  return { category: result.category, confidence: result.confidence ?? 0.8 };
 }
 
 /**
@@ -338,25 +311,6 @@ export async function apply(hub, repo, promotion) {
 }
 
 /**
- * Blocker signal patterns (case-insensitive). #REF is replaced with the
- * actual #N reference when testing. A ref matches as a blocker if any
- * pattern matches the joined comment text.
- *
- * @type {RegExp[]}
- */
-const BLOCKER_SIGNALS = [
-  /\bneed(?:s|ed)?\b.*#REF\b/i,
-  /\bblock(?:s|ed|ing)?\s+(?:by\s+)?#REF\b/i,
-  /\bdepend(?:s|ing)?\s+on\s+#REF\b/i,
-  /\bwait(?:s|ing)?\s+(?:for|on)\s+#REF\b/i,
-  /\brequir(?:es?|ing)\b.*#REF\b/i,
-  /\bprerequisite\b.*#REF\b/i,
-  /\bafter\s+#REF\s+(?:is\s+)?(?:resolved|merged|closed)/i,
-  /\bbefore\s+(?:we|this)\s+can\b.*#REF\b/i,
-  /\bcan(?:no|')?t\s+(?:proceed|start|continue)\b.*#REF\b/i
-];
-
-/**
  * Extract unique issue/PR number references from discussion comments.
  * Matches `#N` patterns in comment bodies.
  *
@@ -372,41 +326,33 @@ export function extractRefs(comments) {
 }
 
 /**
- * Classify issue/PR references as blockers or informational using keyword
- * heuristics. For each ref, scans the comment text around that ref for
- * blocker signal patterns. Returns structured classification so the caller
- * can verify blockers against the hub before parking a discussion.
+ * Classify issue/PR references as blockers or informational via LLM.
+ *
+ * Delegates to `loreli/classify` using the `blocker` prompt template,
+ * which returns per-ref classification: `{blockers: [...], references: [...]}`.
  *
  * @param {Array<{body: string, author?: string}>} comments - Discussion comments containing the refs.
  * @param {number[]} refs - Extracted reference numbers.
- * @returns {{blockers: number[], references: number[]}}
+ * @param {object} [opts] - Options.
+ * @param {object} opts.backends - BackendRegistry instance. Required.
+ * @param {object} [opts.config] - Config instance.
+ * @returns {Promise<{blockers: number[], references: number[]}>}
  */
-export function classifyRefs(comments, refs) {
+export async function classifyRefs(comments, refs, opts = {}) {
   if (!refs.length) return { blockers: [], references: [] };
 
   const text = comments.map(function format(c) {
     return c.author ? `${c.author}: ${c.body}` : c.body;
   }).join('\n');
 
-  const blockers = [];
-  const references = [];
+  const result = await llmClassify('blocker', text, {
+    backends: opts.backends,
+    config: opts.config,
+    vars: { refs: refs.map(function fmt(r) { return '#' + r; }).join(', ') }
+  });
 
-  for (const ref of refs) {
-    const refStr = '#' + ref;
-    let isBlocker = false;
-
-    for (const pattern of BLOCKER_SIGNALS) {
-      const source = pattern.source.replace(/#REF\b/g, refStr);
-      const re = new RegExp(source, pattern.flags);
-      if (re.test(text)) {
-        isBlocker = true;
-        break;
-      }
-    }
-
-    if (isBlocker) blockers.push(ref);
-    else references.push(ref);
-  }
-
-  return { blockers, references };
+  return {
+    blockers: result.blockers ?? [],
+    references: result.references ?? []
+  };
 }

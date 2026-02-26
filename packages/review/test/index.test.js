@@ -8,7 +8,7 @@
  */
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ReviewWorkflow } from '../src/index.js';
@@ -550,6 +550,51 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
     });
 
+    it('skips PR when checkout throws', async function scanSkipsOnCheckoutFailure(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const badCwd = join(tmpDir, 'no-git-review');
+      await mkdir(badCwd, { recursive: true });
+
+      const sent = [];
+      const action = await createAgent(backends, registry, 'action', 'openai');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = badCwd;
+      reviewer.send = async function send(prompt) { sent.push(prompt); };
+
+      const hub = claimAware({
+        pulls: async () => [{
+          number: 88,
+          head: `${action.identity.name}/issue-1`,
+          base: 'main',
+          title: 'Checkout test',
+          body: '',
+          labels: [{ name: 'loreli:low-risk' }]
+        }],
+        files: async () => [{ filename: 'test.js', status: 'added', additions: 5, deletions: 0 }]
+      });
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage,
+        config
+      });
+
+      await orch.spawn(action);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      const dispatched = await workflow.scan('owner/repo');
+
+      assert.equal(dispatched.length, 0, 'reviewer should NOT be dispatched when checkout throws');
+      assert.equal(sent.length, 0, 'reviewer should not receive send() when checkout throws');
+
+      await orch.kill(action.identity.name);
+      await orch.kill(reviewer.identity.name);
+    });
+
     it('preserves round count across reviewer evictions', async function scanPreservesRounds(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
@@ -724,6 +769,134 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
     });
 
+    it('nudges action agent when PR has merge conflict', async function forwardConflictNudge() {
+      const sent = [];
+      const hub = {
+        reviews: async function reviews() { return []; },
+        pull: async function pull() {
+          return { number: 10, headSha: 'sha-1', base: 'main', mergeable: false, mergeableState: 'dirty' };
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const action = {
+        identity: { name: 'action-0', provider: 'openai' },
+        role: 'action',
+        state: 'working',
+        async send(prompt) { sent.push(prompt); }
+      };
+      orch.agents.set('action-0', action);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[10, { agent: 'action-0', reviewer: 'reviewer-0', rounds: 0 }]]);
+
+      await workflow.forward('owner/repo');
+
+      assert.equal(sent.length, 1, 'should send one conflict nudge');
+      assert.ok(sent[0].includes('merge conflicts'), 'nudge should mention merge conflicts');
+      assert.equal(workflow._watched.get(10).conflictNotifiedSha, 'sha-1',
+        'should track notified sha to prevent re-nudging');
+    });
+
+    it('skips conflict nudge when mergeable is null', async function forwardConflictSkipsNull() {
+      const sent = [];
+      const hub = {
+        reviews: async function reviews() { return []; },
+        pull: async function pull() {
+          return { number: 11, headSha: 'sha-2', base: 'main', mergeable: null, mergeableState: null };
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const action = {
+        identity: { name: 'action-0', provider: 'openai' },
+        role: 'action',
+        state: 'working',
+        async send(prompt) { sent.push(prompt); }
+      };
+      orch.agents.set('action-0', action);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[11, { agent: 'action-0', reviewer: 'reviewer-0', rounds: 0 }]]);
+
+      await workflow.forward('owner/repo');
+      assert.equal(sent.length, 0, 'should not nudge when mergeable is null');
+    });
+
+    it('deduplicates conflict nudge by headSha', async function forwardConflictDedup() {
+      const sent = [];
+      const hub = {
+        reviews: async function reviews() { return []; },
+        pull: async function pull() {
+          return { number: 12, headSha: 'sha-3', base: 'main', mergeable: false, mergeableState: 'dirty' };
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const action = {
+        identity: { name: 'action-0', provider: 'openai' },
+        role: 'action',
+        state: 'working',
+        async send(prompt) { sent.push(prompt); }
+      };
+      orch.agents.set('action-0', action);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[12, { agent: 'action-0', reviewer: 'reviewer-0', rounds: 0 }]]);
+
+      await workflow.forward('owner/repo');
+      assert.equal(sent.length, 1, 'first tick should nudge');
+
+      await workflow.forward('owner/repo');
+      assert.equal(sent.length, 1, 'second tick with same sha must not re-nudge');
+    });
+
+    it('clears conflict tracking when PR becomes mergeable', async function forwardConflictClears() {
+      let mergeable = false;
+      const hub = {
+        reviews: async function reviews() { return []; },
+        pull: async function pull() {
+          return { number: 13, headSha: 'sha-4', base: 'main', mergeable, mergeableState: mergeable ? 'clean' : 'dirty' };
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      const action = {
+        identity: { name: 'action-0', provider: 'openai' },
+        role: 'action',
+        state: 'working',
+        async send() {}
+      };
+      orch.agents.set('action-0', action);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[13, { agent: 'action-0', reviewer: 'reviewer-0', rounds: 0 }]]);
+
+      await workflow.forward('owner/repo');
+      assert.equal(workflow._watched.get(13).conflictNotifiedSha, 'sha-4');
+
+      mergeable = true;
+      await workflow.forward('owner/repo');
+      assert.equal(workflow._watched.get(13).conflictNotifiedSha, null,
+        'should clear conflict marker when PR is mergeable again');
+    });
+
   });
 
   // ── Land ────────────────────────────────────────────────
@@ -859,8 +1032,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(landed[0].merged, true);
       assert.ok(merged, 'hub.merge should have been called');
 
-      // land() kills both reviewer and action (all PRs finalized)
-      // so cleanup is a no-op — verify they're gone
+      // land() kills both the PR's reviewer and its associated action agent
       assert.ok(!orch.agents.has(action.identity.name),
         'action agent should already be killed by land()');
       assert.ok(!orch.agents.has(reviewer.identity.name),
@@ -1031,9 +1203,8 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(!orch.agents.has(reviewer.identity.name),
         'reviewer must be killed immediately when PR is merged — not left for stall detection');
 
-      // Action also killed by land() — all PRs finalized
       assert.ok(!orch.agents.has(action.identity.name),
-        'action agent should already be killed by land()');
+        'action agent should be killed by land() — its PR was finalized');
     });
 
     it('posts signoff comment before merge for audit trail', async function landPostsSignoff(t) {
@@ -1082,9 +1253,8 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(mergeIdx >= 0, 'merge should happen');
       assert.ok(signoffIdx < mergeIdx, 'signoff comment must come before merge');
 
-      // land() kills both reviewer and action — all PRs finalized
       assert.ok(!orch.agents.has(action.identity.name),
-        'action agent should already be killed by land()');
+        'action agent should be killed by land() — its PR was finalized');
     });
     it('applies HITL labels and posts comment when merge fails', async function landMergeFail(t) {
       if (await skipWithoutBackends(t, backends)) return;
@@ -1138,9 +1308,8 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.equal(landed.length, 1, 'should return a landed entry');
       assert.equal(landed[0].merged, false, 'merged should be false on failure');
 
-      // land() kills both reviewer and action — all PRs finalized
       assert.ok(!orch.agents.has(action.identity.name),
-        'action agent should already be killed by land()');
+        'action agent should be killed by land() — its PR was finalized');
     });
 
     it('kills action agent when last PR merges', async function landKillsAction(t) {
@@ -1169,13 +1338,11 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       await workflow.land('owner/repo');
 
-      // After merging the last PR, action agent should be killed
-      // unconditionally — reactor handles re-enlistment for new work
       assert.ok(!orch.agents.has(action.identity.name),
-        'action agent should be killed when all PRs finalize');
+        'action agent should be killed — its PR was merged');
     });
 
-    it('kills action agents unconditionally when all PRs finalize', async function landKillsActionAlways(t) {
+    it('kills the PR owner action agent even when open issues remain', async function landKillsPROwner(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
       const action = await createAgent(backends, registry, 'action', 'openai');
@@ -1184,10 +1351,6 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       const hub = {
         reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
         merge: async () => {},
-        // Open loreli issues still exist — but land() must kill action
-        // agents regardless. GitHub auto-close is async; relying on
-        // issue state here causes zombie agents. The reactor re-enlists
-        // fresh agents when new work appears.
         issues: async () => [{ number: 5, labels: [{ name: 'loreli' }] }],
         as() { return { async comment() {} }; }
       };
@@ -1205,9 +1368,46 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       await workflow.land('owner/repo');
 
-      // Action agent killed even with open issues — reactor re-enlists
       assert.ok(!orch.agents.has(action.identity.name),
-        'action agent must be killed when all PRs finalize — reactor handles re-enlistment');
+        'action agent must be killed when its PR is finalized — open issues do not prevent cleanup');
+    });
+
+    it('does not kill unrelated action agents when a PR finalizes', async function landSparesUnrelated(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      const prOwner = await createAgent(backends, registry, 'action', 'openai');
+      const unrelated = await createAgent(backends, registry, 'action', 'anthropic');
+      const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+
+      const hub = {
+        reviews: async () => [{ id: 1, state: 'APPROVED', author: 'test', submitted: new Date().toISOString() }],
+        merge: async () => {},
+        issues: async () => [],
+        as() { return { async comment() {} }; }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config
+      });
+
+      await orch.spawn(prOwner);
+      await orch.spawn(unrelated);
+      await orch.spawn(reviewer);
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      workflow._watched = new Map([[99, { agent: prOwner.identity.name, reviewer: reviewer.identity.name, rounds: 0 }]]);
+
+      await workflow.land('owner/repo');
+
+      assert.ok(!orch.agents.has(prOwner.identity.name),
+        'action agent associated with the landed PR should be killed');
+      assert.ok(!orch.agents.has(reviewer.identity.name),
+        'reviewer should be killed');
+      assert.ok(orch.agents.has(unrelated.identity.name),
+        'unrelated action agent must survive — it is working on a different issue');
+
+      await orch.kill(unrelated.identity.name);
     });
 
     it('scan does not re-add PRs that failed to merge', async function scanSkipsCompleted(t) {
@@ -1253,9 +1453,8 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(!workflow._watched.has(55),
         'scan() must not re-add a PR that previously failed to merge');
 
-      // land() kills both reviewer and action — all PRs finalized
       assert.ok(!orch.agents.has(action.identity.name),
-        'action agent should already be killed by land()');
+        'action agent should be killed by land() — its PR was finalized');
     });
   });
 
@@ -1578,6 +1777,29 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       assert.equal(workflow._watched.get(42).rounds, 5,
         'existing tracking should not be overwritten');
+    });
+
+    it('hydrate prunes stale _completed entries', async function hydratePrunesCompleted() {
+      const hub = {
+        pulls: async () => []
+      };
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage,
+        config
+      });
+
+      const wf = new ReviewWorkflow(orch, hub);
+      wf._completed.set(1, Date.now() - ReviewWorkflow.PRUNE_TTL - 1000);
+      wf._completed.set(2, Date.now());
+
+      await wf.hydrate('owner/repo');
+
+      assert.ok(!wf._completed.has(1), 'old entry should be pruned');
+      assert.ok(wf._completed.has(2), 'recent entry should remain');
     });
 
     it('includes hydrate in reactor handler map', function reactorHasHydrate() {

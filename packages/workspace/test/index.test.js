@@ -630,6 +630,18 @@ describe('loreli/workspace', function loreliWorkspace() {
       assert.ok(p.includes('.loreli'), `should be under .loreli: ${p}`);
       assert.ok(p.includes('workspaces'), `should be under workspaces: ${p}`);
     });
+
+    it('pathFor() throws on unsafe names', function pathForThrows() {
+      assert.throws(() => pathFor('../etc'), /Invalid agent name/);
+      assert.throws(() => pathFor('foo bar'), /Invalid agent name/);
+      assert.throws(() => pathFor('foo/bar'), /Invalid agent name/);
+      assert.throws(() => pathFor(''), /Invalid agent name/);
+    });
+
+    it('pathFor() accepts safe names', function pathForSafe() {
+      const result = pathFor('optimus-0');
+      assert.ok(result.endsWith('loreli-optimus-0'));
+    });
   });
 
   describe('#mirror', function mirrorSuite() {

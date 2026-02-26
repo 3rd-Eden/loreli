@@ -84,6 +84,28 @@ export class ClaudeBackend extends CliAgent {
     };
   }
   /**
+   * One-shot LLM call via `claude -p` (print mode).
+   *
+   * No tmux, no workspace, no identity — just a subprocess that
+   * prints the response and exits. Uses the same model resolution
+   * and env var collection as interactive agents.
+   *
+   * @param {string} prompt - Text prompt to send.
+   * @param {object} [opts] - Options.
+   * @param {string} [opts.model='fast'] - Model alias or exact string.
+   * @param {object} [opts.config] - Config instance for model resolution.
+   * @param {number} [opts.timeout=15000] - Max execution time in ms.
+   * @returns {Promise<string>} LLM response text.
+   */
+  static async oneshot(prompt, { model, config, timeout } = {}) {
+    const resolved = resolve(model ?? 'fast', 'claude', 'anthropic', config);
+    const vars = env('claude', config) ?? {};
+    return CliAgent._exec('claude', [
+      '-p', prompt, '--model', resolved, '--output-format', 'text'
+    ], vars, timeout);
+  }
+
+  /**
    * @param {object} opts
    * @param {object} opts.identity - Agent identity.
    * @param {string} opts.role - Agent role.
@@ -113,6 +135,9 @@ export class ClaudeBackend extends CliAgent {
 
     /** @type {number} Max ms to wait for CLI readiness. */
     this.readyTimeout = opts.readyTimeout ?? READY_TIMEOUT;
+
+    /** @type {boolean} Whether MCP readiness (Phase 2) was confirmed. */
+    this._mcpReady = false;
   }
 
   /**
@@ -167,8 +192,7 @@ export class ClaudeBackend extends CliAgent {
       try {
         output = await this.tmux.capture(this.paneId);
       } catch {
-        log.warn(`${name} pane died during readiness check — proceeding`);
-        return;
+        throw new Error(`${name} pane died during readiness check`);
       }
 
       // Detect the bypass-permissions TUI confirmation dialog.
@@ -200,6 +224,7 @@ export class ClaudeBackend extends CliAgent {
         const ready = join(this.cwd, '.loreli', 'mcp-ready');
         if (existsSync(ready)) {
           log.info(`${name} MCP tools ready`);
+          this._mcpReady = true;
           try { await unlink(ready); } catch { /* already cleaned */ }
           return;
         }
@@ -209,6 +234,37 @@ export class ClaudeBackend extends CliAgent {
     }
 
     log.warn(`${name} readiness timeout after ${this.readyTimeout}ms — proceeding anyway`);
+  }
+
+  /**
+   * Wait for MCP readiness when `_navigate()` Phase 2 timed out.
+   *
+   * Polls for the `.loreli/mcp-ready` marker file that the MCP server
+   * writes after the handshake completes. Without this, prompts sent
+   * immediately after a readiness timeout are dropped because Claude
+   * Code is still in its MCP initialization state.
+   *
+   * @returns {Promise<void>}
+   */
+  async _awaitMcp() {
+    if (this._mcpReady) return;
+
+    const ready = join(this.cwd, '.loreli', 'mcp-ready');
+    const deadline = Date.now() + 30000;
+    const name = this.identity?.name ?? '?';
+
+    while (Date.now() < deadline) {
+      if (existsSync(ready)) {
+        log.info(`${name} MCP tools ready (late)`);
+        this._mcpReady = true;
+        try { await unlink(ready); } catch { /* already cleaned */ }
+        return;
+      }
+      await new Promise(function wait(r) { setTimeout(r, READY_POLL); });
+    }
+
+    log.warn(`${name} MCP readiness not confirmed — sending prompt anyway`);
+    this._mcpReady = true;
   }
 
   /**
@@ -226,6 +282,8 @@ export class ClaudeBackend extends CliAgent {
   async send(message) {
     if (!this.paneId) throw new Error('Agent not spawned — call spawn() first');
     if (this.canTransition('working')) this.transition('working');
+
+    await this._awaitMcp();
 
     if (!message.includes('\n')) {
       await this.tmux.send(this.paneId, message);

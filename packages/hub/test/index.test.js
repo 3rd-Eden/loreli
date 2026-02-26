@@ -134,6 +134,21 @@ describe('loreli/hub', function loreliHub() {
       assert.equal(repo, 'loreli');
     });
 
+    it('parse() throws on malformed repo string', function parseThrowsMalformed() {
+      const h = new GitHubHub({ token: 'test' });
+      assert.throws(() => h.parse('invalid'), /Invalid repo format/);
+      assert.throws(() => h.parse(''), /Invalid repo format/);
+      assert.throws(() => h.parse('/name'), /Invalid repo format/);
+      assert.throws(() => h.parse('owner/'), /Invalid repo format/);
+    });
+
+    it('parse() correctly splits valid owner/name', function parseSplitsValid() {
+      const h = new GitHubHub({ token: 'test' });
+      const [owner, name] = h.parse('myorg/myrepo');
+      assert.equal(owner, 'myorg');
+      assert.equal(name, 'myrepo');
+    });
+
     // Project methods use GraphQL and need a real token — they are
     // exercised in the integration suite below.
   });
@@ -1075,6 +1090,33 @@ describe('loreli/hub', function loreliHub() {
       assert.equal(result.base, 'main');
       assert.equal(result.author, 'dev');
       assert.deepEqual(result.labels, ['loreli', 'provider:anthropic'], 'Should normalize PR labels');
+    });
+
+    it('normalize includes mergeable fields from single-PR response', function normalizesMergeable() {
+      const { normalize } = GitHubHub;
+      const raw = {
+        number: 7, title: 'Conflicted', body: '', state: 'open',
+        user: { login: 'dev' }, html_url: '',
+        head: { ref: 'feature', sha: 'abc123' }, base: { ref: 'main' },
+        labels: [], created_at: '', updated_at: '',
+        mergeable: false, mergeable_state: 'dirty'
+      };
+      const result = normalize.pull(raw);
+      assert.equal(result.mergeable, false);
+      assert.equal(result.mergeableState, 'dirty');
+    });
+
+    it('normalize defaults mergeable to null when absent', function normalizesMergeableNull() {
+      const { normalize } = GitHubHub;
+      const raw = {
+        number: 8, title: 'Listed', body: '', state: 'open',
+        user: { login: 'dev' }, html_url: '',
+        head: { ref: 'feature' }, base: { ref: 'main' },
+        labels: [], created_at: '', updated_at: ''
+      };
+      const result = normalize.pull(raw);
+      assert.equal(result.mergeable, null);
+      assert.equal(result.mergeableState, null);
     });
 
     it('normalize handles null PR fields', function normalizesPrNulls() {

@@ -1,8 +1,11 @@
 import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
+import { logger } from 'loreli/log';
 import defaults from './defaults.js';
 import { validate } from './schema.js';
+
+const log = logger('config');
 
 export { defaults };
 export { validate };
@@ -71,8 +74,10 @@ export class Config {
       const raw = parse(result.content);
       this.file = validate(raw);
       this.found = true;
-    } catch {
-      // File does not exist or is unparseable — defaults will apply
+    } catch (err) {
+      if (err?.status !== 404 && err?.code !== 'ENOENT') {
+        log.warn(`config load failed for ${repo}/${path}: ${err.message}`);
+      }
       this.file = {};
       this.found = false;
     }
@@ -92,7 +97,10 @@ export class Config {
       const raw = parse(content);
       this.file = validate(raw);
       this.found = true;
-    } catch {
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        log.warn(`config loadLocal failed for ${path}: ${err.message}`);
+      }
       this.file = {};
       this.found = false;
     }

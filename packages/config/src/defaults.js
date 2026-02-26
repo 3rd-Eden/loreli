@@ -95,6 +95,12 @@ export default {
       }
     }
   },
+  classify: {
+    model: 'fast',
+    maxLines: 100,
+    timeout: ms('30s'),
+    maxRetries: 5
+  },
   trace: {
     enabled: true,
     includeOutput: true,

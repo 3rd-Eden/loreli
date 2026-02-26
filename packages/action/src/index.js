@@ -313,7 +313,8 @@ export class ActionWorkflow extends Workflow {
         try {
           await reset(cwd, agent.identity.name, issue.number, base, options);
         } catch (err) {
-          log.warn(`dispatch: workspace reset failed for ${agent.identity.name}: ${err.message}`);
+          log.warn(`dispatch: workspace reset failed for ${agent.identity.name}: ${err.message} — skipping issue`);
+          continue;
         }
 
         // Dormant agents need respawning; spawned agents are already alive.
@@ -391,7 +392,8 @@ export class ActionWorkflow extends Workflow {
     let agent = null;
     for (const c of allComments) {
       if (has(c.body, 'claim')) {
-        agent = parse(c.body, 'claim')?.agent ?? c.author;
+        const parsed = parse(c.body, 'claim')?.agent;
+        if (parsed) agent = parsed;
       }
       if (has(c.body, 'release') || has(c.body, 'restart')) {
         agent = null;
@@ -476,6 +478,23 @@ export class ActionWorkflow extends Workflow {
    * @throws {Error} When no action agents are available.
    */
   async work(repo) {
+    if (this._dispatching) return [];
+    this._dispatching = true;
+
+    try {
+      return await this._work(repo);
+    } finally {
+      this._dispatching = false;
+    }
+  }
+
+  /**
+   * Internal work implementation, guarded by _dispatching in work().
+   *
+   * @param {string} repo - Repository in "owner/name" format.
+   * @returns {Promise<Array<{issue: number, agent: string, reviewer: string|null}>>}
+   */
+  async _work(repo) {
     log.info(`work cycle: ${repo}`);
     const actions = this.agents().filter(function active(a) {
       return a.state !== 'dormant' && this._stale(a.identity?.name) !== true;
@@ -544,7 +563,8 @@ export class ActionWorkflow extends Workflow {
       try {
         await reset(cwd, agent.identity.name, issue.number, base, options);
       } catch (err) {
-        log.warn(`work: branch reset failed for ${agent.identity.name}: ${err.message}`);
+        log.warn(`work: branch reset failed for ${agent.identity.name}: ${err.message} — skipping issue`);
+        continue;
       }
 
       const issueBranch = `${agent.identity.name}/issue-${issue.number}`;
@@ -626,10 +646,19 @@ export class ActionWorkflow extends Workflow {
       });
     }
 
-    // Build a prompt with the human feedback and dispatch
+    // Fetch PR details so the rework prompt includes branch context.
+    // Without this, the agent cannot identify which branch to work on.
+    let prDetails;
+    try {
+      prDetails = await this.hub.pull(repo, pr);
+    } catch (err) {
+      log.warn(`rework: failed to fetch PR #${pr}: ${err.message}`);
+    }
+
     await this.dispatch(agent, {
       name: agent.identity.name,
       repo,
+      branch: prDetails?.head ?? `${agent.identity.name}/work`,
       faction: agent.identity.faction,
       provider: agent.identity.provider,
       model: agent.identity.model,

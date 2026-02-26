@@ -69,6 +69,22 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
           { message: /already exists/ }
         );
       });
+
+      it('rejects unsafe session names', async function createRejectsUnsafe() {
+        const t = new Tmux();
+        await assert.rejects(
+          () => t.create('foo bar'),
+          /Invalid session name/
+        );
+        await assert.rejects(
+          () => t.create('foo/bar'),
+          /Invalid session name/
+        );
+        await assert.rejects(
+          () => t.create(''),
+          /Invalid session name/
+        );
+      });
     });
 
     describe('#kill', function kill() {
@@ -816,11 +832,9 @@ describe('loreli/tmux', { concurrency: 1 }, function loreliTmux() {
       await tmux.killPane(paneId);
     });
 
-    it('capture throws for a non-existent pane', async function captureNonExistent() {
-      await assert.rejects(
-        () => tmux.capture('%99999'),
-        function isError(err) { return err instanceof Error; }
-      );
+    it('capture returns empty string for a non-existent pane', async function captureNonExistent() {
+      const output = await tmux.capture('%99999');
+      assert.equal(output, '');
     });
 
     it('multiple windows can coexist in the same session', async function multipleWindows() {

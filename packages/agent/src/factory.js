@@ -78,42 +78,47 @@ export class Factory {
 
     const identity = this.identities.acquire(theme, provider, resolved, opts.taken);
 
-    // Update context.agent before prepare() and backend construction
-    // so the Codex -c flags and .mcp.json env vars have the real name
-    // instead of null. Context is mutated in-place intentionally —
-    // callers (e.g. enlist) pass the same reference and read it back.
-    if (opts.context) {
-      opts.context.agent = identity.name;
+    try {
+      // Update context.agent before prepare() and backend construction
+      // so the Codex -c flags and .mcp.json env vars have the real name
+      // instead of null. Context is mutated in-place intentionally —
+      // callers (e.g. enlist) pass the same reference and read it back.
+      if (opts.context) {
+        opts.context.agent = identity.name;
 
-      if (!opts.context.denied) {
-        opts.context.denied = config?.get?.('agents.disallowedTools') ?? [];
+        if (!opts.context.denied) {
+          opts.context.denied = config?.get?.('agents.disallowedTools') ?? [];
+        }
       }
+
+      let cwd = opts.cwd ?? pathFor(identity.name);
+
+      // Collect scaffold descriptors from all registered backends so
+      // workspace.prepare() and workspace.create() write configs, hooks,
+      // and files generically — no backend-specific knowledge needed.
+      const descriptors = this.backends.scaffoldAll(opts.context);
+
+      // When we have full orchestration context (repo + home), create a
+      // git worktree instead of an empty directory. This gives the agent
+      // a fully checked-out repo with zero network overhead per agent —
+      // all from a shared bare mirror.
+      if (opts.context?.repo && opts.context?.home && !opts.cwd) {
+        const url = `https://github.com/${opts.context.repo}.git`;
+        const bare = await mirror(url, { home: opts.context.home, token: opts.context.token });
+        cwd = await createWorktree(bare, 'HEAD', identity.name, undefined, opts.context, descriptors);
+        log.info(`worktree ready at ${cwd} from mirror of ${opts.context.repo}`);
+      } else {
+        await prepare(cwd, opts.context, descriptors);
+      }
+
+      const agentOpts = { identity, role, cwd, model, config };
+      if (opts.context) agentOpts.context = opts.context;
+
+      log.info(`created ${identity.name} (${role}) via ${backendName}`);
+      return this.backends.create(backendName, agentOpts);
+    } catch (err) {
+      this.identities.release(identity);
+      throw err;
     }
-
-    let cwd = opts.cwd ?? pathFor(identity.name);
-
-    // Collect scaffold descriptors from all registered backends so
-    // workspace.prepare() and workspace.create() write configs, hooks,
-    // and files generically — no backend-specific knowledge needed.
-    const descriptors = this.backends.scaffoldAll(opts.context);
-
-    // When we have full orchestration context (repo + home), create a
-    // git worktree instead of an empty directory. This gives the agent
-    // a fully checked-out repo with zero network overhead per agent —
-    // all from a shared bare mirror.
-    if (opts.context?.repo && opts.context?.home && !opts.cwd) {
-      const url = `https://github.com/${opts.context.repo}.git`;
-      const bare = await mirror(url, { home: opts.context.home, token: opts.context.token });
-      cwd = await createWorktree(bare, 'HEAD', identity.name, undefined, opts.context, descriptors);
-      log.info(`worktree ready at ${cwd} from mirror of ${opts.context.repo}`);
-    } else {
-      await prepare(cwd, opts.context, descriptors);
-    }
-
-    const agentOpts = { identity, role, cwd, model, config };
-    if (opts.context) agentOpts.context = opts.context;
-
-    log.info(`created ${identity.name} (${role}) via ${backendName}`);
-    return this.backends.create(backendName, agentOpts);
   }
 }
