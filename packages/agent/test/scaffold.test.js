@@ -89,7 +89,8 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
       const cursor = desc.configs.find(function isCursor(c) { return c.path === '.cursor/mcp.json'; });
       const parsed = JSON.parse(cursor.content);
       assert.equal(parsed.mcpServers.loreli.envFile, '.git/loreli.env');
-      assert.equal(parsed.mcpServers.loreli.env.GITHUB_TOKEN, '${env:GITHUB_TOKEN}');
+      assert.ok(!Object.hasOwn(parsed.mcpServers.loreli.env ?? {}, 'GITHUB_TOKEN'),
+        'cursor-agent does not expand ${env:GITHUB_TOKEN} — token must rely on envFile, not env interpolation');
       assert.ok(!cursor.content.includes('ghp_test'),
         'literal token must not appear in config content');
     });
@@ -259,7 +260,8 @@ describe('loreli/agent scaffold', function scaffoldSuite() {
 
         const cursorJson = JSON.parse(await readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8'));
         assert.equal(cursorJson.mcpServers.loreli.envFile, '.git/loreli.env');
-        assert.equal(cursorJson.mcpServers.loreli.env.GITHUB_TOKEN, '${env:GITHUB_TOKEN}');
+        assert.ok(!Object.hasOwn(cursorJson.mcpServers.loreli.env ?? {}, 'GITHUB_TOKEN'),
+          'cursor scaffold must not include GITHUB_TOKEN in env — relies on envFile only');
 
         const toml = await readFile(join(cwd, '.codex', 'config.toml'), 'utf8');
         assert.ok(toml.includes('LORELI_SESSION'));

@@ -1842,8 +1842,8 @@ describe('loreli/workspace', function loreliWorkspace() {
       const parsed = JSON.parse(await readFile(join(cwd, '.cursor', 'mcp.json'), 'utf8'));
       assert.equal(parsed.mcpServers?.loreli?.envFile, '.git/loreli.env',
         '.cursor/mcp.json should reference .git/loreli.env via envFile');
-      assert.equal(parsed.mcpServers?.loreli?.env?.GITHUB_TOKEN, '${env:GITHUB_TOKEN}',
-        '.cursor/mcp.json should keep interpolation fallback for GITHUB_TOKEN');
+      assert.ok(!Object.hasOwn(parsed.mcpServers?.loreli?.env ?? {}, 'GITHUB_TOKEN'),
+        'cursor scaffold must not include GITHUB_TOKEN in env — relies on envFile only');
       assert.ok(!JSON.stringify(parsed).includes('ghp_FAKE_TOKEN_1234567890ab'),
         '.cursor/mcp.json must not contain the literal token value');
     });

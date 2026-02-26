@@ -70,7 +70,7 @@ describe('ReviewWorkflow', function reviewScanSuite() {
 
       assert.equal(wf._watched.has(42), false,
         'should evict PR when reviewer is dormant');
-      assert.equal(wf._evictedRounds.get(42), 0,
+      assert.equal(wf._evictedRounds.get(42)?.rounds, 0,
         'should preserve round count for evicted PR');
     });
 
@@ -111,7 +111,7 @@ describe('ReviewWorkflow', function reviewScanSuite() {
 
       await wf.scan('owner/repo');
 
-      assert.equal(wf._evictedRounds.get(42), 3,
+      assert.equal(wf._evictedRounds.get(42)?.rounds, 3,
         'should carry over 3 rounds so escalation threshold is eventually reached');
     });
   });
