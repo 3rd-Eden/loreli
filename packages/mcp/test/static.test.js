@@ -25,8 +25,10 @@ describe('instructions.md', function instructionsFile() {
     assert.ok(content.includes('plan'), 'must reference plan tool');
     assert.ok(content.includes('pr'), 'must reference pr tool');
     assert.ok(content.includes('comment'), 'must reference comment tool');
+    assert.ok(content.includes('refactor'), 'must reference refactor tool');
     assert.ok(content.includes('Never bypass the tools'), 'must include bypass rule');
     assert.ok(content.includes('Never manage labels manually'), 'must include labels rule');
+    assert.ok(content.includes('Flag improvements opportunistically'), 'must include opportunistic refactoring rule');
   });
 });
 
@@ -139,6 +141,7 @@ describe('tool aggregation', function toolAggregation() {
     assert.ok(Object.hasOwn(tools, 'comment'));
     assert.ok(Object.hasOwn(tools, 'agents'));
     assert.ok(Object.hasOwn(tools, 'stop'));
+    assert.ok(Object.hasOwn(tools, 'refactor'));
     // Removed tools (consolidated)
     assert.ok(!Object.hasOwn(tools, 'propose'), 'propose → plan');
     assert.ok(!Object.hasOwn(tools, 'escalate'), 'escalate → plan');

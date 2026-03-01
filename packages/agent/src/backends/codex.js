@@ -43,18 +43,35 @@ export class CodexBackend extends CliAgent {
    * Matched against pane output by diagnose() for rapid-death
    * remediation and stall monitor fallback.
    *
-   * @type {Array<{pattern: RegExp, category: string, reasoning: string}>}
+   * Each entry carries a `remedy` — an array of tmux key names that
+   * the orchestrator sends to dismiss the dialog. Patterns are
+   * checked in order; first match wins.
+   *
+   * @type {Array<{pattern: RegExp, category: string, reasoning: string, remedy?: string[]}>}
    */
   static patterns = [
     {
+      pattern: /choose how you'd like.*to proceed/is,
+      category: 'option_dialog',
+      reasoning: 'Codex CLI showing model upgrade selection — selecting "Use existing model"',
+      remedy: ['Down', 'Enter']
+    },
+    {
+      pattern: /invalid model name/i,
+      category: 'fatal',
+      reasoning: 'Codex CLI received invalid model name — API key may not support the requested model'
+    },
+    {
       pattern: /update available!.*\n.*press enter to continue/is,
       category: 'option_dialog',
-      reasoning: 'Codex CLI showing update-available dialog requiring Enter to dismiss'
+      reasoning: 'Codex CLI showing update-available dialog requiring Enter to dismiss',
+      remedy: ['Enter']
     },
     {
       pattern: /press enter to continue/i,
       category: 'option_dialog',
-      reasoning: 'Codex CLI waiting for Enter keypress to continue'
+      reasoning: 'Codex CLI waiting for Enter keypress to continue',
+      remedy: ['Enter']
     }
   ];
 
@@ -62,12 +79,12 @@ export class CodexBackend extends CliAgent {
    * Detect known Codex CLI blocking patterns in pane output.
    *
    * @param {string} output - Captured pane content.
-   * @returns {{category: string, reasoning: string}|null} Diagnosis, or null if unrecognized.
+   * @returns {{category: string, reasoning: string, remedy?: string[]}|null} Diagnosis, or null if unrecognized.
    */
   static diagnose(output) {
     if (!output) return null;
-    for (const { pattern, category, reasoning } of CodexBackend.patterns) {
-      if (pattern.test(output)) return { category, reasoning };
+    for (const { pattern, category, reasoning, remedy } of CodexBackend.patterns) {
+      if (pattern.test(output)) return { category, reasoning, ...(remedy && { remedy }) };
     }
     return null;
   }

@@ -231,7 +231,19 @@ export class PlannerWorkflow extends Workflow {
    * @returns {Promise<void>}
    */
   async hydrate(repo) {
-    if (!this.hub || !this.categoryId) return;
+    if (!this.hub) return;
+
+    if (!this.categoryId) {
+      try {
+        const cat = await this.hub.category(repo, 'Loreli');
+        this.categoryId = cat.id;
+        this.repositoryId = cat.repositoryId;
+        log.info('hydrate: lazily resolved Loreli category');
+      } catch (err) {
+        log.debug(`hydrate: category resolution failed: ${err.message}`);
+        return;
+      }
+    }
 
     const all = await this.hub.discussions(repo, this.categoryId);
 
@@ -859,11 +871,14 @@ export class PlannerWorkflow extends Workflow {
 
     for (const disc of approved) {
       try {
-        // Strip the discussion's existing signature so open() applies
-        // exactly one fresh stamp — prevents double-signature on promoted issues.
+        const carry = disc.labels.filter(function passthrough(l) {
+          return l === 'loreli:refactor';
+        });
+
         const issue = await scoped.open(repo, {
           title: disc.title,
-          body: Identity.strip(disc.body)
+          body: Identity.strip(disc.body),
+          ...(carry.length && { labels: carry })
         });
 
         // Post themed closing comment linking to the new issue.

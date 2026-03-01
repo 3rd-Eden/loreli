@@ -431,6 +431,152 @@ describe('Orchestrator', function rapidDeathSuite() {
       }
     });
 
+    it('sends diagnosis remedy keys instead of bare Enter for option_dialog', async function remedyKeys() {
+      const { CodexBackend } = await import('../../agent/src/backends/codex.js');
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 1 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: CodexBackend, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+
+      // Prevent classify from running real LLM calls — force the
+      // fallback to backend.diagnose() which is what we're testing.
+      const origOneshot = backends.oneshot.bind(backends);
+      backends.oneshot = async function skipOneshot() {
+        throw new Error('test: skip classify');
+      };
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const keysSent = [];
+      const pane = [
+        '  Codex just got an upgrade. Introducing gpt-5.3-codex.',
+        '',
+        '  Choose how you\'d like Codex to proceed.',
+        '',
+        '› 1. Try new model',
+        '  2. Use existing model'
+      ].join('\n');
+
+      let state = 'idle';
+      const agent = {
+        identity: { name: 'jazz-0', provider: 'openai' },
+        role: 'reviewer',
+        backend: 'codex',
+        cwd: '/tmp',
+        paneId: '%99',
+        get state() { return state; },
+        async alive() { return true; },
+        async capture() { return pane; },
+        async spawn() { state = 'spawned'; },
+        async stop() { state = 'dormant'; },
+        canTransition(target) {
+          const transitions = {
+            idle: ['spawned', 'dormant'],
+            spawned: ['working', 'dormant'],
+            working: ['dormant'],
+            dormant: ['spawned']
+          };
+          return transitions[state]?.includes(target) ?? false;
+        },
+        transition(target) { state = target; }
+      };
+
+      const { Tmux } = await import('loreli/tmux');
+      const origKeys = Tmux.prototype.keys;
+      Tmux.prototype.keys = async function patchedKeys(target, ...keys) {
+        for (const k of keys) keysSent.push(k);
+      };
+
+      try {
+        await orch.spawn(agent);
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        assert.deepEqual(keysSent, ['Down', 'Enter'],
+          'should send the diagnosis remedy keys (Down+Enter), not bare Enter');
+      } finally {
+        Tmux.prototype.keys = origKeys;
+      }
+    });
+
+    it('detects invalid model name via FATAL_PATTERNS and degrades backend', async function invalidModelFatal() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 1 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: null, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+
+      backends.oneshot = async function skipOneshot() {
+        throw new Error('test: skip classify');
+      };
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const pane = '■ {"error":{"message":"Invalid model name passed in model=gpt-5.3-codex"}}';
+      const agent = stuckAgent('jazz-0', 'codex', pane);
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 500); });
+
+      assert.equal(backends._failures.get('codex')?.count, 1,
+        'should record failure for invalid model name');
+      assert.equal(agent.state, 'dormant',
+        'agent with invalid model should be transitioned to dormant');
+    });
+
+    it('detects API connection refused as fatal and degrades backend', async function connectionRefused() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 1 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('claude', { cls: null, provider: 'anthropic' });
+      backends.discovered.set('claude', { name: 'claude', provider: 'anthropic', binary: 'claude' });
+
+      backends.oneshot = async function skipOneshot() {
+        throw new Error('test: skip classify');
+      };
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const pane = [
+        '❯ Please continue working or report your status.',
+        '  ⎿  Unable to connect to API (ConnectionRefused)',
+        '     Retrying in 10 seconds… (attempt 9/10)',
+        '',
+        '✶ Sprouting… (22m 34s)'
+      ].join('\n');
+
+      const agent = stuckAgent('starscream-0', 'claude', pane);
+      await orch.spawn(agent);
+
+      await new Promise(function wait(r) { setTimeout(r, 500); });
+
+      assert.equal(backends._failures.get('claude')?.count, 1,
+        'should record failure for API connection refused');
+      assert.equal(agent.state, 'dormant',
+        'agent with connection failure should be transitioned to dormant');
+    });
+
     it('skips check when agent has no backend property', async function noBackend() {
       const config = new Config();
       config.merge({ timeouts: { rapidDeath: 50 } });

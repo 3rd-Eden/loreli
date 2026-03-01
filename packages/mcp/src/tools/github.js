@@ -3,6 +3,7 @@ import { commitAndPush, pathFor } from 'loreli/workspace';
 import { logger } from 'loreli/log';
 import { mark, excise, has, parse } from 'loreli/marker';
 import { trace, output } from 'loreli/agent';
+import { context } from './agent-context.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -67,51 +68,6 @@ const EVENT_LABEL_INVERSE = {
   REQUEST_CHANGES: 'loreli:approved'
 };
 
-/**
- * Resolve agent context from session storage.
- *
- * Reads the agent's persisted session data using the sessionId and
- * agentName from ctx (hydrated at MCP server startup from env vars).
- * Reconstructs a live Identity instance so hub stamping and label
- * methods work correctly. Throws when context is not available — this
- * means the tool was called from a non-agent MCP client.
- *
- * @param {object} ctx - Execution context with sessionId, agentName, storage.
- * @returns {Promise<{repo: string, identity: Identity, role: string, task: object|null, issue: number|null}>}
- * @throws {Error} When agent context is not available.
- */
-async function context(ctx) {
-  if (!ctx.sessionId || !ctx.agentName) {
-    throw new Error('Agent context not available. This tool can only be called by spawned agents.');
-  }
-
-  const data = await ctx.storage.load(ctx.sessionId, ctx.agentName);
-  if (!data) {
-    throw new Error(`Session data not found for agent "${ctx.agentName}" in session "${ctx.sessionId}".`);
-  }
-
-  // Reconstruct a live Identity from stored JSON — constructor expects
-  // `name` as the character name (without instance suffix), while toJSON
-  // stores `name` as the full name and `character` as the raw character.
-  const raw = data.identity;
-  const identity = new Identity({
-    name: raw.character ?? raw.name,
-    instance: raw.instance ?? 0,
-    faction: raw.faction,
-    provider: raw.provider,
-    model: raw.model,
-    theme: raw.theme
-  });
-
-  return {
-    repo: data.repo,
-    identity,
-    role: data.role,
-    task: data.task ?? null,
-    issue: data.claimedIssue ?? data.task?.issue ?? null,
-    paneId: data.paneId ?? null
-  };
-}
 
 /**
  * Capture tmux pane output and build a trace block for the given agent.

@@ -155,6 +155,32 @@ describe('loreli/classify', function classifySuite() {
         'pane-state template must include dead as a classifiable state');
     });
 
+    it('renders agent context vars into pane-state template', async function agentContext() {
+      const { backends, calls } = mock('{"category":"fatal","reasoning":"wrong model","confidence":0.9,"remedy":null}');
+
+      await classify('pane-state', 'Invalid model name', {
+        backends,
+        vars: { model: 'gpt-5.1-codex', backend: 'codex', role: 'reviewer' }
+      });
+
+      assert.ok(calls[0].prompt.includes('gpt-5.1-codex'),
+        'prompt should contain the agent model');
+      assert.ok(calls[0].prompt.includes('codex'),
+        'prompt should contain the backend name');
+      assert.ok(calls[0].prompt.includes('reviewer'),
+        'prompt should contain the agent role');
+    });
+
+    it('pane-state template includes remedy in expected output', async function remedyOutput() {
+      const { backends, calls } = mock('{"category":"option_dialog","reasoning":"dialog","confidence":0.9,"remedy":"Down Enter"}');
+
+      const result = await classify('pane-state', 'Choose model', { backends });
+
+      assert.ok(calls[0].prompt.includes('remedy'),
+        'template should mention remedy in the expected output format');
+      assert.equal(result.remedy, 'Down Enter');
+    });
+
     it('opts.model overrides config', async function modelOverride() {
       const { backends, calls } = mock('{"category":"working","reasoning":"ok","confidence":0.8}');
       const config = { get(key) { return key === 'classify.model' ? 'sonnet' : undefined; } };

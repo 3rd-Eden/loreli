@@ -113,6 +113,20 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorRefreshSuite()
 
       assert.equal(result, false);
     });
+
+    it('returns false when pane output changed but contains a fatal error', async function fatalInActivePane() {
+      const orch = setup();
+      const agent = fakeAgent({ output: 'Starting up...' });
+      orch.agents.set('test-0', agent);
+
+      await orch.refresh('test-0');
+      agent.setOutput('Unable to connect to API (ConnectionRefused)\nRetrying in 10 seconds… (attempt 1/10)');
+
+      const result = await orch.refresh('test-0');
+
+      assert.equal(result, false,
+        'should NOT treat fatal-error pane changes as real activity');
+    });
   });
 
   describe('#health() with refresh()', function healthRefreshSuite() {

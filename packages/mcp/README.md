@@ -72,7 +72,49 @@ All tools are visible at all times. No progressive disclosure — every tool is 
 | `start_planning` | Activate planner agents to analyze the repo and create draft work items. Accepts an `objective` to guide the planner. Uses explicit `repo` argument when provided, otherwise falls back to configured `repo`. |
 | `start_work` | Begin action/review cycle. Action agents claim issues, do work, create PRs. Review agents are auto-assigned via yin/yang pairing. Uses explicit `repo` argument when provided, otherwise falls back to configured `repo`. |
 | `team_status` | Dashboard: issues, PRs, agent states with terminal snapshots (last 20 lines), review loops, PRs awaiting human review, and GitHub API rate limits. Uses explicit `repo` argument when provided, otherwise falls back to configured `repo`. |
-| `escalate` | Signal a concern or feature idea to the planner queue. Creates a draft on the project board. |
+
+### Agent Tools (Agent-Only)
+
+| Tool | Description |
+|------|-------------|
+| `plan` | Plan lifecycle management. Actions: `create` (new discussion), `revise` (update after feedback), `verdict` (approve/reject as reviewer), `escalate` (flag process or architecture concerns). |
+| `pr` | Pull request lifecycle. Actions: `create` (open PR from branch), `review` (submit adversarial review). |
+| `comment` | Post a comment on the agent's current work item. Set `claim: true` to claim an issue, `abandon: true` to abandon. |
+| `read` | Read any issue, PR, or discussion by number. |
+| `refactor` | Flag a bug, code smell, or tech debt discovered during implementation. Action agents only. Creates a deduplicated Loreli discussion labeled `loreli:refactor` that enters the standard review/promote pipeline. |
+| `context` | Resolve code context. Actions: `blame`, `history`, `search`, `patterns`. |
+| `environment` | Report detected environment: tmux, backends, providers, review strategy. |
+
+#### `refactor` Tool
+
+Enables [opportunistic refactoring](https://martinfowler.com/bliki/OpportunisticRefactoring.html) — action agents report improvements they discover without leaving their assigned scope.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `kind` | `string` | yes | Category: `bug`, `refactor`, `smell`, or `debt` |
+| `title` | `string` | yes | Concise improvement title |
+| `description` | `string` | yes | Problem statement with stable identifiers (function names, class names, error messages) |
+| `files` | `string[]` | no | Affected file paths, optionally with line range hints |
+| `impact` | `string` | no | `low`, `medium` (default), or `high` |
+
+**File path format:**
+
+File entries accept plain paths or paths with GitHub-style line range hints:
+
+- `src/hub.js` — plain path
+- `packages/hub/src/github.js#R40-R50` — path with line range hint (lines 40–50)
+
+Line ranges are advisory hints; they may drift between commits. Always include stable identifiers (function names, error patterns) in the `description`.
+
+**Dedup behavior:**
+
+Before creating a discussion, the tool searches existing issues and `loreli:refactor`-labeled discussions by normalized title. If a match is found, it returns an "Already tracked" reference instead of creating a duplicate. Dedup is best-effort — parallel reports can race.
+
+**Pipeline integration:**
+
+Created discussions enter the existing planner review/revise/promote pipeline. When promoted to issues, the `loreli:refactor` label is carried to the new issue for tracking.
 
 ### Human In The Loop (HITL)
 

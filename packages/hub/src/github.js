@@ -12,10 +12,18 @@ const log = logger('hub');
 const RATE_WARN_THRESHOLD = 0.2;
 
 /**
- * Maximum retry attempts for rate-limited (429) responses.
+ * Maximum retry attempts for transient failures.
  * @type {number}
  */
 const MAX_RETRIES = 3;
+
+/**
+ * HTTP status codes eligible for automatic retry with backoff.
+ * 429 = secondary rate limit, 500/502/503 = transient server errors.
+ *
+ * @type {Set<number>}
+ */
+const RETRYABLE = new Set([429, 500, 502, 503]);
 
 /**
  * Calculate exponential backoff with jitter.
@@ -228,9 +236,9 @@ export class GitHubHub extends BaseHub {
         try {
           response = await request(options);
         } catch (err) {
-          // Octokit throws on non-2xx; check for 429 (secondary rate limit)
-          if (err.status === 429 && attempt < MAX_RETRIES) {
+          if (RETRYABLE.has(err.status) && attempt < MAX_RETRIES) {
             const wait = parseRetryAfter(err.response?.headers) ?? backoff(attempt);
+            log.warn(`retrying ${options.method} ${options.url} (${err.status}, attempt ${attempt + 1}/${MAX_RETRIES})`);
             await new Promise(function delay(r) { setTimeout(r, wait); });
             continue;
           }

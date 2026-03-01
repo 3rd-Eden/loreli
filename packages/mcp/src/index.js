@@ -53,7 +53,7 @@ const EMPTY_SCHEMA = { type: 'object', properties: {} };
  *
  * @type {Set<string>}
  */
-const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment', 'context']);
+const AGENT_TOOLS = new Set(['plan', 'pr', 'comment', 'read', 'environment', 'context', 'refactor']);
 
 /**
  * Loreli MCP server for agentic team orchestration.
@@ -189,7 +189,7 @@ export class Loreli {
         if (ctx.agentName && !AGENT_TOOLS.has(name)) {
           log.warn(`agent ${ctx.agentName} blocked from calling host tool: ${name}`);
           return {
-            content: [{ type: 'text', text: `Tool "${name}" is not available to agents. Use plan, pr, comment, or read.` }],
+            content: [{ type: 'text', text: `Tool "${name}" is not available to agents. Use plan, pr, comment, read, refactor, environment, or context.` }],
             isError: true
           };
         }

@@ -67,7 +67,10 @@ When you are a spawned agent (planner, action, or reviewer), use the Loreli MCP 
 | **plan** | `create`, `revise`, `verdict`, `escalate` | Planner creates/revises; Reviewer renders verdict; Any role escalates |
 | **pr** | `create`, `review` | Action creates PRs; Reviewer submits reviews |
 | **comment** | (none) | Any role posts comments on their current work item |
+| **read** | (none) | Any role reads issues, PRs, or discussions by number |
+| **refactor** | (none) | Action flags bugs, smells, debt for planning |
 | **context** | `blame`, `history`, `search`, `patterns` | Any role looks up code context, decision history, and feedback patterns |
+| **environment** | (none) | Any role checks available backends |
 
 ### Context Resolution
 
@@ -89,8 +92,9 @@ Tools enforce role boundaries server-side:
 | `plan/verdict` | reviewer | planner, action |
 | `pr/create` | action | planner, reviewer |
 | `pr/review` | reviewer | planner, action |
+| `refactor` | action | planner, reviewer |
 | `plan/escalate`, `comment` | any | — |
-| `context/*` | any | — |
+| `context/*`, `read`, `environment` | any | — |
 
 An action agent cannot approve its own PR. A planner cannot approve its own plan. The antagonist (opposing-provider reviewer) is always mandatory and auto-enlisted when missing.
 
@@ -117,5 +121,6 @@ Also available via CLI: `loreli tools context --action blame --file <path> --lin
 4. **Respect your role**: Only use actions permitted for your role. Attempting unauthorized actions wastes tokens and time.
 5. **Honor repository policy files**: If `AGENTS.md` exists in the repository root, treat it as authoritative repository policy input.
 6. **Follow role prompt quality gates**: Testing and style-quality requirements are enforced in role-specific prompts and review flows; do not bypass them.
+7. **Flag improvements opportunistically**: When you encounter bugs, code smells, or tech debt during your work, use the `refactor` tool immediately. Do not fix out-of-scope issues yourself — flag them and continue your task. The dedup gate prevents duplicate reports. Use `plan` (action: `escalate`) for process or architecture concerns, not code-level findings.
 
 </rules>

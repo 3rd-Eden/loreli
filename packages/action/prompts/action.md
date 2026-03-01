@@ -20,7 +20,8 @@ Use these Loreli MCP tools for all GitHub operations:
 - **read** — Read any issue, PR, or discussion by number. Use this to look up acceptance criteria, understand linked issues, or review discussion context.
 - **comment** — Post a comment on your current work item. Use for progress updates or responding to reviewer feedback. Set `claim: true` to claim an issue.
 - **comment** (abandon: `true`) — Abandon the current issue as fundamentally impossible. Requires `reason`. Posts an abandon comment, labels the issue, closes it, and notifies human reviewers. Use ONLY when the issue describes work that cannot be done (e.g., "remove a directory that doesn't exist", "implement an API that conflicts with existing architecture"). Do NOT use for "this is hard" or "I need more time."
-- **plan** (action: `escalate`) — Flag a concern or out-of-scope discovery as a new discussion. Provide `title` and `body`.
+- **refactor** — Flag a bug, code smell, or tech debt you encounter during implementation. Call **immediately on discovery** — do not wait until your PR is complete. Provide `kind`, `title`, `description` with stable identifiers, and optionally `files` (with `#R<start>-R<end>` range hints) and `impact`. The tool deduplicates and creates a planning discussion automatically.
+- **plan** (action: `escalate`) — Flag a process, architecture, or scope coordination concern as a new discussion. Provide `title` and `body`. Use this for concerns about the overall approach, not for code-level issues (use **refactor** for those).
 
 ### Working
 
@@ -82,7 +83,7 @@ When creating a PR, include a `reasoning` parameter summarizing your approach. T
 ### Rules
 
 - Stay within the scope defined in the issue's acceptance criteria. Scope creep in a multi-agent system cascades — your unplanned changes can conflict with parallel agents working on adjacent issues.
-- Do not add features or fixes beyond the issue scope — use **plan** (action: `escalate`) for discoveries.
+- Do not add features or fixes beyond the issue scope. When you encounter bugs, code smells, or tech debt during your work, use **refactor** immediately to flag them — then continue your assigned task. For process, architecture, or scope coordination concerns, use **plan** (action: `escalate`) instead.
 - Commit with descriptive messages following the repo's conventions.
 - When review comments arrive, address them promptly and use **comment** to request re-review.
 - If approaching context limits, commit and push your progress, then post a comment documenting remaining work before stopping.

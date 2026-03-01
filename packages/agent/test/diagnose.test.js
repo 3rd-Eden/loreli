@@ -64,6 +64,45 @@ describe('Backend diagnose()', function backendDiagnose() {
       ].join('\n');
       assert.equal(CodexBackend.diagnose(output), null);
     });
+
+    it('existing patterns carry remedy: Enter', async function existingRemedy() {
+      const { CodexBackend } = await import('../src/backends/codex.js');
+      const output = 'Some informational message\n\n  Press enter to continue\n';
+      const result = CodexBackend.diagnose(output);
+      assert.deepEqual(result.remedy, ['Enter']);
+    });
+
+    it('detects model upgrade dialog with Down+Enter remedy', async function modelUpgrade() {
+      const { CodexBackend } = await import('../src/backends/codex.js');
+      const output = [
+        '  Codex just got an upgrade. Introducing gpt-5.3-codex.',
+        '',
+        '  Choose how you\'d like Codex to proceed.',
+        '',
+        '› 1. Try new model',
+        '  2. Use existing model',
+        '',
+        '  Use ↑/↓ to move, press enter to confirm'
+      ].join('\n');
+
+      const result = CodexBackend.diagnose(output);
+      assert.ok(result, 'should detect the model upgrade dialog');
+      assert.equal(result.category, 'option_dialog');
+      assert.deepEqual(result.remedy, ['Down', 'Enter']);
+    });
+
+    it('detects invalid model name as fatal', async function invalidModel() {
+      const { CodexBackend } = await import('../src/backends/codex.js');
+      const output = [
+        '■ {"error":{"message":"{\'error\': \'/responses: Invalid model name passed in',
+        'model=gpt-5.3-codex. Call `/v1/models` to view available models for your',
+        'key.\'}","type":"None","param":"None","code":"400"}}'
+      ].join('\n');
+
+      const result = CodexBackend.diagnose(output);
+      assert.ok(result, 'should detect invalid model name');
+      assert.equal(result.category, 'fatal');
+    });
   });
 
   describe('ClaudeBackend.diagnose()', function claudeDiagnose() {
@@ -79,6 +118,14 @@ describe('Backend diagnose()', function backendDiagnose() {
       const result = ClaudeBackend.diagnose(output);
       assert.ok(result);
       assert.equal(result.category, 'option_dialog');
+    });
+
+    it('carries remedy in diagnosis result', async function remedyField() {
+      const { ClaudeBackend } = await import('../src/backends/claude.js');
+      const output = 'Do you want to proceed?\n  Yes, I accept\n  No, exit';
+      const result = ClaudeBackend.diagnose(output);
+      assert.ok(result.remedy, 'should include remedy');
+      assert.ok(Array.isArray(result.remedy), 'remedy should be an array of tmux keys');
     });
 
     it('returns null for normal Claude output', async function normalOutput() {

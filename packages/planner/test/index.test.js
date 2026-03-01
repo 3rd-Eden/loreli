@@ -1271,6 +1271,90 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.deepEqual(result, []);
     });
 
+    it('carries loreli:refactor label from discussion to promoted issue', async function labelCarry(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      let capturedLabels = null;
+      const hub = {
+        discussions: async () => [
+          {
+            id: 'd1', number: 1, title: '[bug] Broken parser',
+            body: 'The parser throws on empty input',
+            labels: ['loreli:approved', 'loreli:refactor'],
+            closed: false
+          }
+        ],
+        as() {
+          return {
+            open: async (repo, opts) => {
+              capturedLabels = opts.labels;
+              return { number: 42, title: opts.title ?? 'Plan' };
+            },
+            discussionComment: async () => ({})
+          };
+        },
+        closeDiscussion: async () => {}
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      const result = await workflow.promote('owner/repo');
+
+      assert.equal(result.length, 1);
+      assert.ok(capturedLabels, 'open should receive labels');
+      assert.ok(capturedLabels.includes('loreli:refactor'),
+        'promoted issue must carry loreli:refactor label');
+    });
+
+    it('does not pass extra labels for non-refactor discussions', async function noLabelCarryNormal(t) {
+      if (await skipWithoutBackends(t, backends)) return;
+
+      let capturedLabels = undefined;
+      const hub = {
+        discussions: async () => [
+          {
+            id: 'd1', number: 1, title: 'Regular plan',
+            body: 'Normal planning discussion',
+            labels: ['loreli:approved'],
+            closed: false
+          }
+        ],
+        as() {
+          return {
+            open: async (repo, opts) => {
+              capturedLabels = opts.labels;
+              return { number: 43, title: opts.title ?? 'Plan' };
+            },
+            discussionComment: async () => ({})
+          };
+        },
+        closeDiscussion: async () => {}
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+
+      const planner = await createAgent(backends, registry, 'planner', 'anthropic');
+      await orch.spawn(planner);
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      await workflow.promote('owner/repo');
+
+      assert.equal(capturedLabels, undefined,
+        'non-refactor discussions should not pass extra labels');
+    });
+
     it('shuts down planner agents when all discussions are resolved', async function shutdownAfterPromote(t) {
       if (await skipWithoutBackends(t, backends)) return;
 
@@ -1988,8 +2072,9 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.ok(!workflow._blocked.has(99), 'closed discussions should be skipped');
     });
 
-    it('is a no-op when categoryId is null', async function hydrateNoCat() {
+    it('is a no-op when category resolution fails', async function hydrateNoCat() {
       const hub = {
+        category: async () => { throw new Error('not found'); },
         discussions: async () => { throw new Error('should not be called'); }
       };
 
@@ -2003,6 +2088,26 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       assert.equal(workflow._blocked.size, 0);
       assert.equal(workflow._inflight.size, 0);
+      assert.equal(workflow.categoryId, null, 'categoryId should stay null on failure');
+    });
+
+    it('lazily resolves categoryId when null', async function hydrateLazy() {
+      const hub = {
+        category: async () => ({ id: 'cat-lazy', repositoryId: 'repo-lazy' }),
+        discussions: async () => []
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage, config: new Config()
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      assert.equal(workflow.categoryId, null, 'starts null');
+      await workflow.hydrate('owner/repo');
+
+      assert.equal(workflow.categoryId, 'cat-lazy', 'categoryId should be lazily resolved');
+      assert.equal(workflow.repositoryId, 'repo-lazy', 'repositoryId should be lazily resolved');
     });
 
     it('includes hydrate in reactor handler map', function reactorHasHydrate() {

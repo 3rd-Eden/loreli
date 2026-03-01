@@ -25,7 +25,10 @@ const FATAL_PATTERNS = [
   /authentication[_ ]*(error|failed)/i,
   /invalid[_ ]*api[_ ]*key/i,
   /quota[_ ]*exceeded/i,
-  /insufficient[_ ]*quota/i
+  /insufficient[_ ]*quota/i,
+  /invalid model name/i,
+  /unable to connect to api/i,
+  /connection\s*refused/i
 ];
 
 /**
@@ -266,7 +269,8 @@ export class Orchestrator extends EventEmitter {
               try {
                 diagnosis = await classify('pane-state', output, {
                   backends: self.backendRegistry,
-                  config: self.cfg
+                  config: self.cfg,
+                  vars: { model: agent.model, backend, role: agent.role }
                 });
                 log.info(`rapid-death classify ${name}: ${diagnosis.category} — ${diagnosis.reasoning}`);
               } catch (err) {
@@ -299,10 +303,11 @@ export class Orchestrator extends EventEmitter {
             // hard failure so the backend isn't blacklisted for a
             // transient issue. Repeated warnings promote to failure.
             if (category === 'option_dialog') {
-              log.info(`rapid-death remediation: ${name} has option dialog — sending Enter`);
+              const keys = diagnosis?.remedy ?? ['Enter'];
+              log.info(`rapid-death remediation: ${name} has option dialog — sending ${keys.join('+')}`);
               try {
                 const tmux = new Tmux();
-                await tmux.keys(agent.paneId, 'Enter');
+                await tmux.keys(agent.paneId, ...keys);
               } catch (err) { log.debug(`rapid-death: keys failed for ${name}: ${err.message}`); }
               registry?.recordWarning?.(backend);
               self.emit('rapid-death', { name, backend, reason: 'remediated', diagnosis });
@@ -720,6 +725,7 @@ export class Orchestrator extends EventEmitter {
       const prev = this._lastPaneHash.get(name);
       this._lastPaneHash.set(name, digest);
       if (prev && prev !== digest) {
+        if (hasFatalError(output)) return false;
         this._lastActivity.set(name, new Date().toISOString());
         return true;
       }
@@ -1287,7 +1293,8 @@ export class Orchestrator extends EventEmitter {
           const pane = await agent.capture(maxLines);
           result = await classify('pane-state', pane, {
             backends: self.backendRegistry,
-            config: self.cfg
+            config: self.cfg,
+            vars: { model: agent.model, backend: agent.backend, role: agent.role }
           });
           self._classifyFails.set(name, 0);
           log.info(`classify ${name}: ${result.category} — ${result.reasoning}`);
@@ -1317,14 +1324,16 @@ export class Orchestrator extends EventEmitter {
             self.emit('stall', { name, elapsed, severity: 'nudge', diagnosis: result });
             break;
 
-          case 'option_dialog':
+          case 'option_dialog': {
+            const keys = result.remedy ?? ['Enter'];
             try {
               const tmux = new Tmux();
-              await tmux.keys(agent.paneId, 'Enter');
+              await tmux.keys(agent.paneId, ...keys);
               await self._rehash(name, agent);
             } catch (err) { log.debug(`monitor: keys failed for ${name}: ${err.message}`); }
             self.emit('stall', { name, elapsed, severity: 'nudge', diagnosis: result });
             break;
+          }
 
           case 'error_loop':
             self.emit('stall', { name, elapsed, severity: 'warning', diagnosis: result });
