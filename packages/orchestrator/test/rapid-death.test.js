@@ -431,6 +431,142 @@ describe('Orchestrator', function rapidDeathSuite() {
       }
     });
 
+    it('prefers backend option_dialog diagnosis over LLM idle classification', async function fallbackOverridesIdle() {
+      const { CodexBackend } = await import('../../agent/src/backends/codex.js');
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 200 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: CodexBackend, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+
+      // Force classify() to return a non-actionable result that would
+      // previously block backend diagnose remediation.
+      backends.oneshot = async function classifyIdle() {
+        return JSON.stringify({ category: 'idle', reasoning: 'looks idle' });
+      };
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const keysSent = [];
+      const events = [];
+      orch.on('rapid-death', function capture(evt) { events.push(evt); });
+
+      const pane = '  ✨ Update available! 0.104.0 -> 0.105.0\n\n  Press enter to continue';
+      let state = 'idle';
+      const agent = {
+        identity: { name: 'jazz-2', provider: 'openai' },
+        role: 'risk',
+        backend: 'codex',
+        cwd: '/tmp',
+        paneId: '%97',
+        get state() { return state; },
+        async alive() { return true; },
+        async capture() { return pane; },
+        async spawn() { state = 'spawned'; },
+        async stop() { state = 'dormant'; },
+        canTransition(target) {
+          const transitions = {
+            idle: ['spawned', 'dormant'],
+            spawned: ['working', 'dormant'],
+            working: ['dormant'],
+            dormant: ['spawned']
+          };
+          return transitions[state]?.includes(target) ?? false;
+        },
+        transition(target) { state = target; }
+      };
+
+      const { Tmux } = await import('loreli/tmux');
+      const origKeys = Tmux.prototype.keys;
+      Tmux.prototype.keys = async function patchedKeys(_paneId, key) { keysSent.push(key); };
+
+      try {
+        await orch.spawn(agent);
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        assert.ok(keysSent.length > 0,
+          'should remediate using backend option_dialog diagnosis even when LLM says idle');
+        assert.equal(keysSent[0], 'Enter');
+        assert.equal(events.length, 1, 'should emit rapid-death remediated event');
+        assert.equal(events[0].reason, 'remediated');
+      } finally {
+        Tmux.prototype.keys = origKeys;
+      }
+    });
+
+    it('splits classify remedy strings into tmux key sequences', async function classifyRemedyString() {
+      const config = new Config();
+      config.merge({ timeouts: { rapidDeath: 50 }, classify: { timeout: 200 } });
+
+      const backends = new BackendRegistry();
+      backends.backends.set('codex', { cls: null, provider: 'openai' });
+      backends.discovered.set('codex', { name: 'codex', provider: 'openai', binary: 'codex' });
+      backends.oneshot = async function classifyDialog() {
+        return JSON.stringify({
+          category: 'option_dialog',
+          reasoning: 'model picker shown',
+          confidence: 0.9,
+          remedy: 'Down Enter'
+        });
+      };
+
+      const orch = new Orchestrator({
+        hub: { pulls() { return []; } },
+        identityRegistry: new Registry(),
+        backendRegistry: backends,
+        storage: { home: '/tmp' },
+        config
+      });
+
+      const keysSent = [];
+      let state = 'idle';
+      const agent = {
+        identity: { name: 'jazz-3', provider: 'openai' },
+        role: 'risk',
+        backend: 'codex',
+        cwd: '/tmp',
+        paneId: '%96',
+        get state() { return state; },
+        async alive() { return true; },
+        async capture() { return 'Choose model:\n1. Keep current\n2. Try new model'; },
+        async spawn() { state = 'spawned'; },
+        async stop() { state = 'dormant'; },
+        canTransition(target) {
+          const transitions = {
+            idle: ['spawned', 'dormant'],
+            spawned: ['working', 'dormant'],
+            working: ['dormant'],
+            dormant: ['spawned']
+          };
+          return transitions[state]?.includes(target) ?? false;
+        },
+        transition(target) { state = target; }
+      };
+
+      const { Tmux } = await import('loreli/tmux');
+      const origKeys = Tmux.prototype.keys;
+      Tmux.prototype.keys = async function patchedKeys(_paneId, ...keys) {
+        for (const key of keys) keysSent.push(key);
+      };
+
+      try {
+        await orch.spawn(agent);
+        await new Promise(function wait(r) { setTimeout(r, 500); });
+
+        assert.deepEqual(keysSent, ['Down', 'Enter'],
+          'should split classify remedy string into discrete tmux keys');
+      } finally {
+        Tmux.prototype.keys = origKeys;
+      }
+    });
+
     it('sends diagnosis remedy keys instead of bare Enter for option_dialog', async function remedyKeys() {
       const { CodexBackend } = await import('../../agent/src/backends/codex.js');
       const config = new Config();

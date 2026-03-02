@@ -92,7 +92,7 @@ export function validate(raw) {
 
   if (raw.timeouts && typeof raw.timeouts === 'object') {
     out.timeouts = {};
-    for (const key of ['stall', 'shutdown', 'poll', 'rapidDeath']) {
+    for (const key of ['stall', 'shutdown', 'poll', 'rapidDeath', 'proxyDiscovery']) {
       const v = raw.timeouts[key];
       if (v == null) continue;
       try { out.timeouts[key] = typeof v === 'number' ? v : ms(v); } catch { /* invalid — falls to default */ }
@@ -232,6 +232,13 @@ export function validate(raw) {
     }
     if (Array.isArray(raw.feedback.categories)) {
       out.feedback.categories = raw.feedback.categories.filter(
+        function isString(c) { return typeof c === 'string'; }
+      );
+    }
+    if (typeof raw.feedback.hitl === 'boolean') {
+      out.feedback.hitl = raw.feedback.hitl;
+    } else if (Array.isArray(raw.feedback.hitl)) {
+      out.feedback.hitl = raw.feedback.hitl.filter(
         function isString(c) { return typeof c === 'string'; }
       );
     }

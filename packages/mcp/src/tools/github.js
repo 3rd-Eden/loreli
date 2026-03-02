@@ -385,7 +385,12 @@ export default {
 
         const cat = await ctx.hub.category(agent.repo, 'Loreli');
         const scoped = ctx.hub.as(agent.identity, agent.role);
-        const labels = agent.identity.labels?.(agent.role) ?? ['loreli'];
+        const labels = [...(agent.identity.labels?.(agent.role) ?? ['loreli'])];
+
+        const feedbackData = parse(args.body, 'feedback');
+        if (feedbackData?.category) {
+          labels.push(`loreli:feedback:${feedbackData.category}`);
+        }
 
         let body = args.body;
         const traceBlock = await captureTrace(agent, { reasoning: args.reasoning, prefix: 'plan/create' });

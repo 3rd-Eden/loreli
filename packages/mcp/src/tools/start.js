@@ -97,21 +97,9 @@ export default {
         ctx.hub = createHub({ config: ctx.config });
       }
 
-      // 1. Discover environment
+      // 1. Discover environment + existing files in parallel
       const backendRegistry = ctx.backendRegistry;
-      await backendRegistry.discover();
-      const backends = backendRegistry.available();
-      const providers = backendRegistry.providers();
-      const sideInfo = capability(providers);
 
-      // Determine review strategy
-      let strategy = 'error';
-      if (sideInfo.mode === 'dual') strategy = 'yin-yang';
-      else if (sideInfo.mode === 'single') strategy = 'fresh-instance';
-
-      log.info(`backends: ${backends.map(function name(b) { return b.name; }).join(', ') || 'none'}, strategy: ${strategy}`);
-
-      // 2. Discover existing files (inlined from hub.discover)
       const templates = { pr: null, issue: null, codeowners: null, contributing: null, config: null };
       const checks = [
         ['.github/pull_request_template.md', 'pr'],
@@ -123,12 +111,26 @@ export default {
         ['.agents/skills/loreli-context/SKILL.md', 'contextSkill']
       ];
 
-      for (const [path, key] of checks) {
-        try {
-          await ctx.hub.read(repo, path);
-          templates[key] = path;
-        } catch { /* not found */ }
+      const [/* discover result */, ...fileResults] = await Promise.all([
+        backendRegistry.discover(),
+        ...checks.map(function probe([path]) {
+          return ctx.hub.read(repo, path).then(function found() { return path; }, function miss() { return null; });
+        })
+      ]);
+
+      for (let i = 0; i < checks.length; i += 1) {
+        if (fileResults[i]) templates[checks[i][1]] = fileResults[i];
       }
+
+      const backends = backendRegistry.available();
+      const providers = backendRegistry.providers();
+      const sideInfo = capability(providers);
+
+      let strategy = 'error';
+      if (sideInfo.mode === 'dual') strategy = 'yin-yang';
+      else if (sideInfo.mode === 'single') strategy = 'fresh-instance';
+
+      log.info(`backends: ${backends.map(function name(b) { return b.name; }).join(', ') || 'none'}, strategy: ${strategy}`);
 
       // 3. Scaffold any missing required files
       const scaffolded = [];
@@ -163,27 +165,15 @@ export default {
         }
       }
 
-      // Ensure loreli is in devDependencies so agents can resolve
-      // `npx loreli mcp` from the cloned repo after npm install.
-      // Handles both cases: no package.json, and existing package.json
-      // that doesn't list loreli yet. Reads the existing file (if any),
-      // merges the devDependency, and writes back.
-      await ensureDependency(ctx.hub, repo, scaffolded);
-
-      // Ensure MCP configs exist with the loreli server entry for each
-      // supported agent CLI (Claude, Cursor, Codex). Config paths come
-      // from the backend registry so adding a backend doesn't require
-      // touching this tool.
-      await ensureMcpConfigs(ctx.hub, repo, scaffolded, backendRegistry.configPaths());
-
-      // Ensure .gitignore contains Loreli artifact entries so agent-
-      // generated files (.loreli/, .claude/, .cursor/hooks.json) never
-      // leak into PRs. Creates the file if absent, appends if present.
-      await ensureGitignore(ctx.hub, repo, scaffolded);
-
-      // 4. Load config from loreli.yml (guaranteed to exist after scaffolding)
+      // Run ensure* operations and config load in parallel — each
+      // targets different files so there are no ordering dependencies.
       const config = new Config();
-      await config.load(ctx.hub, repo);
+      await Promise.all([
+        ensureDependency(ctx.hub, repo, scaffolded),
+        ensureMcpConfigs(ctx.hub, repo, scaffolded, backendRegistry.configPaths()),
+        ensureGitignore(ctx.hub, repo, scaffolded),
+        config.load(ctx.hub, repo)
+      ]);
 
       // 5. Merge start param overrides
       const overrides = {};
@@ -193,11 +183,12 @@ export default {
 
       const theme = config.get('theme');
       const mergeBase = config.get('merge.base') ?? 'main';
-      const baseProvision = await ensureMergeBase(ctx.hub, repo, mergeBase);
 
-      // 6. Ensure agent labels exist in the repo
+      // 6. Ensure merge base and labels in parallel — both depend on
+      // config but are independent of each other.
       let ensuredLabels = [];
-      if (config.get('labels.track') !== false) {
+      const labelPromise = (async function ensureLabels() {
+        if (config.get('labels.track') === false) return [];
         const labelNames = [
           'loreli',
           'loreli:planner', 'loreli:action', 'loreli:reviewer',
@@ -208,13 +199,18 @@ export default {
             labelNames.push(`loreli:${backend.provider}`);
           }
         }
-        // Include user-configured extra labels
         const extra = config.get('labels.extra') ?? [];
         for (const name of extra) labelNames.push(name);
 
         const unique = [...new Set(labelNames)];
-        ensuredLabels = await ctx.hub.ensure(repo, definitions(unique));
-      }
+        return ctx.hub.ensure(repo, definitions(unique));
+      })();
+
+      const [baseProvision, labels] = await Promise.all([
+        ensureMergeBase(ctx.hub, repo, mergeBase),
+        labelPromise
+      ]);
+      ensuredLabels = labels;
 
       // 7. Initialize session storage
       const sessionId = `${repo.replace('/', '-')}-${Date.now()}`;
@@ -319,56 +315,34 @@ export default {
       }
 
       // Knowledge reactor — detect recurring feedback patterns and
-      // propose promotions via discussions when threshold is met.
+      // dispatch planning via planner when threshold is met.
       if (ctx.orchestrator && ctx.hub) {
         ctx.orchestrator.register('knowledge', async function knowledge(repo) {
           const cfg = ctx.orchestrator.cfg;
-          const enabled = cfg?.get?.('feedback.enabled') ?? true;
-          if (!enabled) return;
-
-          const threshold = cfg?.get?.('feedback.threshold') ?? 5;
-          const categories = cfg?.get?.('feedback.categories');
-          const { patterns, propose } = await import('loreli/knowledge');
-          const found = await patterns(ctx.hub, repo, { threshold, category: categories?.[0] });
-
-          for (const pattern of found) {
-            const existing = await ctx.hub.searchIssues(repo, `Promotion: ${pattern.category}`);
-            const duplicate = existing.some(function match(i) { return i.title.includes(pattern.fingerprint); });
-            if (duplicate) continue;
-
-            await propose(ctx.hub, repo, pattern);
-          }
-        });
-      }
-
-      // Promotion approval — scan closed promotion discussions for
-      // human-approved patterns and create action issues.
-      if (ctx.orchestrator && ctx.hub) {
-        ctx.orchestrator.register('promotion-apply', async function promotionApply(repo) {
-          const cfg = ctx.orchestrator.cfg;
           if (!(cfg?.get?.('feedback.enabled') ?? true)) return;
 
-          const { parse } = await import('loreli/marker');
-          const { apply } = await import('loreli/knowledge');
-          const discussions = await ctx.hub.searchIssues(repo, 'loreli:promotion status:closed');
+          const threshold = cfg?.get?.('feedback.threshold') ?? 5;
+          const { patterns, objective } = await import('loreli/knowledge');
 
-          for (const disc of discussions) {
-            if (disc.type !== 'issue') continue;
-            try {
-              const full = await ctx.hub.read(repo, disc.number);
-              const data = parse(full.body, 'promotion');
-              if (!data || data.status === 'applied') continue;
+          const found = await patterns(ctx.hub, repo, { threshold });
 
-              const approved = /- \[x\]\s*Approve/i.test(full.body);
-              const rejected = /- \[x\]\s*Reject/i.test(full.body);
-              if (!approved || rejected) continue;
+          const cat = await ctx.hub.category(repo, 'Loreli');
+          const discussions = await ctx.hub.discussions(repo, cat.id);
+          const openTitles = new Set(
+            discussions.filter(function open(d) { return !d.closed; })
+              .map(function title(d) { return d.title; })
+          );
 
-              await apply(ctx.hub, repo, {
-                summary: `${data.category} standard`,
-                discussion: disc.number,
-                body: full.body
-              });
-            } catch { /* non-fatal */ }
+          for (const pattern of found) {
+            const title = `${pattern.category} feedback pattern`;
+            if (openTitles.has(title) || ctx._feedbackDispatched?.has(pattern.category)) continue;
+
+            await ctx.planner.plan(repo, objective(pattern), {
+              feedbackCategory: pattern.category
+            });
+
+            ctx._feedbackDispatched ??= new Set();
+            ctx._feedbackDispatched.add(pattern.category);
           }
         });
       }

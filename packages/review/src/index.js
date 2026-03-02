@@ -384,14 +384,30 @@ export class ReviewWorkflow extends Workflow {
 
       // Round count from CHANGES_REQUESTED reviews
       const reviews = await this.hub.reviews(repo, pr.number);
-      const rounds = reviews.filter(function isCR(r) {
+      const crReviews = reviews.filter(function isCR(r) {
         return r.state === 'CHANGES_REQUESTED';
-      }).length;
+      });
+      const rounds = crReviews.length;
+
+      // Restore lastReviewId by finding the latest feedback marker
+      // and matching it to the CHANGES_REQUESTED review that triggered it.
+      let lastReviewId = null;
+      const feedbackMarker = [...comments].reverse().find(function isFeedback(c) {
+        return has(c.body, 'feedback');
+      });
+      if (feedbackMarker && crReviews.length) {
+        const markerTime = new Date(feedbackMarker.created).getTime();
+        const processed = crReviews.filter(function before(r) {
+          return new Date(r.submitted).getTime() <= markerTime;
+        }).at(-1);
+        lastReviewId = processed?.id ?? null;
+      }
 
       this._watched.set(pr.number, {
         agent: agentName,
         reviewer: reviewerName,
         rounds,
+        lastReviewId,
         dispatchedAt: new Date(claim.created ?? claim.created_at).getTime()
       });
     }
@@ -1033,7 +1049,8 @@ export class ReviewWorkflow extends Workflow {
     if (!this._watched.size) return [];
 
     const method = this.orchestrator.cfg?.get?.('merge.method') ?? 'squash';
-    const hitlEnabled = this.orchestrator.cfg?.get?.('merge.hitl') ?? false;
+    const globalHitl = this.orchestrator.cfg?.get?.('merge.hitl') ?? false;
+    const feedbackHitl = this.orchestrator.cfg?.get?.('feedback.hitl') ?? false;
     const humanReviewers = this.orchestrator.cfg?.get?.('reviewers') ?? [];
     let dualSide = true;
 
@@ -1072,7 +1089,30 @@ export class ReviewWorkflow extends Workflow {
         await this.signoff(repo, prNum, reviewer.identity, reviewer.role ?? 'reviewer');
       }
 
-      if (hitlEnabled && humanReviewers.length) {
+      let needsHitl = globalHitl;
+
+      if (!needsHitl && feedbackHitl !== false) {
+        const prData = await this.hub.read(repo, prNum);
+        const closesMatch = prData.body?.match(/Closes #(\d+)/);
+        if (closesMatch) {
+          try {
+            const issueData = await this.hub.read(repo, Number(closesMatch[1]));
+            const fbLabel = (issueData.labels ?? []).find(function isFeedback(l) {
+              const name = typeof l === 'string' ? l : l.name;
+              return name?.startsWith('loreli:feedback:');
+            });
+            if (fbLabel) {
+              const category = (typeof fbLabel === 'string' ? fbLabel : fbLabel.name)
+                .replace('loreli:feedback:', '');
+              needsHitl = feedbackHitl === true || feedbackHitl.includes(category);
+            }
+          } catch (err) {
+            log.warn(`land: feedback HITL check failed for PR #${prNum}: ${err.message}`);
+          }
+        }
+      }
+
+      if (needsHitl && humanReviewers.length) {
         await this.hitl(repo, prNum);
         this._watched.delete(prNum);
         this._completed.set(prNum, Date.now());

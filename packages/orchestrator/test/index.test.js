@@ -634,6 +634,54 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorSuite() {
       assert.equal(evt.severity, 'nudge');
     });
 
+    it('classify: option_dialog parses remedy key sequence strings', async function classifyOptionDialogRemedyString() {
+      const config = new Config();
+      config.merge({ timeouts: { stall: 500 } });
+      const mockBackends = {
+        async oneshot() {
+          return '{"category":"option_dialog","reasoning":"model picker shown","confidence":0.9,"remedy":"Down Enter"}';
+        },
+        recordFailure() {}
+      };
+      const orch = new Orchestrator({
+        hub: null, identityRegistry: registry,
+        backendRegistry: mockBackends, storage, config
+      });
+
+      const name = 'dialog-remedy-agent-0';
+      const agent = {
+        identity: { name },
+        state: 'working',
+        backend: 'codex',
+        paneId: '%fake-remedy',
+        async alive() { return true; },
+        async capture() { return 'Choose model:\n1. Keep current\n2. Try new model'; },
+        async send() {},
+        async stop() {}
+      };
+
+      const keysSent = [];
+      const { Tmux } = await import('loreli/tmux');
+      const origKeys = Tmux.prototype.keys;
+      Tmux.prototype.keys = async function patchedKeys(_target, ...keys) {
+        for (const key of keys) keysSent.push(key);
+      };
+
+      try {
+        orch.agents.set(name, agent);
+        orch._lastActivity.set(name, new Date(Date.now() - 700).toISOString());
+
+        orch.monitor();
+        await new Promise(function wait(r) { setTimeout(r, 600); });
+        orch.stopMonitor();
+
+        assert.deepEqual(keysSent, ['Down', 'Enter'],
+          'should split classify remedy string into tmux key sequence');
+      } finally {
+        Tmux.prototype.keys = origKeys;
+      }
+    });
+
     it('classify: fatal kills agent and emits critical', async function classifyFatal() {
       const config = new Config();
       config.merge({ timeouts: { stall: 500 } });

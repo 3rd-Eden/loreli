@@ -151,10 +151,11 @@ export class CodexBackend extends CliAgent {
     const model = resolve(opts.model ?? 'balanced', 'codex', 'openai', opts.config, opts.discovered);
 
     const denied = opts.config?.get?.('agents.disallowedTools') ?? [];
+    const mode = opts.role === 'planner' ? 'plan' : undefined;
 
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd, opts.context, denied)
+      command: buildCommand(model, opts.cwd, opts.context, denied, mode)
     });
 
     /** @type {string} Resolved model identifier. */
@@ -330,7 +331,8 @@ function rulesFlags(denied) {
  *   `--full-auto` maps to `-a on-request` which still allows the
  *   model to trigger interactive approval prompts, blocking the
  *   agent in tmux with no human to respond.
- * - `-s workspace-write`: sandbox to workspace write access only
+ * - `-s read-only`: read-only sandbox (planner)
+ * - `-s workspace-write`: sandbox to workspace write access (action/reviewer)
  * - `--no-alt-screen`: inline TUI mode for tmux capture compatibility
  * - `-C ${cwd}`: set the working directory for codex
  * - `-c mcp_servers.loreli.*`: inject loreli MCP server config
@@ -340,8 +342,10 @@ function rulesFlags(denied) {
  * @param {string} cwd - Working directory.
  * @param {object} [context] - Agent context for MCP env injection.
  * @param {string[]} [denied=[]] - Commands to block via prefix rules.
+ * @param {string} [mode] - Execution mode ('plan' for planner read-only mode).
  * @returns {string} CLI command string.
  */
-function buildCommand(model, cwd, context, denied = []) {
-  return `codex --model ${model} -a never -s workspace-write --no-alt-screen -C '${cwd}'${mcpFlags(context)}${rulesFlags(denied)}`;
+function buildCommand(model, cwd, context, denied = [], mode) {
+  const sandbox = mode === 'plan' ? 'read-only' : 'workspace-write';
+  return `codex --model ${model} -a never -s ${sandbox} --no-alt-screen -C '${cwd}'${mcpFlags(context)}${rulesFlags(denied)}`;
 }

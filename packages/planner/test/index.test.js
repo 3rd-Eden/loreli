@@ -125,6 +125,35 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       );
     });
 
+    it('planner prompt includes research phase before decomposition', async function promptIncludesResearch() {
+      const template = await readFile(PlannerWorkflow.template, 'utf8');
+
+      assert.ok(template.includes('### Research'),
+        'prompt must include a Research section');
+      assert.ok(template.includes('AGENTS.md'),
+        'research must instruct reading AGENTS.md');
+      assert.ok(template.includes('imports and dependencies'),
+        'research must instruct tracing imports and dependencies');
+      assert.ok(template.includes('test directory'),
+        'research must instruct locating test directories');
+      assert.ok(template.includes('similar features or patterns'),
+        'research must instruct looking for existing patterns');
+
+      const researchIdx = template.indexOf('### Research');
+      const decompIdx = template.indexOf('### Decomposition');
+      assert.ok(researchIdx < decompIdx,
+        'Research section must come before Decomposition');
+    });
+
+    it('planner prompt output format includes Affected Files and Existing Patterns', async function promptHasAffectedFiles() {
+      const template = await readFile(PlannerWorkflow.template, 'utf8');
+
+      assert.ok(template.includes('**Affected Files**'),
+        'output format must include Affected Files section');
+      assert.ok(template.includes('**Existing Patterns**'),
+        'output format must include Existing Patterns section');
+    });
+
     it('planner prompt enforces TDD in Discussion Format', async function promptEnforcesTdd() {
       const template = await readFile(PlannerWorkflow.template, 'utf8');
 
@@ -228,6 +257,79 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       const workflow = new PlannerWorkflow(orch, hub);
       await assert.rejects(() => workflow.plan(TEST_REPO, 'test'), { message: /No planner/ });
+    });
+
+    it('archives stale open planner discussions before dispatching new objective', async function archivesStale() {
+      const calls = [];
+      const hub = {
+        category: async function category() {
+          return { id: 'cat-1', repositoryId: 'repo-1' };
+        },
+        discussions: async function discussions() {
+          return [
+            {
+              id: 'd-stale',
+              number: 1,
+              closed: false,
+              labels: ['loreli', 'loreli:planner']
+            },
+            {
+              id: 'd-active',
+              number: 2,
+              closed: false,
+              labels: ['loreli', 'loreli:planner', 'loreli:changes-requested']
+            },
+            {
+              id: 'd-commented',
+              number: 3,
+              closed: false,
+              labels: ['loreli', 'loreli:planner']
+            },
+            {
+              id: 'd-human',
+              number: 4,
+              closed: false,
+              labels: ['loreli']
+            }
+          ];
+        },
+        discussion: async function discussion(repo, number) {
+          if (number === 1) return { id: 'd-stale', number: 1, comments: [] };
+          if (number === 3) return { id: 'd-commented', number: 3, comments: [{ id: 'c1', body: 'in progress' }] };
+          return { id: `d-${number}`, number, comments: [] };
+        },
+        applyDiscussionLabels: async function applyDiscussionLabels(repo, id, labels) {
+          calls.push(['label', id, labels]);
+        },
+        closeDiscussion: async function closeDiscussion(id) {
+          calls.push(['close', id]);
+        }
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.agents.set('planner-0', {
+        role: 'planner',
+        identity: {
+          name: 'planner-0',
+          faction: 'autobots',
+          provider: 'openai',
+          model: 'gpt-5.1-codex',
+          labels: function labels() { return ['loreli']; }
+        }
+      });
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.dispatch = async function dispatch() {};
+
+      await workflow.plan('owner/repo', 'Build auth');
+
+      assert.deepEqual(calls, [
+        ['label', 'd-stale', ['loreli:abandoned']],
+        ['close', 'd-stale']
+      ]);
     });
 
     it('dispatches to planner agents', async function planDispatches(t) {
@@ -1592,6 +1694,42 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
       assert.ok(captured.includes('## Plan'), 'original content must be preserved');
       assert.ok(captured.includes('Do the thing.'), 'original content must be preserved');
     });
+
+    it('stamps promoted issues with loreli:plan objective metadata', async function stampsPlanMarker() {
+      let captured = '';
+      const hub = {
+        discussions: async () => [
+          { id: 'd1', number: 1, title: 'Plan', body: 'Do the thing', labels: ['loreli:approved'], closed: false }
+        ],
+        as() {
+          return {
+            open: async (repo, opts) => {
+              captured = opts.body;
+              return { number: 42, title: opts.title ?? 'Plan' };
+            },
+            discussionComment: async () => ({})
+          };
+        },
+        closeDiscussion: async () => {}
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.clientIdentity = registry.acquire('transformers', 'anthropic');
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      workflow.categoryId = 'cat-123';
+      workflow.objective = 'Build auth system';
+      await workflow.promote('owner/repo');
+
+      const { has, parse } = await import('loreli/marker');
+      assert.ok(has(captured, 'plan'), 'promoted issue body must contain loreli:plan marker');
+      const data = parse(captured, 'plan');
+      assert.equal(data?.objective, 'Build auth system');
+      assert.equal(data?.discussion, '1');
+    });
   });
 
   // ── Link (sub-issues) ───────────────────────────────
@@ -1660,6 +1798,85 @@ describe('PlannerWorkflow', { concurrency: 1 }, function plannerSuite() {
 
       assert.equal(subCalls.length, 2, 'should link both children');
       assert.deepEqual(subCalls.map(function id(c) { return c.childId; }).sort(), [100, 200]);
+    });
+
+    it('scopes parent creation and linking by objective marker', async function objectiveScopedLinking() {
+      const objectiveA = 'Objective A';
+      const objectiveB = 'Objective B';
+      const childA = [
+        'Task A',
+        mark('agent', { name: 'optimus-0', role: 'action' }),
+        mark('plan', { objective: objectiveA, discussion: '1' })
+      ].join('\n');
+      const childB = [
+        'Task B',
+        mark('agent', { name: 'optimus-0', role: 'action' }),
+        mark('plan', { objective: objectiveA, discussion: '2' })
+      ].join('\n');
+      const childC = [
+        'Task C',
+        mark('agent', { name: 'optimus-0', role: 'action' }),
+        mark('plan', { objective: objectiveB, discussion: '3' })
+      ].join('\n');
+      const childD = [
+        'Task D',
+        mark('agent', { name: 'optimus-0', role: 'action' }),
+        mark('plan', { objective: objectiveB, discussion: '4' })
+      ].join('\n');
+
+      const opened = [];
+      const subCalls = [];
+      let nextParent = 50;
+      const hub = {
+        issues: async (repo, opts) => {
+          if (opts?.labels?.includes('loreli:parent')) return [];
+          return [
+            { id: 100, number: 10, title: 'Task A', body: childA, labels: ['loreli'], state: 'open' },
+            { id: 101, number: 11, title: 'Task B', body: childB, labels: ['loreli'], state: 'open' },
+            { id: 200, number: 20, title: 'Task C', body: childC, labels: ['loreli'], state: 'open' },
+            { id: 201, number: 21, title: 'Task D', body: childD, labels: ['loreli'], state: 'open' }
+          ];
+        },
+        as() {
+          return {
+            open: async (repo, opts) => {
+              const number = nextParent++;
+              opened.push({ number, title: opts.title, body: opts.body });
+              return { id: 900 + number, number, title: opts.title, body: opts.body, state: 'open', labels: opts.labels ?? [] };
+            }
+          };
+        },
+        subs: async () => [],
+        sub: async (repo, parent, childId) => {
+          subCalls.push({ parent, childId });
+          return { id: childId, number: childId, title: 'linked' };
+        },
+        parse: (repo) => repo.split('/')
+      };
+
+      const orch = new Orchestrator({
+        hub, identityRegistry: registry,
+        backendRegistry: backends, storage
+      });
+      orch.clientIdentity = registry.acquire('transformers', 'anthropic');
+
+      const workflow = new PlannerWorkflow(orch, hub);
+      await workflow.link('owner/repo');
+
+      assert.equal(opened.length, 2, 'should create one parent per objective group');
+      assert.deepEqual(opened.map(function title(p) { return p.title; }).sort(), [objectiveA, objectiveB]);
+
+      const parentForA = new Set(subCalls
+        .filter(function forA(call) { return call.childId === 100 || call.childId === 101; })
+        .map(function parent(call) { return call.parent; }));
+      const parentForB = new Set(subCalls
+        .filter(function forB(call) { return call.childId === 200 || call.childId === 201; })
+        .map(function parent(call) { return call.parent; }));
+
+      assert.equal(parentForA.size, 1, 'objective A children should share one parent');
+      assert.equal(parentForB.size, 1, 'objective B children should share one parent');
+      assert.notEqual([...parentForA][0], [...parentForB][0],
+        'different objectives should not share a parent issue');
     });
 
     it('links new children to existing parent', async function linksToExisting() {

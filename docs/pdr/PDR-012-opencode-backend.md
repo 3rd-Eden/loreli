@@ -1,10 +1,10 @@
 # PDR-012: OpenCode Backend Integration
 
 | Field | Value |
-|-------|-------|
+| ----- | ----- |
 | **Status** | Draft |
 | **Created** | 2026-02-22 |
-| **Last Updated** | 2026-02-22 |
+| **Last Updated** | 2026-03-01 |
 | **Owner** | Loreli Core Team |
 | **Scope** | Add OpenCode as a fourth CLI backend |
 
@@ -22,14 +22,16 @@ The integration is designed to match Loreli's current backend contracts:
 2. Model resolution uses existing config paths under `backends.<backend>.models.<tier>.<provider>`.
 3. Workspace scaffolding is descriptor-based via static `scaffold(context)` and `workspace.prepare()`.
 4. Agent runtime behavior follows existing `CliAgent` patterns (`command` string + `send()` + readiness navigation).
+5. Existing proxy-aware discovery for `claude`/`codex` remains unchanged and OpenCode discovery is additive.
+6. OpenCode participates in the same proxy model discovery path for Anthropic/OpenAI providers when proxy base URLs are configured.
 
 ## Problem Statement
 
 Loreli currently supports three backends:
 
-- `claude` (Anthropic native)
-- `codex` (OpenAI native)
-- `cursor` (multi-provider)
+- `claude` (Anthropic CLI; optional proxy model discovery via `ANTHROPIC_BASE_URL`)
+- `codex` (OpenAI CLI; optional proxy model discovery via `OPENAI_BASE_URL`)
+- `cursor` (multi-provider via `cursor-agent --list-models`)
 
 OpenCode can provide a second multi-provider option, but the previous draft had architectural mismatches and contradictory decisions:
 
@@ -61,8 +63,12 @@ This design explicitly follows current shipped architecture:
 
 - `packages/agent/src/backends/index.js`
   - `discover()` is async.
+  - runtime discovery includes proxy model listing for `claude`/`codex` (when base URLs are configured) and CLI model listing for `cursor`.
   - `providers()` is sync.
   - `forProvider()` currently routes native providers and `cursor-*` virtual providers.
+  - `oneshot()` runs discovery once and falls back across oneshot-capable backends in priority order.
+- `packages/agent/src/discover.js`
+  - proxy model discovery calls honor `timeouts.proxyDiscovery` from config.
 - `packages/agent/src/models.js`
   - model resolution path is `backends.{backend}.models.{tier}.{provider}`.
   - env path is `backends.{backend}.env`.
@@ -80,6 +86,8 @@ Validated assumptions for integration:
 - OpenCode provider availability can be discovered via `opencode models`.
 - OpenCode MCP servers are defined in `opencode.json` under `mcp`.
 - OpenCode does not read Loreli `.mcp.json` automatically.
+- Existing Claude/Codex proxy discovery (`/v1/models` with `/models` fallback) must remain intact when OpenCode is added.
+- OpenCode integration should reuse the same proxy discovery contract for provider-backed model availability (not only regression-protect existing backends).
 
 ## Design Decisions
 
@@ -99,7 +107,7 @@ Why:
 - avoids emitting unsupported values like `opencode-github` / `opencode-opencode`,
 - matches current Loreli side/pairing semantics.
 
-### D2. Provider detection lifecycle
+### D2. Provider and model discovery lifecycle
 
 `OpencodeBackend.detectProviders()` runs during `BackendRegistry.discover()` and caches supported providers for later sync reads in `providers()`.
 
@@ -150,6 +158,17 @@ Why:
 
 - aligns with existing discovery order semantics,
 - keeps routing deterministic and transparent.
+
+### D8. Proxy discovery alignment
+
+OpenCode integration must preserve Loreli's existing model discovery behavior:
+
+- `cursor` continues to discover models via `cursor-agent --list-models`.
+- `claude`/`codex` continue proxy model discovery from configured base URLs (`ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`) with OpenAI-compatible `/v1/models` and `/models` fallback behavior.
+- OpenCode provider detection remains `opencode models`-based and does not replace or alter proxy discovery for existing backends.
+- OpenCode model discovery for `anthropic`/`openai` must also consume shared proxy discovery results when matching base URLs are configured.
+- OpenCode discovery uses the same timeout key (`timeouts.proxyDiscovery`) for proxy HTTP model listing requests.
+- Discovery precedence for OpenCode is deterministic: explicit config override > OpenCode runtime discovery > proxy discovery > static defaults.
 
 ### D6. Session continuity scope
 
@@ -230,6 +249,18 @@ Mapping rules:
 - lines containing `gemini` -> `google`
 - everything else -> ignored
 
+#### Model discovery + proxy integration
+
+OpenCode discovery must integrate with existing proxy model discovery behavior for shared providers:
+
+1. Parse `opencode models` output into candidate runtime models (provider + model ID).
+2. For `anthropic`/`openai`, when base URLs are configured, query shared proxy model listing (`/v1/models` with `/models` fallback) using existing auth order and `timeouts.proxyDiscovery`.
+3. Merge results per provider with deterministic precedence:
+   - OpenCode runtime-discovered models first,
+   - proxy-discovered models as fallback for missing tier/provider candidates,
+   - static defaults only when no runtime/proxy mapping exists.
+4. Keep Google provider discovery sourced from OpenCode runtime output (no proxy dependency).
+
 #### Readiness and send
 
 Readiness is two-signal, best-effort:
@@ -254,6 +285,9 @@ Required changes:
 2. During `discover()`, when OpenCode is installed, cache supported OpenCode providers from `detectProviders()`.
 3. Extend `providers()` sync expansion logic to include cached OpenCode virtual providers.
 4. Extend `forProvider()` to route `opencode-*` to backend name `opencode`.
+5. Keep existing `claude`/`codex` proxy discovery paths unchanged; OpenCode discovery must be additive.
+6. Reuse shared proxy discovery helpers for OpenCode `anthropic`/`openai` model availability when base URLs are configured.
+7. Use `timeouts.proxyDiscovery` for OpenCode proxy model discovery requests (no new timeout key).
 
 No change:
 
@@ -291,6 +325,7 @@ Required additions:
 - `backends.opencode.models.fast.google`
 - same for `balanced`, `powerful`
 - optional `backends.opencode.env`
+- no new timeout key; OpenCode proxy model discovery uses existing `timeouts.proxyDiscovery`
 
 Example default shape:
 
@@ -379,6 +414,13 @@ Coverage requirements:
    - timeout path is handled.
 5. identity/vendor compatibility
    - `opencode-*` maps to canonical vendor for model lookup.
+6. no regression in existing discovery behavior
+   - existing proxy-discovery tests for `claude`/`codex` continue passing,
+   - OpenCode provider detection does not suppress or overwrite existing backend discoveries.
+7. OpenCode proxy discovery integration
+   - OpenCode discovery consumes shared proxy model listings for `anthropic`/`openai` when base URLs are configured,
+   - OpenCode discovery respects `timeouts.proxyDiscovery`,
+   - OpenCode falls back to non-proxy runtime/default mappings when proxy discovery is unavailable.
 
 ### Integration tests (opt-in)
 
@@ -470,6 +512,24 @@ Exit criteria:
   - document fallback order,
   - support explicit backend override when needed.
 
+### R5. Proxy discovery regression during OpenCode integration
+
+- **Impact**: High
+- **Likelihood**: Medium
+- **Mitigation**:
+  - treat OpenCode discovery wiring as additive only,
+  - keep existing discovery/oneshot tests for proxy-backed Claude/Codex in CI,
+  - add targeted regression coverage for mixed discovery state (`cursor` + proxy + OpenCode).
+
+### R6. Divergence between OpenCode runtime models and proxy-listed models
+
+- **Impact**: Medium
+- **Likelihood**: Medium
+- **Mitigation**:
+  - define deterministic precedence (OpenCode runtime first, proxy fallback second),
+  - test merge behavior when one source is partial,
+  - log source in discovery diagnostics to ease troubleshooting.
+
 ## Open Questions
 
 1. Should OpenCode fallback precedence remain after Cursor (`cursor` before `opencode`) or be configurable?
@@ -498,6 +558,8 @@ Rejected. It creates identity/model/fallback ambiguity and weakens deterministic
 - `opencode.json` contains Loreli MCP entry without clobbering user settings.
 - Model resolution uses `backends.opencode.models.<tier>.<provider>`.
 - Explicit `opencode-*` provider requests route to OpenCode backend.
+- Existing proxy discovery for `claude`/`codex` remains functional after OpenCode integration.
+- OpenCode `anthropic`/`openai` model discovery integrates with shared proxy model discovery when base URLs are configured.
 
 ### Non-Functional
 
@@ -509,7 +571,9 @@ Rejected. It creates identity/model/fallback ambiguity and weakens deterministic
 ## Revision History
 
 | Date | Version | Author | Notes |
-|------|---------|--------|-------|
+| ---- | ------- | ------ | ----- |
 | 2026-02-22 | 1.0 | System | Initial draft |
 | 2026-02-22 | 2.0 | System | Expanded implementation details |
 | 2026-02-22 | 3.0 | Codex | Consistency pass: resolved contradictions, aligned with current backend/config/workspace contracts |
+| 2026-03-01 | 3.1 | Codex | Updated to align with current proxy model discovery and timeout contract (`timeouts.proxyDiscovery`) |
+| 2026-03-01 | 3.2 | Codex | Clarified that OpenCode must integrate shared proxy discovery (not only preserve existing backend behavior) |

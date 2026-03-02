@@ -32,6 +32,13 @@ const FATAL_PATTERNS = [
 ];
 
 /**
+ * Maximum pane characters logged in diagnostic debug output.
+ *
+ * @type {number}
+ */
+const PANE_DEBUG_LIMIT = 4000;
+
+/**
  * Check if pane output contains fatal API error patterns.
  *
  * @param {string} output - Pane content from agent.capture().
@@ -40,6 +47,46 @@ const FATAL_PATTERNS = [
 function hasFatalError(output) {
   if (!output) return false;
   return FATAL_PATTERNS.some(function match(p) { return p.test(output); });
+}
+
+/**
+ * Format captured pane output for debug logging.
+ *
+ * Keeps logs readable while still preserving enough context to validate
+ * classifier and fallback decisions during stall/rapid-death diagnosis.
+ *
+ * @param {string} output - Raw pane output.
+ * @returns {string} Pane text, truncated when necessary.
+ */
+function paneDebug(output) {
+  if (!output) return '[empty pane output]';
+  if (output.length <= PANE_DEBUG_LIMIT) return output;
+  const rest = output.length - PANE_DEBUG_LIMIT;
+  return `${output.slice(0, PANE_DEBUG_LIMIT)}\n… [truncated ${rest} chars]`;
+}
+
+/**
+ * Normalize remedy instructions into tmux key names.
+ *
+ * Classifier prompts return remedies as space-delimited strings
+ * (`"Down Enter"`), while backend fallback diagnose methods return
+ * string arrays (`['Down', 'Enter']`). The orchestrator accepts both.
+ *
+ * @param {string|string[]|null|undefined} remedy - Remedy from diagnosis.
+ * @returns {string[]} Tmux key sequence.
+ */
+function remedy(remedy) {
+  if (Array.isArray(remedy)) {
+    const keys = remedy.filter(Boolean);
+    if (keys.length > 0) return keys;
+    return ['Enter'];
+  }
+  if (typeof remedy === 'string') {
+    const keys = remedy.split(/\s+/).filter(Boolean);
+    if (keys.length > 0) return keys;
+    return ['Enter'];
+  }
+  return ['Enter'];
 }
 
 /**
@@ -261,6 +308,11 @@ export class Orchestrator extends EventEmitter {
                 ? await agent.capture(self.cfg?.get?.('classify.maxLines') ?? 100)
                 : null;
             } catch { output = null; }
+            if (output !== null) {
+              log.debug(`rapid-death pane ${name} (${backend}, alive=${alive}):\n${paneDebug(output)}`);
+            } else {
+              log.debug(`rapid-death pane ${name} (${backend}, alive=${alive}): [capture unavailable]`);
+            }
 
             // Classify the pane output to determine why the agent
             // died or what error it hit while still alive.
@@ -281,12 +333,21 @@ export class Orchestrator extends EventEmitter {
             // When LLM classify fails, fall back to backend-specific
             // regex detection. Each backend knows its CLI's dialog patterns.
             let category = diagnosis?.category;
-            if (!category && alive && output) {
+            if (alive && output) {
               const fallback = registry?.diagnose?.(backend, output);
-              if (fallback) {
+              const actionable = new Set(['option_dialog', 'waiting_for_input', 'fatal', 'dead']);
+              const fallbackActionable = actionable.has(fallback?.category);
+              const llmActionable = actionable.has(category);
+              const llmCategory = category;
+
+              if (!category && fallback) {
                 category = fallback.category;
                 diagnosis = fallback;
                 log.info(`rapid-death fallback diagnose ${name}: ${category} — ${fallback.reasoning}`);
+              } else if (fallbackActionable && !llmActionable) {
+                category = fallback.category;
+                diagnosis = fallback;
+                log.info(`rapid-death fallback override ${name}: ${fallback.category} over ${llmCategory ?? 'unknown'} — ${fallback.reasoning}`);
               }
             }
 
@@ -303,7 +364,7 @@ export class Orchestrator extends EventEmitter {
             // hard failure so the backend isn't blacklisted for a
             // transient issue. Repeated warnings promote to failure.
             if (category === 'option_dialog') {
-              const keys = diagnosis?.remedy ?? ['Enter'];
+              const keys = remedy(diagnosis?.remedy);
               log.info(`rapid-death remediation: ${name} has option dialog — sending ${keys.join('+')}`);
               try {
                 const tmux = new Tmux();
@@ -1291,6 +1352,7 @@ export class Orchestrator extends EventEmitter {
 
         try {
           const pane = await agent.capture(maxLines);
+          log.debug(`monitor pane ${name} (${agent.backend}, stale=${Math.round(elapsed / 1000)}s):\n${paneDebug(pane)}`);
           result = await classify('pane-state', pane, {
             backends: self.backendRegistry,
             config: self.cfg,
@@ -1325,7 +1387,7 @@ export class Orchestrator extends EventEmitter {
             break;
 
           case 'option_dialog': {
-            const keys = result.remedy ?? ['Enter'];
+            const keys = remedy(result.remedy);
             try {
               const tmux = new Tmux();
               await tmux.keys(agent.paneId, ...keys);

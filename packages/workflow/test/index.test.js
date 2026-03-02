@@ -392,6 +392,358 @@ describe('loreli/workflow', function loreliWorkflow() {
         assert.equal(agent.sent.length, 1);
         assert.ok(agent.sent[0].includes('Hello optimus-0'));
       });
+
+      it('uses classify remedy before backend fallback remedy', async function classifyRemedyPreferred() {
+        const activityCalls = [];
+        const orch = createOrchestrator();
+        orch.backendRegistry = {
+          async oneshot(prompt) {
+            if (prompt.includes('Ready to build?')) {
+              return JSON.stringify({
+                category: 'option_dialog',
+                reasoning: 'LLM selected build-menu action',
+                confidence: 0.95,
+                remedy: 'b'
+              });
+            }
+            return JSON.stringify({
+              category: 'working',
+              reasoning: 'No interactive dialog visible',
+              confidence: 0.9,
+              remedy: null
+            });
+          },
+          diagnose(backend, output) {
+            if (backend !== 'cursor') return null;
+            if (!output.includes('Ready to build?')) return null;
+            return {
+              category: 'option_dialog',
+              reasoning: 'backend fallback would choose propose-changes',
+              remedy: ['p']
+            };
+          }
+        };
+        orch.activity = function record(name) { activityCalls.push(name); };
+
+        const keysSent = [];
+        const { Tmux } = await import('loreli/tmux');
+        const origKeys = Tmux.prototype.keys;
+        Tmux.prototype.keys = async function patchedKeys(_target, ...keys) {
+          keysSent.push(...keys);
+        };
+
+        let captures = 0;
+        const agent = {
+          ...createAgent('optimus-0', 'action'),
+          backend: 'cursor',
+          paneId: '%91',
+          state: 'working',
+          async capture() {
+            captures++;
+            if (captures > 1) return 'planning continued';
+            return [
+              'Plan',
+              'Ready to build?',
+              '1. Yes, build locally (b)',
+              '2. No, propose changes (p or Esc)'
+            ].join('\n');
+          }
+        };
+        const wf = new TestWorkflow(orch, {});
+
+        const originalSetTimeout = globalThis.setTimeout;
+        function immediateSetTimeout(callback, _ms, ...args) {
+          callback(...args);
+          return 0;
+        }
+
+        try {
+          globalThis.setTimeout = immediateSetTimeout;
+          await wf.nudge(agent);
+          assert.deepEqual(keysSent, ['b'],
+            'classify remedy should be used when classify returns option_dialog');
+          assert.deepEqual(activityCalls, ['optimus-0']);
+        } finally {
+          globalThis.setTimeout = originalSetTimeout;
+          Tmux.prototype.keys = origKeys;
+        }
+      });
+
+      it('overrides non-actionable classify with backend option dialog fallback', async function fallbackOverridesWorkingClassify() {
+        const activityCalls = [];
+        const orch = createOrchestrator();
+        orch.backendRegistry = {
+          async oneshot() {
+            return JSON.stringify({
+              category: 'working',
+              reasoning: 'LLM thinks startup is in progress',
+              confidence: 0.55,
+              remedy: null
+            });
+          },
+          diagnose(backend, output) {
+            if (backend !== 'cursor') return null;
+            if (!output.includes('Ready to build?')) return null;
+            return {
+              category: 'option_dialog',
+              reasoning: 'ready-to-build dialog requires keypress',
+              remedy: ['p']
+            };
+          }
+        };
+        orch.activity = function record(name) { activityCalls.push(name); };
+
+        const keysSent = [];
+        const { Tmux } = await import('loreli/tmux');
+        const origKeys = Tmux.prototype.keys;
+        Tmux.prototype.keys = async function patchedKeys(_target, ...keys) {
+          keysSent.push(...keys);
+        };
+
+        let captures = 0;
+        const agent = {
+          ...createAgent('optimus-0', 'action'),
+          backend: 'cursor',
+          paneId: '%92',
+          state: 'working',
+          async capture() {
+            captures++;
+            if (captures > 1) return 'planning continued';
+            return [
+              'Plan',
+              'Ready to build?',
+              '1. Yes, build locally (b)',
+              '2. No, propose changes (p or Esc)'
+            ].join('\n');
+          }
+        };
+        const wf = new TestWorkflow(orch, {});
+
+        const originalSetTimeout = globalThis.setTimeout;
+        function immediateSetTimeout(callback, _ms, ...args) {
+          callback(...args);
+          return 0;
+        }
+
+        try {
+          globalThis.setTimeout = immediateSetTimeout;
+          await wf.nudge(agent);
+          assert.deepEqual(keysSent, ['p'],
+            'backend option dialog fallback should override non-actionable classify');
+          assert.deepEqual(activityCalls, ['optimus-0']);
+        } finally {
+          globalThis.setTimeout = originalSetTimeout;
+          Tmux.prototype.keys = origKeys;
+        }
+      });
+
+      it('nudges backend option dialogs after dispatch', async function nudgesOptionDialog() {
+        const activityCalls = [];
+        const orch = createOrchestrator();
+        orch.backendRegistry = {
+          diagnose(backend, output) {
+            if (backend !== 'cursor') return null;
+            if (!output.includes('Ready to build?')) return null;
+            return {
+              category: 'option_dialog',
+              reasoning: 'cursor plan dialog',
+              remedy: ['p']
+            };
+          }
+        };
+        orch.activity = function record(name) { activityCalls.push(name); };
+
+        const keysSent = [];
+        const { Tmux } = await import('loreli/tmux');
+        const origKeys = Tmux.prototype.keys;
+        Tmux.prototype.keys = async function patchedKeys(_target, ...keys) {
+          keysSent.push(...keys);
+        };
+
+        const agent = {
+          ...createAgent('optimus-0', 'action'),
+          backend: 'cursor',
+          paneId: '%88',
+          state: 'working',
+          async capture() {
+            return [
+              'Plan',
+              'Ready to build?',
+              '1. Yes, build locally (b)',
+              '2. No, propose changes (p or Esc)'
+            ].join('\n');
+          }
+        };
+        const wf = new TestWorkflow(orch, {});
+
+        try {
+          await wf.dispatch(agent, { name: 'optimus-0', repo: 'owner/repo' });
+          await new Promise(function wait(r) { setTimeout(r, 200); });
+          assert.deepEqual(keysSent, ['p']);
+          assert.deepEqual(activityCalls, ['optimus-0']);
+        } finally {
+          Tmux.prototype.keys = origKeys;
+        }
+      });
+
+      it('keeps polling long enough for delayed option dialogs', async function nudgesDelayedOptionDialog() {
+        const activityCalls = [];
+        const orch = createOrchestrator();
+        orch.backendRegistry = {
+          diagnose(backend, output) {
+            if (backend !== 'claude') return null;
+            if (!output.includes('Do you want to proceed?')) return null;
+            return {
+              category: 'option_dialog',
+              reasoning: 'claude loreli MCP approval',
+              remedy: ['2', 'Enter']
+            };
+          }
+        };
+        orch.activity = function record(name) { activityCalls.push(name); };
+
+        const keysSent = [];
+        const { Tmux } = await import('loreli/tmux');
+        const origKeys = Tmux.prototype.keys;
+        Tmux.prototype.keys = async function patchedKeys(_target, ...keys) {
+          keysSent.push(...keys);
+        };
+
+        let captures = 0;
+        const agent = {
+          ...createAgent('megatron-0', 'action'),
+          backend: 'claude',
+          paneId: '%89',
+          state: 'working',
+          async capture() {
+            captures++;
+            if (captures < 15) return 'still planning';
+            if (captures > 15) return 'planning continued';
+            return [
+              'Do you want to proceed?',
+              '1. Yes',
+              "2. Yes, and don't ask again for loreli - plan commands in /tmp/workspace",
+              '3. No'
+            ].join('\n');
+          }
+        };
+        const wf = new TestWorkflow(orch, {});
+
+        const originalSetTimeout = globalThis.setTimeout;
+        function immediateSetTimeout(callback, _ms, ...args) {
+          callback(...args);
+          return 0;
+        }
+
+        try {
+          globalThis.setTimeout = immediateSetTimeout;
+          await wf.nudge(agent);
+          assert.ok(captures >= 15, 'should keep polling until late dialog appears');
+          assert.deepEqual(keysSent, ['2', 'Enter']);
+          assert.deepEqual(activityCalls, ['megatron-0']);
+        } finally {
+          globalThis.setTimeout = originalSetTimeout;
+          Tmux.prototype.keys = origKeys;
+        }
+      });
+
+      it('retries remedy when option dialog persists', async function retriesPersistentDialog() {
+        const activityCalls = [];
+        const orch = createOrchestrator();
+        orch.backendRegistry = {
+          diagnose(backend, output) {
+            if (backend !== 'cursor') return null;
+            if (!output.includes('Read the complete task instructions')) return null;
+            return {
+              category: 'option_dialog',
+              reasoning: 'cursor initial task gate',
+              remedy: ['Enter']
+            };
+          }
+        };
+        orch.activity = function record(name) { activityCalls.push(name); };
+
+        const keysSent = [];
+        const { Tmux } = await import('loreli/tmux');
+        const origKeys = Tmux.prototype.keys;
+        Tmux.prototype.keys = async function patchedKeys(_target, ...keys) {
+          keysSent.push(...keys);
+        };
+
+        let captures = 0;
+        const agent = {
+          ...createAgent('goku-0', 'action'),
+          backend: 'cursor',
+          paneId: '%90',
+          state: 'working',
+          async capture() {
+            captures++;
+            if (captures <= 2)
+              return 'Read the complete task instructions from /tmp/task.md and execute them.';
+            return 'Research complete. Drafting plan now.';
+          }
+        };
+        const wf = new TestWorkflow(orch, {});
+
+        const originalSetTimeout = globalThis.setTimeout;
+        function immediateSetTimeout(callback, _ms, ...args) {
+          callback(...args);
+          return 0;
+        }
+
+        try {
+          globalThis.setTimeout = immediateSetTimeout;
+          await wf.nudge(agent);
+          assert.deepEqual(keysSent, ['Enter', 'Enter'],
+            'should re-apply remedy when the same option dialog remains');
+          assert.deepEqual(activityCalls, ['goku-0', 'goku-0']);
+        } finally {
+          globalThis.setTimeout = originalSetTimeout;
+          Tmux.prototype.keys = origKeys;
+        }
+      });
+
+      it('uses unref timers so background nudge does not pin process', async function nudgeUsesUnrefTimers() {
+        const orch = createOrchestrator();
+        orch.backendRegistry = {
+          diagnose() { return null; }
+        };
+
+        let captures = 0;
+        const agent = {
+          ...createAgent('optimus-0', 'action'),
+          backend: 'cursor',
+          paneId: '%93',
+          state: 'working',
+          async capture() {
+            captures++;
+            if (captures === 1) {
+              this.state = 'dormant';
+              return 'no dialog detected';
+            }
+            return 'dormant';
+          }
+        };
+        const wf = new TestWorkflow(orch, {});
+
+        let unrefCalls = 0;
+        const originalSetTimeout = globalThis.setTimeout;
+        function immediateUnrefSetTimeout(callback, _ms, ...args) {
+          callback(...args);
+          return {
+            unref() { unrefCalls++; }
+          };
+        }
+
+        try {
+          globalThis.setTimeout = immediateUnrefSetTimeout;
+          await wf.nudge(agent);
+          assert.ok(unrefCalls >= 1,
+            'nudge sleep timers should call unref() so they do not keep node:test alive');
+        } finally {
+          globalThis.setTimeout = originalSetTimeout;
+        }
+      });
     });
 
     describe('#pair', function pairSuite() {

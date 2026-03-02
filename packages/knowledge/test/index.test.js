@@ -6,7 +6,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, extractRefs, classifyRefs, patterns, propose, apply } from '../src/index.js';
+import { classify, extractRefs, classifyRefs, patterns, objective } from '../src/index.js';
 import { mark } from 'loreli/marker';
 
 /**
@@ -243,136 +243,52 @@ describe('loreli/knowledge', function loreliKnowledge() {
     });
   });
 
-  describe('#propose', function proposeMethod() {
-    it('requires hub parameter', async function requiresHub() {
-      await assert.rejects(
-        async () => propose(null, 'owner/repo', { fingerprint: 'abc', category: 'naming', count: 5, providers: {}, refs: [] }),
-        'should reject without hub'
-      );
-    });
-
-    it('suggests action prompt target when PR feedback dominates', async function actionTarget() {
-      let createdBody = '';
-      const fakeHub = {
-        category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' }),
-        discuss: async (_repo, opts) => { createdBody = opts.body; return { number: 1, id: 'D_1', url: 'http://test/1' }; }
-      };
-
+  describe('#objective', function objectiveMethod() {
+    it('embeds a loreli:feedback marker with the category', function embedsMarker() {
       const pattern = {
-        fingerprint: 'abc123',
         category: 'naming',
         count: 5,
-        providers: { openai: 3, anthropic: 2 },
         refs: [
-          { ref: '10', type: 'pr', excerpt: 'Use camelCase', provider: 'openai' },
-          { ref: '11', type: 'pr', excerpt: 'Naming is wrong', provider: 'openai' },
-          { ref: '12', type: 'pr', excerpt: 'Convention violated', provider: 'openai' },
-          { ref: '13', type: 'pr', excerpt: 'Fix names', provider: 'anthropic' },
-          { ref: '14', type: 'pr', excerpt: 'Rename this', provider: 'anthropic' }
+          { ref: '10', type: 'pr', excerpt: 'Use camelCase', provider: 'openai' }
         ]
       };
-
-      await propose(fakeHub, 'owner/repo', pattern);
-
-      assert.ok(createdBody.includes('- [x] Action prompt'), 'action prompt should be pre-checked for PR-dominated feedback');
-      assert.ok(createdBody.includes('- [ ] AGENTS.md'), 'AGENTS.md should be unchecked');
-      assert.ok(createdBody.includes('- [ ] Planner prompt'), 'planner prompt should be unchecked');
+      const result = objective(pattern);
+      assert.ok(result.includes('loreli:feedback'), 'should contain loreli:feedback marker');
+      assert.ok(result.includes('category="naming"'), 'marker should include category');
     });
 
-    it('suggests planner prompt target when discussion feedback dominates', async function plannerTarget() {
-      let createdBody = '';
-      const fakeHub = {
-        category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' }),
-        discuss: async (_repo, opts) => { createdBody = opts.body; return { number: 2, id: 'D_2', url: 'http://test/2' }; }
-      };
-
+    it('suggests action prompt file for PR-dominated feedback', function actionTarget() {
       const pattern = {
-        fingerprint: 'def456',
+        category: 'naming',
+        count: 5,
+        refs: [
+          { ref: '10', type: 'pr', excerpt: 'Use camelCase', provider: 'openai' },
+          { ref: '11', type: 'pr', excerpt: 'Bad names', provider: 'openai' },
+          { ref: '12', type: 'pr', excerpt: 'Rename', provider: 'openai' }
+        ]
+      };
+      const result = objective(pattern);
+      assert.ok(result.includes('.loreli/action.md'), 'should suggest action prompt for PR-dominated refs');
+    });
+
+    it('suggests planner prompt file for discussion-dominated feedback', function plannerTarget() {
+      const pattern = {
         category: 'testing',
         count: 5,
-        providers: { openai: 5 },
         refs: [
           { ref: '100', type: 'discussion', excerpt: 'Needs TDD', provider: 'openai' },
           { ref: '101', type: 'discussion', excerpt: 'Missing tests', provider: 'openai' },
-          { ref: '102', type: 'discussion', excerpt: 'No coverage', provider: 'openai' },
-          { ref: '103', type: 'discussion', excerpt: 'Test first', provider: 'openai' },
-          { ref: '104', type: 'discussion', excerpt: 'Add tests', provider: 'openai' }
+          { ref: '102', type: 'discussion', excerpt: 'No coverage', provider: 'openai' }
         ]
       };
-
-      await propose(fakeHub, 'owner/repo', pattern);
-
-      assert.ok(createdBody.includes('- [x] Planner prompt'), 'planner prompt should be pre-checked for discussion-dominated feedback');
-      assert.ok(createdBody.includes('- [ ] Action prompt'), 'action prompt should be unchecked');
+      const result = objective(pattern);
+      assert.ok(result.includes('.loreli/planner.md'), 'should suggest planner prompt for discussion-dominated refs');
     });
 
-    it('formats mixed PR and discussion refs correctly', async function mixedRefs() {
-      let createdBody = '';
-      const fakeHub = {
-        category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' }),
-        discuss: async (_repo, opts) => { createdBody = opts.body; return { number: 3, id: 'D_3', url: 'http://test/3' }; }
-      };
-
+    it('suggests AGENTS.md for evenly mixed sources', function agentsTarget() {
       const pattern = {
-        fingerprint: 'ghi789',
-        category: 'architecture',
-        count: 5,
-        providers: { openai: 5 },
-        refs: [
-          { ref: '10', type: 'pr', excerpt: 'Refactor module', provider: 'openai' },
-          { ref: '11', type: 'pr', excerpt: 'Bad structure', provider: 'openai' },
-          { ref: '100', type: 'discussion', excerpt: 'Plan misses arch', provider: 'openai' },
-          { ref: '101', type: 'discussion', excerpt: 'No diagram', provider: 'openai' },
-          { ref: '102', type: 'discussion', excerpt: 'Missing design', provider: 'openai' }
-        ]
-      };
-
-      await propose(fakeHub, 'owner/repo', pattern);
-
-      assert.ok(createdBody.includes('PR #10:'), 'should format PR refs with PR prefix');
-      assert.ok(createdBody.includes('Discussion #100:'), 'should format discussion refs with Discussion prefix');
-      assert.ok(createdBody.includes('5 reviews'), 'header should say "reviews" not "PRs"');
-    });
-
-    it('includes closing instructions in Decision section', async function closingInstructions() {
-      let createdBody = '';
-      const fakeHub = {
-        category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' }),
-        discuss: async (_repo, opts) => { createdBody = opts.body; return { number: 4, id: 'D_4', url: 'http://test/4' }; }
-      };
-
-      const pattern = {
-        fingerprint: 'jkl012',
-        category: 'testing',
-        count: 5,
-        providers: { openai: 5 },
-        refs: [
-          { ref: '1', type: 'pr', excerpt: 'test', provider: 'openai' },
-          { ref: '2', type: 'pr', excerpt: 'test', provider: 'openai' },
-          { ref: '3', type: 'pr', excerpt: 'test', provider: 'openai' },
-          { ref: '4', type: 'pr', excerpt: 'test', provider: 'openai' },
-          { ref: '5', type: 'pr', excerpt: 'test', provider: 'openai' }
-        ]
-      };
-
-      await propose(fakeHub, 'owner/repo', pattern);
-
-      assert.ok(createdBody.includes('close this discussion'), 'should instruct humans to close the discussion');
-      assert.ok(createdBody.includes('Check **one** option'), 'should instruct humans to check one option');
-    });
-
-    it('suggests AGENTS.md for evenly mixed feedback sources', async function agentsTarget() {
-      let createdBody = '';
-      const fakeHub = {
-        category: async () => ({ id: 'cat-1', repositoryId: 'repo-1' }),
-        discuss: async (_repo, opts) => { createdBody = opts.body; return { number: 5, id: 'D_5', url: 'http://test/5' }; }
-      };
-
-      const pattern = {
-        fingerprint: 'mno345',
         category: 'documentation',
         count: 4,
-        providers: { openai: 4 },
         refs: [
           { ref: '10', type: 'pr', excerpt: 'Needs docs', provider: 'openai' },
           { ref: '11', type: 'pr', excerpt: 'No README', provider: 'openai' },
@@ -380,100 +296,43 @@ describe('loreli/knowledge', function loreliKnowledge() {
           { ref: '101', type: 'discussion', excerpt: 'Missing docs', provider: 'openai' }
         ]
       };
-
-      await propose(fakeHub, 'owner/repo', pattern);
-
-      assert.ok(createdBody.includes('- [x] AGENTS.md'), 'AGENTS.md should be pre-checked for evenly mixed sources');
-    });
-  });
-
-  describe('#apply', function applyMethod() {
-    it('requires hub parameter', async function requiresHub() {
-      await assert.rejects(
-        async () => apply(null, 'owner/repo', { summary: 'test', discussion: 1, body: 'test' }),
-        'should reject without hub'
-      );
+      const result = objective(pattern);
+      assert.ok(result.includes('AGENTS.md'), 'should suggest AGENTS.md for evenly mixed sources');
     });
 
-    it('extracts checked target from promotion body and includes file path in target section', async function targetExtraction() {
-      let createdIssue = null;
-      const fakeHub = {
-        open: async (_repo, opts) => { createdIssue = opts; return { number: 42, url: 'http://test/42' }; }
+    it('formats PR and discussion refs correctly', function refFormatting() {
+      const pattern = {
+        category: 'architecture',
+        count: 3,
+        refs: [
+          { ref: '10', type: 'pr', excerpt: 'Refactor module', provider: 'openai' },
+          { ref: '100', type: 'discussion', excerpt: 'Plan misses arch', provider: 'openai' }
+        ]
       };
-
-      const promotionBody = [
-        '## Proposed Promotion',
-        '',
-        'Select the promotion target:',
-        '',
-        '- [ ] AGENTS.md -- universal coding convention',
-        '- [ ] Planner prompt -- planning standards (.loreli/planner.md)',
-        '- [ ] Reviewer prompt -- review criteria (.loreli/review.md)',
-        '- [x] Action prompt -- implementation guidance (.loreli/action.md)',
-        '- [ ] Risk prompt -- risk assessment criteria (.loreli/risk.md)',
-        '',
-        '## Decision',
-        '',
-        '- [x] Approve -- apply this as a standard',
-        '- [ ] Reject -- this is a preference, not a standard'
-      ].join('\n');
-
-      await apply(fakeHub, 'owner/repo', {
-        summary: 'naming feedback pattern',
-        discussion: 99,
-        body: promotionBody
-      });
-
-      assert.ok(createdIssue, 'an issue should have been created');
-      assert.ok(createdIssue.body.includes('**Target file**: `.loreli/action.md`'), 'issue body should include the target file in a dedicated Target section');
+      const result = objective(pattern);
+      assert.ok(result.includes('- PR #10:'), 'should format PR refs with PR prefix');
+      assert.ok(result.includes('- Discussion #100:'), 'should format discussion refs with Discussion prefix');
     });
 
-    it('defaults to AGENTS.md when no target checkbox is checked', async function defaultTarget() {
-      let createdIssue = null;
-      const fakeHub = {
-        open: async (_repo, opts) => { createdIssue = opts; return { number: 43, url: 'http://test/43' }; }
-      };
-
-      const promotionBody = [
-        '## Proposed Promotion',
-        '',
-        '- [ ] AGENTS.md -- universal coding convention',
-        '- [ ] Action prompt -- implementation guidance (.loreli/action.md)',
-        '',
-        '## Decision',
-        '',
-        '- [x] Approve'
-      ].join('\n');
-
-      await apply(fakeHub, 'owner/repo', {
-        summary: 'testing pattern',
-        discussion: 100,
-        body: promotionBody
+    it('truncates refs to 10 items', function truncatesRefs() {
+      const refs = Array.from({ length: 15 }, function gen(_, i) {
+        return { ref: String(i), type: 'pr', excerpt: `Item ${i}`, provider: 'openai' };
       });
-
-      assert.ok(createdIssue, 'an issue should have been created');
-      assert.ok(createdIssue.body.includes('**Target file**: `AGENTS.md`'), 'should default to AGENTS.md in the target section');
+      const pattern = { category: 'naming', count: 15, refs };
+      const result = objective(pattern);
+      const lines = result.split('\n').filter(function isRef(l) { return l.startsWith('- PR #'); });
+      assert.equal(lines.length, 10, 'should include at most 10 refs');
     });
 
-    it('extracts planner prompt target correctly', async function plannerTarget() {
-      let createdIssue = null;
-      const fakeHub = {
-        open: async (_repo, opts) => { createdIssue = opts; return { number: 44, url: 'http://test/44' }; }
+    it('includes category and count in output', function includesMetadata() {
+      const pattern = {
+        category: 'security',
+        count: 7,
+        refs: [{ ref: '1', type: 'pr', excerpt: 'test', provider: 'openai' }]
       };
-
-      const promotionBody = [
-        '- [ ] AGENTS.md -- universal coding convention',
-        '- [x] Planner prompt -- planning standards (.loreli/planner.md)',
-        '- [ ] Action prompt -- implementation guidance (.loreli/action.md)'
-      ].join('\n');
-
-      await apply(fakeHub, 'owner/repo', {
-        summary: 'architecture pattern',
-        discussion: 101,
-        body: promotionBody
-      });
-
-      assert.ok(createdIssue.body.includes('**Target file**: `.loreli/planner.md`'), 'should extract planner prompt file path');
+      const result = objective(pattern);
+      assert.ok(result.includes('Category: security'), 'should include category');
+      assert.ok(result.includes('7 times'), 'should include count');
     });
   });
 });

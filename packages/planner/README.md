@@ -6,6 +6,22 @@ Planning workflow for Loreli's orchestration pipeline. Extends the `Workflow` ba
 
 No existing npm packages cover planning workflow with cross-provider adversarial review. This is domain-specific to Loreli's yin/yang agent model.
 
+## Plan Mode
+
+Planner agents spawn in the CLI's native plan mode — a read-only permission mode that prevents file writes and command execution. This is not a configuration toggle; it is how planners work. The planner's job is to read the codebase and create plan discussions via MCP tools. Plan mode enforces that at the CLI level.
+
+Each backend maps to its native plan mode flag:
+
+| Backend | Flag | Effect |
+|---------|------|--------|
+| Claude Code | `--permission-mode plan` | Read-only — Claude can analyze but not modify files or execute commands |
+| OpenAI Codex | `-s read-only` | Sandbox restricts to read-only filesystem access |
+| Cursor Agent | `--plan` | Plan mode — analysis and reading only |
+
+MCP tools (`plan`, `comment`, `context`) are unaffected by plan mode on all three backends. They communicate over stdio, which is independent of the built-in tool permission layer. The planner's ability to create discussions and post comments works normally.
+
+The `mode` parameter is derived from the agent's role in the backend constructor — when `opts.role === 'planner'`, the mode is `'plan'`. Action agents and reviewers continue to spawn in their default coding modes.
+
 ## Architecture
 
 The planner uses **GitHub Discussions** as its planning primitive. Discussions in a "Loreli" category serve as the workspace where plans are proposed, reviewed, revised, and eventually promoted to real issues.
@@ -31,6 +47,8 @@ flowchart LR
   P --> L["link"]
   L --> X["planner-reap"]
 ```
+
+After promotion, each created issue is stamped with a machine-readable `loreli:plan` marker carrying the planning objective and source discussion number. The `link` handler uses that marker to scope parent-child relationships by objective so unrelated child issues are not grouped under the same parent issue.
 
 ### Blocker Detection
 
@@ -121,7 +139,7 @@ Returns `{ reviewer: null, discussions: 0 }` when no reviewer can be determined.
 
 #### `planner.promote(repo)` → Promise\<Array\<{number, title}\>\>
 
-Convert approved discussions (with `loreli:approved` label) to real GitHub issues. Posts a closing comment linking to the new issue, then closes and locks the discussion.
+Convert approved discussions (with `loreli:approved` label) to real GitHub issues. Posts a closing comment linking to the new issue, then closes and locks the discussion. The promoted issue body includes a `loreli:plan` marker with objective metadata for downstream linking.
 
 #### `planner.escalate(repo, title, body, fallbackIdentity?)` → Promise\<{discussionId, categoryId}\>
 
@@ -156,6 +174,71 @@ The planner subscribes to no orchestrator events currently. All coordination hap
 | `No planner agents available` | plan() called with no planner agents | Add a planner agent first |
 | `Discussion category "Loreli" not found` | plan() called without the Loreli category | Enable GitHub Discussions and create the category in repo settings |
 | `Cannot escalate without an identity` | escalate() called without agents or fallback identity | Add at least one agent before escalating |
+
+## Research-Informed Discussion Format
+
+The planner prompt includes a **Research** phase that runs before decomposition. The planner explores the repository to ground every discussion in concrete code references. This produces actionable plans that give action agents precise, file-level implementation guidance.
+
+The research phase instructs the planner to:
+
+1. Read `AGENTS.md` and README files for project conventions
+2. Find specific files that need changes for each unit of work
+3. Trace imports and dependencies to understand blast radius
+4. Locate test directories and identify existing test patterns
+5. Look for similar features or patterns as templates for new work
+
+Each discussion body includes these research-derived sections:
+
+| Section | Purpose |
+|---------|---------|
+| **Affected Files** | Specific file paths that need changes, with a one-line explanation per file |
+| **Existing Patterns** | Code patterns, helpers, or similar implementations the action agent should follow |
+| **Acceptance Criteria** | Specific, testable conditions that define "done" |
+| **Testing Strategy** | Concrete tests to write first (TDD), with file paths and existing test patterns |
+| **Scope Boundaries** | What is explicitly NOT included |
+| **Dependencies** | Other discussions or issues this depends on |
+| **Estimated Complexity** | Low / Medium / High with justification |
+
+<details>
+<summary>Example: Research-informed discussion</summary>
+
+```markdown
+**Title**: Add retry logic to GitHub API client
+
+**Objective**: Add exponential backoff retry logic to the GitHub API client for transient failures.
+
+**Affected Files**:
+- `packages/hub/src/client.js` — wraps Octokit; retry logic wraps the existing `request()` method
+- `packages/hub/test/index.test.js` — existing test file; add retry test block
+- `packages/config/src/defaults.js` — add `hub.retry` config (maxRetries, baseDelay)
+
+**Existing Patterns**:
+- `packages/hub/src/client.js#request()` is the central fetch method — all API calls route through it
+- Tests in `packages/hub/test/` use `node:test` with `describe/it`, fixtures in `test/fixtures/`
+- Config pattern: add key to `defaults.js`, validate in `schema.js`, document in `config/README.md`
+
+**Acceptance Criteria**:
+- Retries on 429 and 5xx, up to 3 attempts
+- Exponential backoff: 1s, 2s, 4s with jitter
+- Non-retryable errors (4xx except 429) propagate immediately
+- Retry attempts logged with attempt number and delay
+
+**Testing Strategy** (TDD):
+- Add tests in `packages/hub/test/index.test.js` in a new `describe('#retry')` block
+- Test 429 triggers retry with correct backoff
+- Test 500/502/503 trigger retry
+- Test 400/401/404 propagate without retry
+- Test max retries respected
+- Use the same direct-integration style as existing hub tests (no mocks)
+
+**Scope Boundaries**: No circuit breaker, no request queuing, no rate limit header parsing.
+
+**Dependencies**: None.
+
+**Estimated Complexity**: Medium.
+```
+
+</details>
 
 ## Autonomous Operation
 

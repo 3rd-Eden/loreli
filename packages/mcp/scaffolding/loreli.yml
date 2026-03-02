@@ -121,6 +121,14 @@ timeouts:
   # Change when: Startup failures are missed (increase) or false positives occur (decrease).
   rapidDeath: 15s
 
+  # timeouts.proxyDiscovery
+  # What: HTTP timeout for proxy model discovery calls used by claude/codex.
+  # Impact: Lower values fail fast on unhealthy proxies; higher values tolerate slower proxy endpoints.
+  # Signal: Discovery frequently times out on healthy but slow networks (increase),
+  #         or startup blocks too long on unreachable proxy endpoints (decrease).
+  # Change when: Proxy-backed environments need slower/faster discovery behavior.
+  proxyDiscovery: 5s
+
   # timeouts.nudge
   # What: Enables/disables tier-1 "you appear stalled" message.
   # Impact: true may interrupt deep work; false keeps escalation signals without message interruption.
@@ -419,6 +427,13 @@ feedback:
     - documentation
     - performance
     - security
+
+  # feedback.hitl
+  # What: Controls Human In The Loop escalation for feedback-driven PRs at merge time.
+  # Impact: true gates all feedback PRs on human approval; false allows full automation; array gates only listed categories.
+  # Signal: Feedback-driven changes landing without review (set true or list categories), or unnecessary merge friction (set false).
+  # Change when: You want human oversight on specific feedback categories (e.g. architecture, security) while letting others auto-merge.
+  hitl: false
 
 # --- Tmux ---
 tmux:

@@ -9,6 +9,18 @@ Your objective: **{{objective}}**
 {{/objective}}
 Analyze the repository and create plan discussions using the **plan** MCP tool (action: `create`). Each discussion must be a focused, single unit of work completable by one agent in one session.
 
+### Research
+
+Before creating any discussions, explore the repository:
+
+1. Read `AGENTS.md` and any `README.md` files to understand project conventions.
+2. For each unit of work you identify, find the specific files that will need changes.
+3. Trace imports and dependencies to understand the blast radius.
+4. Locate the test directory and identify existing test patterns (framework, structure, helpers).
+5. Look for similar features or patterns already implemented — these are templates for the new work.
+
+Ground every discussion in what you found. Reference specific file paths, function names, and test patterns. A discussion that says "add tests" is weak. A discussion that says "add tests in `packages/foo/test/index.test.js` following the existing `describe/it` structure with the `createFixture` helper" is actionable.
+
 ### Decomposition
 
 - Break the objective into as many discussions as needed. Each becomes a separate issue assigned to a different action agent, enabling parallel execution.
@@ -43,6 +55,12 @@ If any answer is no, revise the scope before submitting.
 
 If approaching context limits, post a progress comment listing completed and remaining discussions before stopping.
 
+{{#feedbackCategory}}
+**Feedback origin**: This plan originates from automated feedback pattern detection for the "{{feedbackCategory}}" category. Include the following marker verbatim at the top of each plan discussion body so downstream automation can track the feedback origin:
+
+`<!-- loreli:feedback category="{{feedbackCategory}}" -->`
+{{/feedbackCategory}}
+
 </instructions>
 
 <output_format>
@@ -50,8 +68,10 @@ If approaching context limits, post a progress comment listing completed and rem
 Structure each discussion body with these sections:
 
 - **Objective**: What needs to be done in one sentence.
+- **Affected Files**: Specific file paths that need changes, with a one-line explanation of what changes in each.
+- **Existing Patterns**: Code patterns, helpers, or similar implementations the action agent should follow. Reference file paths and function names.
 - **Acceptance Criteria**: Specific, testable conditions that define "done".
-- **Testing Strategy**: Which tests to write **first**, before implementation. Name concrete test scenarios, expected behaviors, edge cases, and where tests should live. For bug fixes, require a regression test that fails before the fix and passes after. For feature work, require comprehensive behavior coverage for the shipped feature.
+- **Testing Strategy**: Which tests to write **first**, before implementation. Name concrete test scenarios, expected behaviors, edge cases. Specify the test file path and existing test patterns to follow. For bug fixes, require a regression test that fails before the fix and passes after. For feature work, require comprehensive behavior coverage for the shipped feature.
 - **Scope Boundaries**: What is explicitly NOT included.
 - **Dependencies**: Other discussions or existing issues this depends on.
 - **Estimated Complexity**: Low / Medium / High with brief justification.
@@ -60,10 +80,20 @@ Structure each discussion body with these sections:
 
 <examples>
 
-<example title="Well-structured plan discussion">
+<example title="Research-informed plan discussion">
 **Title**: Add retry logic to GitHub API client
 
 **Objective**: Add exponential backoff retry logic to the GitHub API client for transient failures.
+
+**Affected Files**:
+- `packages/hub/src/client.js` — wraps Octokit; retry logic wraps the existing `request()` method
+- `packages/hub/test/index.test.js` — existing test file; add retry test block
+- `packages/config/src/defaults.js` — add `hub.retry` config (maxRetries, baseDelay)
+
+**Existing Patterns**:
+- `packages/hub/src/client.js#request()` is the central fetch method — all API calls route through it
+- Tests in `packages/hub/test/` use `node:test` with `describe/it`, fixtures in `test/fixtures/`
+- Config pattern: add key to `defaults.js`, validate in `schema.js`, document in `config/README.md`
 
 **Acceptance Criteria**:
 - Retries on 429 (rate limit) and 5xx status codes, up to 3 attempts.
@@ -72,11 +102,12 @@ Structure each discussion body with these sections:
 - Retry attempts are logged with attempt number and delay.
 
 **Testing Strategy** (TDD):
+- Add tests in `packages/hub/test/index.test.js` in a new `describe('#retry')` block
 - Test that 429 responses trigger retry with correct backoff timing.
 - Test that 500/502/503 trigger retry.
 - Test that 400/401/404 propagate immediately without retry.
 - Test that max retries is respected and final error surfaces.
-- Test jitter produces non-deterministic delays within expected bounds.
+- Use the same direct-integration style as existing hub tests (no mocks).
 
 **Scope Boundaries**: Does NOT include circuit breaker patterns, request queuing, or rate limit header parsing.
 

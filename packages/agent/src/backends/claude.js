@@ -49,6 +49,12 @@ export class ClaudeBackend extends CliAgent {
       category: 'option_dialog',
       reasoning: 'Claude CLI showing bypass-permissions dialog requiring selection',
       remedy: ['Enter']
+    },
+    {
+      pattern: /do you want to proceed\?[\s\S]*yes,\s*and don't ask again(?:\s+for loreli\s*-\s*[a-z-]+\s*commands)?/i,
+      category: 'option_dialog',
+      reasoning: 'Claude CLI asking MCP tool approval for a Loreli command',
+      remedy: ['2', 'Enter']
     }
   ];
 
@@ -148,9 +154,11 @@ export class ClaudeBackend extends CliAgent {
 
     const denied = opts.config?.get?.('agents.disallowedTools') ?? [];
 
+    const mode = opts.role === 'planner' ? 'plan' : undefined;
+
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd, denied)
+      command: buildCommand(model, opts.cwd, denied, mode)
     });
 
     /** @type {string} Resolved model identifier. */
@@ -334,7 +342,8 @@ export class ClaudeBackend extends CliAgent {
  * Build the claude CLI command string.
  *
  * Flags:
- * - `--dangerously-skip-permissions`: bypass all trust/permission dialogs
+ * - `--dangerously-skip-permissions`: bypass all trust/permission dialogs (action/reviewer)
+ * - `--permission-mode plan`: read-only plan mode (planner)
  * - `--mcp-config .mcp.json`: load scaffolded Loreli MCP config
  * - `--model`: resolved model identifier
  *
@@ -344,14 +353,19 @@ export class ClaudeBackend extends CliAgent {
  * @param {string} model - Resolved model identifier.
  * @param {string} [cwd] - Working directory (for --mcp-config path).
  * @param {string[]} [denied=[]] - Commands to block via --disallowedTools.
+ * @param {string} [mode] - Permission mode ('plan' for read-only).
  * @returns {string} CLI command string.
  */
-function buildCommand(model, cwd, denied = []) {
-  const parts = [
-    'claude',
-    '--dangerously-skip-permissions',
-    `--model ${model}`
-  ];
+function buildCommand(model, cwd, denied = [], mode) {
+  const parts = ['claude'];
+
+  if (mode === 'plan') {
+    parts.push('--permission-mode plan');
+  } else {
+    parts.push('--dangerously-skip-permissions');
+  }
+
+  parts.push(`--model ${model}`);
 
   // Defense-in-depth: --disallowedTools is a hard guardrail that cannot
   // be bypassed by the agent. The hooks file (.claude/settings.local.json)

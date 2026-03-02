@@ -31,6 +31,7 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.timeouts.shutdown, 60000);
       assert.equal(defaults.timeouts.poll, 2000);
       assert.equal(defaults.timeouts.rapidDeath, 15000);
+      assert.equal(defaults.timeouts.proxyDiscovery, 5000);
       assert.equal(defaults.timeouts.nudge, true);
       assert.equal(defaults.log.level, 'info');
       assert.equal(defaults.log.maxSize, 10 * 1024 * 1024);
@@ -48,6 +49,7 @@ describe('loreli/config', function loreliConfig() {
       assert.equal(defaults.backends.codex.models.powerful.openai, 'gpt-5.2-pro');
       assert.equal(defaults.backends.cursor.models.fast.anthropic, 'sonnet-4.5');
       assert.equal(defaults.backends.cursor.models.balanced.openai, 'gpt-5.3-codex');
+      assert.equal(defaults.feedback.hitl, false);
     });
 
     it('watch defaults include maxClaims', function watchDefaults() {
@@ -182,6 +184,14 @@ describe('loreli/config', function loreliConfig() {
       const result = validate({ timeouts: { stall: 'not-a-number', shutdown: 5000 } });
       assert.equal(result.timeouts.stall, undefined);
       assert.equal(result.timeouts.shutdown, 5000);
+    });
+
+    it('validates timeouts.proxyDiscovery as duration or milliseconds', function validatesProxyDiscoveryTimeout() {
+      const fromString = validate({ timeouts: { proxyDiscovery: '7s' } });
+      assert.equal(fromString.timeouts.proxyDiscovery, 7000);
+
+      const fromNumber = validate({ timeouts: { proxyDiscovery: 2500 } });
+      assert.equal(fromNumber.timeouts.proxyDiscovery, 2500);
     });
 
     it('validates nested log object', function validatesLog() {
@@ -487,6 +497,26 @@ describe('loreli/config', function loreliConfig() {
           feedback: { categories: ['valid', 123, null, 'also-valid'] }
         });
         assert.deepEqual(result.feedback.categories, ['valid', 'also-valid']);
+      });
+
+      it('accepts feedback.hitl as boolean', function feedbackHitlBool() {
+        const result = validate({ feedback: { hitl: true } });
+        assert.equal(result.feedback.hitl, true);
+      });
+
+      it('accepts feedback.hitl as array of strings', function feedbackHitlArray() {
+        const result = validate({ feedback: { hitl: ['architecture', 'security'] } });
+        assert.deepEqual(result.feedback.hitl, ['architecture', 'security']);
+      });
+
+      it('filters non-string values from feedback.hitl array', function feedbackHitlFilterNonString() {
+        const result = validate({ feedback: { hitl: ['architecture', 42, null, 'security'] } });
+        assert.deepEqual(result.feedback.hitl, ['architecture', 'security']);
+      });
+
+      it('ignores feedback.hitl when not boolean or array', function feedbackHitlIgnoresInvalid() {
+        const result = validate({ feedback: { hitl: 'invalid' } });
+        assert.equal(result.feedback?.hitl, undefined);
       });
     });
 

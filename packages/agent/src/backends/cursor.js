@@ -59,16 +59,36 @@ const TRUST_SETTLE = 2000;
  */
 export class CursorBackend extends CliAgent {
   /**
+   * Regex patterns that identify known Cursor Agent blocking dialogs.
+   *
+   * @type {Array<{pattern: RegExp, category: string, reasoning: string, remedy?: string[]}>}
+   */
+  static patterns = [
+    {
+      pattern: /ready to build\?[\s\S]*no,\s*propose changes\s*\(p\s*or\s*esc\)/i,
+      category: 'option_dialog',
+      reasoning: 'Cursor plan-mode summary dialog blocks planner execution until a choice is made',
+      remedy: ['p']
+    },
+    {
+      pattern: /read the complete task instructions from[\s\S]*follow every instruction precisely\./i,
+      category: 'option_dialog',
+      reasoning: 'Cursor can remain on the initial injected prompt until an explicit continuation Enter key',
+      remedy: ['Enter']
+    }
+  ];
+
+  /**
    * Detect known Cursor Agent CLI blocking patterns in pane output.
    *
-   * Cursor Agent has no known blocking dialogs — trust approval is
-   * handled proactively in _navigate() via Enter keypress, and
-   * --force auto-approves tool usage.
-   *
-   * @param {string} _output - Captured pane content (unused).
-   * @returns {null} Always null.
+   * @param {string} output - Captured pane content.
+   * @returns {{category: string, reasoning: string, remedy?: string[]}|null} Diagnosis, or null if unrecognized.
    */
-  static diagnose(_output) {
+  static diagnose(output) {
+    if (!output) return null;
+    for (const { pattern, category, reasoning, remedy } of CursorBackend.patterns) {
+      if (pattern.test(output)) return { category, reasoning, ...(remedy && { remedy }) };
+    }
     return null;
   }
 
@@ -171,10 +191,11 @@ export class CursorBackend extends CliAgent {
   constructor(opts) {
     const v = vendor(opts.identity?.provider ?? 'anthropic');
     const model = resolve(opts.model ?? 'balanced', 'cursor', v, opts.config, opts.discovered);
+    const mode = opts.role === 'planner' ? 'plan' : undefined;
 
     super({
       ...opts,
-      command: buildCommand(model, opts.cwd)
+      command: buildCommand(model, opts.cwd, mode)
     });
 
     /** @type {string} Resolved model identifier. */
@@ -322,23 +343,27 @@ export class CursorBackend extends CliAgent {
  *
  * Flags:
  * - `--model`: resolved cursor-agent model name
- * - `--force`: auto-approve all tool usage
- * - `--sandbox disabled`: disable sandbox isolation prompts
+ * - `--plan`: read-only plan mode (planner)
+ * - `--force`: auto-approve tool prompts (all roles; required for unattended planner MCP calls)
+ * - `--sandbox disabled`: disable sandbox isolation prompts (action/reviewer)
  * - `--approve-mcps`: auto-approve the scaffolded Loreli MCP server
  * - `--workspace`: set the working directory
  *
  * @param {string} model - Resolved cursor-agent model name from config.
  * @param {string} [cwd] - Working directory for --workspace.
+ * @param {string} [mode] - Execution mode ('plan' for planner read-only mode).
  * @returns {string} CLI command string.
  */
-function buildCommand(model, cwd) {
-  const parts = [
-    'cursor-agent',
-    `--model ${model}`,
-    '--force',
-    '--sandbox disabled',
-    '--approve-mcps'
-  ];
+function buildCommand(model, cwd, mode) {
+  const parts = ['cursor-agent', `--model ${model}`];
+
+  if (mode === 'plan') {
+    parts.push('--plan', '--force');
+  } else {
+    parts.push('--force', '--sandbox disabled');
+  }
+
+  parts.push('--approve-mcps');
 
   if (cwd) parts.push(`--workspace '${cwd}'`);
 

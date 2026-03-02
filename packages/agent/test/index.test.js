@@ -799,12 +799,65 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(a.command.includes('--model'));
     });
 
-    it('includes --dangerously-skip-permissions flag', function hasSkipPermissions() {
+    it('includes --dangerously-skip-permissions flag for action role', function hasSkipPermissions() {
       const a = new ClaudeBackend({
         identity: identity('claude', 5), role: 'action', cwd: '/tmp'
       });
       assert.ok(a.command.includes('--dangerously-skip-permissions'),
         'should include --dangerously-skip-permissions to bypass all dialogs');
+    });
+
+    it('diagnoses MCP approval dialog and provides a remedy', function diagnoseMcpApprovalDialog() {
+      const output = [
+        'Tool use',
+        'loreli - plan (MCP)',
+        'Do you want to proceed?',
+        '1. Yes',
+        "2. Yes, and don't ask again",
+        '3. No'
+      ].join('\n');
+
+      const diagnosis = ClaudeBackend.diagnose(output);
+      assert.ok(diagnosis, 'should diagnose MCP approval dialog');
+      assert.equal(diagnosis.category, 'option_dialog');
+      assert.deepEqual(diagnosis.remedy, ['2', 'Enter'],
+        'should choose persistent approval then confirm');
+    });
+
+    it('diagnoses truncated MCP approval dialog without tool-call header', function diagnoseTruncatedMcpApprovalDialog() {
+      const output = [
+        'Manage plan discussions in the Loreli category.',
+        'Do you want to proceed?',
+        '1. Yes',
+        "2. Yes, and don't ask again for loreli - plan commands in /tmp/workspace",
+        '3. No'
+      ].join('\n');
+
+      const diagnosis = ClaudeBackend.diagnose(output);
+      assert.ok(diagnosis, 'should diagnose approval dialog from bottom-panel capture');
+      assert.equal(diagnosis.category, 'option_dialog');
+      assert.deepEqual(diagnosis.remedy, ['2', 'Enter'],
+        'should choose persistent approval when available');
+    });
+
+    it('uses --permission-mode plan for planner role', function planModeForPlanner() {
+      const a = new ClaudeBackend({
+        identity: identity('claude', 60), role: 'planner', cwd: '/tmp'
+      });
+      assert.ok(a.command.includes('--permission-mode plan'),
+        'planner should spawn in plan mode');
+      assert.ok(!a.command.includes('--dangerously-skip-permissions'),
+        'planner should not include --dangerously-skip-permissions');
+    });
+
+    it('uses --dangerously-skip-permissions for reviewer role', function codingModeForReviewer() {
+      const a = new ClaudeBackend({
+        identity: identity('claude', 61), role: 'reviewer', cwd: '/tmp'
+      });
+      assert.ok(a.command.includes('--dangerously-skip-permissions'),
+        'reviewer should use coding mode');
+      assert.ok(!a.command.includes('--permission-mode plan'),
+        'reviewer should not use plan mode');
     });
 
     it('includes --mcp-config pointing to scaffolded .mcp.json', async function hasMcpConfig() {
@@ -1037,6 +1090,35 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(a instanceof Agent);
     });
 
+    it('diagnoses plan-mode Ready to build dialog and proposes changes', function diagnoseReadyToBuildDialog() {
+      const output = [
+        'Plan',
+        'Ready to build?',
+        '1. Yes, build locally (b)',
+        '2. No, propose changes (p or Esc)'
+      ].join('\n');
+
+      const diagnosis = CursorBackend.diagnose(output);
+      assert.ok(diagnosis, 'should diagnose Cursor plan-mode ready-to-build dialog');
+      assert.equal(diagnosis.category, 'option_dialog');
+      assert.deepEqual(diagnosis.remedy, ['p'],
+        'should choose propose-changes to keep planner in planning flow');
+    });
+
+    it('diagnoses initial plan prompt screen and nudges Enter', function diagnoseInitialPromptStall() {
+      const output = [
+        'Cursor Agent v2026.02.27',
+        'Read the complete task instructions from /tmp/.loreli/task-123.md and execute them.',
+        'Follow every instruction precisely.'
+      ].join('\n');
+
+      const diagnosis = CursorBackend.diagnose(output);
+      assert.ok(diagnosis, 'should diagnose initial prompt-only screen');
+      assert.equal(diagnosis.category, 'option_dialog');
+      assert.deepEqual(diagnosis.remedy, ['Enter'],
+        'should send Enter to continue when cursor is stuck on initial prompt');
+    });
+
     it('includes GITHUB_TOKEN in process env when context has token', function githubTokenInEnv() {
       const a = new CursorBackend({
         identity: cursorAnthropicIdentity(50), role: 'action', cwd: '/tmp',
@@ -1105,6 +1187,32 @@ describe('loreli/agent', function loreliAgent() {
         'should include --sandbox disabled to skip sandbox prompts');
       assert.ok(a.command.includes('--approve-mcps'),
         'should include --approve-mcps to auto-approve scaffolded Loreli MCP');
+    });
+
+    it('uses --plan for planner role', function planModeForPlanner() {
+      const a = new CursorBackend({
+        identity: cursorAnthropicIdentity(60), role: 'planner', cwd: '/tmp'
+      });
+      assert.ok(a.command.includes('--plan'),
+        'planner should spawn with --plan mode');
+      assert.ok(a.command.includes('--force'),
+        'planner should include --force to auto-approve tool calls in unattended plan mode');
+      assert.ok(!a.command.includes('--sandbox disabled'),
+        'planner should not disable sandbox in plan mode');
+      assert.ok(a.command.includes('--approve-mcps'),
+        'planner should include --approve-mcps for MCP startup');
+    });
+
+    it('uses --force and --sandbox disabled for reviewer role', function codingModeForReviewer() {
+      const a = new CursorBackend({
+        identity: cursorAnthropicIdentity(61), role: 'reviewer', cwd: '/tmp'
+      });
+      assert.ok(a.command.includes('--force'),
+        'reviewer should include --force in coding mode');
+      assert.ok(a.command.includes('--sandbox disabled'),
+        'reviewer should include --sandbox disabled in coding mode');
+      assert.ok(!a.command.includes('--plan'),
+        'reviewer should not include --plan');
     });
 
     it('resolves anthropic powerful to cursor-agent native name', function resolvesAnthropicPowerful() {
@@ -1298,6 +1406,26 @@ describe('loreli/agent', function loreliAgent() {
       assert.ok(!a.command.includes('--full-auto'), 'should not use --full-auto (maps to -a on-request which still prompts)');
       assert.ok(a.command.includes('--no-alt-screen'),
         'should include --no-alt-screen for tmux capture compatibility');
+    });
+
+    it('uses -s read-only for planner role', function planModeForPlanner() {
+      const a = new CodexBackend({
+        identity: identity('codex', 60), role: 'planner', cwd: '/tmp'
+      });
+      assert.ok(a.command.includes('-s read-only'),
+        'planner should spawn with read-only sandbox');
+      assert.ok(!a.command.includes('-s workspace-write'),
+        'planner should not use workspace-write sandbox');
+    });
+
+    it('uses -s workspace-write for reviewer role', function codingModeForReviewer() {
+      const a = new CodexBackend({
+        identity: identity('codex', 61), role: 'reviewer', cwd: '/tmp'
+      });
+      assert.ok(a.command.includes('-s workspace-write'),
+        'reviewer should use workspace-write sandbox');
+      assert.ok(!a.command.includes('-s read-only'),
+        'reviewer should not use read-only sandbox');
     });
 
     it('does not include prompt in command (delivered via stdin piping)', function noPromptInCommand() {

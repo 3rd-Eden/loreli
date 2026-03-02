@@ -35,6 +35,7 @@ export default {
     shutdown: ms('1m'),
     poll: ms('2s'),
     rapidDeath: ms('15s'),
+    proxyDiscovery: ms('5s'),
     nudge: true
   },
   log: {
@@ -135,7 +136,8 @@ export default {
   feedback: {
     enabled: true,
     threshold: 5,
-    categories: ['naming', 'architecture', 'testing', 'documentation', 'performance', 'security']
+    categories: ['naming', 'architecture', 'testing', 'documentation', 'performance', 'security'],
+    hitl: false
   },
   github: {
     token: undefined

@@ -364,7 +364,7 @@ models.resolve('balanced', 'codex', 'openai', config);  // 'gpt-5.1-codex' (fall
 Model resolution follows a four-layer priority chain:
 
 1. **Config override** — `backends.{name}.models.{alias}.{provider}` from `loreli.yml` or `config.merge()`. Always wins. This is the escape hatch for LiteLLM proxies, private deployments, and custom model names.
-2. **Runtime discovery** — models discovered at startup from backend CLIs. Currently supported for `cursor-agent` via `--list-models`. Discovered models are classified into tiers by name-pattern heuristics and cached on the `BackendRegistry`.
+2. **Runtime discovery** — models discovered at startup from backend CLIs and configured proxy endpoints. `cursor-agent` uses `--list-models`. `claude`/`codex` use OpenAI-compatible model listing (`/v1/models` with `/models` fallback) when `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` is configured. Discovered models are classified into tiers by name-pattern heuristics and cached on the `BackendRegistry`.
 3. **Static fallbacks** — built-in defaults from `defaults.js`. When discovery data is available, static fallbacks are validated against the discovered model list. Invalid models trigger a warning and fall back to the backend's default discovered model.
 4. **Pass-through** — exact model strings (those not matching any alias) bypass resolution entirely.
 
@@ -375,10 +375,12 @@ At startup, `BackendRegistry.discover()` probes available backends for their sup
 | Backend | Discovery Method | Behavior |
 |---------|-----------------|----------|
 | `cursor-agent` | `--list-models` CLI flag | Parses structured output, classifies into tiers per provider |
-| `claude` | Stable aliases | No discovery needed — `haiku`/`sonnet`/`opus` auto-resolve to latest |
-| `codex` | None | Accepts any OpenAI model name — uses static defaults |
+| `claude` | Proxy model listing (`/v1/models` / `/models`) when `ANTHROPIC_BASE_URL` is configured | Auth uses `ANTHROPIC_API_KEY` first, then `OPENAI_API_KEY`; if discovery is unavailable, static defaults are used |
+| `codex` | Proxy model listing (`/v1/models` / `/models`) when `OPENAI_BASE_URL` is configured | Auth uses `OPENAI_API_KEY` first, then `ANTHROPIC_API_KEY`; if discovery is unavailable, static defaults are used |
 
-For `cursor-agent`, discovered models are classified into tiers using name-pattern heuristics:
+Proxy requests use `timeouts.proxyDiscovery` from config (default `5000` ms). This controls the per-request HTTP timeout for `/v1/models` / `/models` discovery calls.
+
+For all runtime-discovered models, tiers are inferred from name-pattern heuristics:
 
 | Tier | Patterns |
 |------|----------|
@@ -386,7 +388,7 @@ For `cursor-agent`, discovered models are classified into tiers using name-patte
 | `balanced` | No tier suffix, `-thinking` (non-opus), bare codex |
 | `fast` | `-low`, `-mini`, `haiku-*`, `o4-mini` |
 
-Discovery results override static defaults but are themselves overridden by explicit config. When discovery fails or is unavailable, the static fallbacks are used unchanged.
+Discovery results override static defaults but are themselves overridden by explicit config. When discovery fails or is unavailable (including direct non-proxy setups), static fallbacks are used unchanged.
 
 #### Validation
 
@@ -428,7 +430,7 @@ These are the built-in fallback model IDs used when neither config nor discovery
 
 #### LiteLLM / Proxy Override
 
-When backends are behind a LiteLLM proxy or custom gateway, the proxy may use different model names than the upstream provider. Override via `loreli.yml`:
+When backends are behind a LiteLLM proxy or custom gateway, model discovery will query the configured base URL and validate resolved IDs against the returned model list. If your proxy uses custom aliases, override via `loreli.yml`:
 
 ```yaml
 backends:
@@ -544,7 +546,7 @@ Backend selection is handled entirely by `BackendRegistry.forProvider()`. The or
 
 Each backend provides a static `oneshot(prompt, opts)` method for non-interactive LLM calls. This uses the CLI's print/exec mode (`child_process.execFile`) — no tmux, no workspace, no agent lifecycle. It reuses the same model resolution and environment variable collection as interactive agents.
 
-The `BackendRegistry` also exposes a convenience `oneshot()` that picks the best available backend automatically.
+The `BackendRegistry` also exposes a convenience `oneshot()` that discovers once, orders backends with discovery-backed entries first, and falls back across remaining oneshot-capable backends when one fails.
 
 ### Usage
 
@@ -557,7 +559,7 @@ const answer = await ClaudeBackend.oneshot('Summarize this text...', {
   timeout: 30000
 });
 
-// Via registry (auto-selects best backend)
+// Via registry (discovery-first ordering + fallback)
 const backends = new BackendRegistry();
 await backends.discover();
 const result = await backends.oneshot('Classify this output...', { model: 'fast' });
@@ -586,7 +588,7 @@ const result = await backends.oneshot('Classify this output...', { model: 'fast'
 
 #### `BackendRegistry.oneshot(prompt, opts)`
 
-Same parameters as above. Discovers backends, picks the default, and delegates to its static `oneshot()`.
+Same parameters as above. Runs discovery once (with optional `opts.config`), then tries backends in order until one succeeds.
 
 ## Session Persistence
 

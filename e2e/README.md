@@ -84,6 +84,7 @@ E2E uses default runtime behavior. It does not use test-only product toggles.
 
 - `watch.interval`: 60s
 - `timeouts.stall`: 10min
+- `timeouts.proxyDiscovery`: 5s
 - `merge.hitl`: false
 - `merge.base`: read from the target repo's `loreli.yml` at runtime; assertions and issue acceptance text use that resolved branch (not a hardcoded `main`)
 

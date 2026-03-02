@@ -3,6 +3,9 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Mustache from 'mustache';
 import { mark, has, parse } from 'loreli/marker';
+import { Tmux } from 'loreli/tmux';
+import { classify } from 'loreli/classify';
+import { logger } from 'loreli/log';
 
 export { responder } from './proof-of-life.js';
 
@@ -16,9 +19,24 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  * @type {string}
  */
 const PREAMBLE = join(__dirname, '..', 'prompts', 'preamble.md');
+const log = logger('workflow');
 
 /** @type {string|null} Cached preamble text — loaded once, reused. */
 let _preamble = null;
+
+/**
+ * Maximum backend-diagnose checks after prompt dispatch.
+ *
+ * @type {number}
+ */
+const DISPATCH_NUDGE_CHECKS = 48;
+
+/**
+ * Delay between post-dispatch diagnose checks.
+ *
+ * @type {number}
+ */
+const DISPATCH_NUDGE_INTERVAL = 5000;
 
 /**
  * Load the shared preamble, caching after the first read.
@@ -29,6 +47,100 @@ async function preamble() {
   if (_preamble === null) _preamble = await readFile(PREAMBLE, 'utf8');
   return _preamble;
 }
+
+/**
+ * Wait for the specified duration.
+ *
+ * @param {number} ms - Milliseconds to sleep.
+ * @returns {Promise<void>}
+ */
+async function sleep(ms) {
+  await new Promise(function onTimer(resolve) {
+    const handle = setTimeout(resolve, ms);
+    handle?.unref?.();
+  });
+}
+
+/**
+ * Normalize remedy values into tmux key sequences.
+ *
+ * Classifier output may provide remedy as a single space-delimited string,
+ * while backend fallback diagnosers usually return string arrays.
+ *
+ * @param {string|string[]|null|undefined} remedy - Remedy value from diagnosis.
+ * @returns {string[]} Keys to send through tmux.
+ */
+function keys(remedy) {
+  if (Array.isArray(remedy)) {
+    const list = remedy.filter(Boolean);
+    if (list.length > 0) return list;
+    return ['Enter'];
+  }
+
+  if (typeof remedy === 'string') {
+    const list = remedy.split(/\s+/).filter(Boolean);
+    if (list.length > 0) return list;
+    return ['Enter'];
+  }
+
+  return ['Enter'];
+}
+
+/**
+ * Return whether a diagnosis category requires immediate remediation.
+ *
+ * @param {string|undefined} category - Diagnosis category.
+ * @returns {boolean} True when remediation should be applied immediately.
+ */
+function actionable(category) {
+  return category === 'option_dialog'
+    || category === 'waiting_for_input'
+    || category === 'fatal'
+    || category === 'dead';
+}
+
+/**
+ * Run pane classification through loreli/classify.
+ *
+ * This is best-effort: classification errors should not block dispatch
+ * nudging because backend regex diagnosis can still recover option dialogs.
+ *
+ * @param {object} orchestrator - Orchestrator instance containing config/backends.
+ * @param {object} agent - Agent metadata.
+ * @param {string} pane - Captured pane output.
+ * @returns {Promise<object|null>} Classifier diagnosis, or null when unavailable/failed.
+ */
+async function diagnose(orchestrator, agent, pane) {
+  const backends = orchestrator?.backendRegistry;
+  if (!backends?.oneshot) return null;
+
+  try {
+    const result = await classify('pane-state', pane, {
+      backends,
+      config: orchestrator?.cfg,
+      vars: { model: agent.model, backend: agent.backend, role: agent.role }
+    });
+
+    if (result?.category === 'option_dialog') {
+      log.info(
+        `dispatch nudge classify: ${agent.identity?.name ?? 'unknown'} ${agent.backend} `
+        + `${result.category} — ${result.reasoning}`
+      );
+    }
+
+    return result;
+  } catch (err) {
+    log.debug(`dispatch nudge classify failed for ${agent.identity?.name ?? 'unknown'}: ${err.message}`);
+    return null;
+  }
+}
+
+/**
+ * Swallow background nudge errors.
+ *
+ * @returns {void}
+ */
+function ignoreNudgeError() {}
 
 /**
  * Abstract base class for role-specific workflow packages.
@@ -252,6 +364,74 @@ export class Workflow {
   async dispatch(agent, vars) {
     const prompt = await this.render(vars);
     await agent.send(prompt);
+    this.nudge(agent).catch(ignoreNudgeError);
+  }
+
+  /**
+   * Nudge known CLI option dialogs after prompt dispatch.
+   *
+   * Some backends surface interactive confirmation dialogs seconds
+   * after a prompt is submitted (for example MCP tool approvals).
+   * This helper polls pane output and applies backend-provided
+   * dialog remedies so workflows remain unattended.
+   *
+   * @param {object} agent - Target agent with backend/pane metadata.
+   * @returns {Promise<void>}
+   */
+  async nudge(agent) {
+    if (!agent?.backend || !agent?.paneId || !agent?.capture) return;
+
+    const registry = this.orchestrator?.backendRegistry;
+    if (!registry?.diagnose) return;
+
+    for (let i = 0; i < DISPATCH_NUDGE_CHECKS; i++) {
+      if (agent.state === 'dormant') return;
+
+      let pane;
+      try {
+        pane = await agent.capture(this.orchestrator?.cfg?.get?.('classify.maxLines') ?? 100);
+      } catch {
+        return;
+      }
+
+      const llm = await diagnose(this.orchestrator, agent, pane);
+      const fallback = registry.diagnose(agent.backend, pane);
+
+      let result = llm;
+      if (!result?.category && fallback?.category) {
+        result = fallback;
+        log.info(
+          `dispatch nudge fallback diagnose: ${agent.identity?.name ?? 'unknown'} ${agent.backend} `
+          + `${fallback.category} — ${fallback.reasoning}`
+        );
+      } else if (actionable(fallback?.category) && !actionable(result?.category)) {
+        result = fallback;
+        log.info(
+          `dispatch nudge fallback override: ${agent.identity?.name ?? 'unknown'} ${agent.backend} `
+          + `${fallback.category} over ${llm?.category ?? 'unknown'} — ${fallback.reasoning}`
+        );
+      }
+
+      if (result?.category === 'option_dialog') {
+        const seq = keys(result.remedy);
+        log.info(`dispatch nudge: ${agent.identity?.name ?? 'unknown'} ${agent.backend} option_dialog — sending ${seq.join('+')}`);
+        try {
+          const tmux = new Tmux();
+          await tmux.keys(agent.paneId, ...seq);
+        } catch {
+          log.debug(`dispatch nudge: keys failed for ${agent.identity?.name ?? 'unknown'}`);
+          return;
+        }
+        this.orchestrator.activity?.(agent.identity?.name);
+
+        if (i < DISPATCH_NUDGE_CHECKS - 1)
+          await sleep(DISPATCH_NUDGE_INTERVAL);
+        continue;
+      }
+
+      if (i < DISPATCH_NUDGE_CHECKS - 1)
+        await sleep(DISPATCH_NUDGE_INTERVAL);
+    }
   }
 
   // ── Proof of Life ───────────────────────────────────

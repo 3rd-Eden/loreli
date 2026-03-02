@@ -311,13 +311,13 @@ Death snapshots are cleaned up by `Storage.prune()` alongside other session data
 
 ## Agent Backends
 
-Loreli supports multiple agent backends. The `BackendRegistry` auto-discovers which are available at startup, including available models for backends that support it (e.g. `cursor-agent --list-models`).
+Loreli supports multiple agent backends. The `BackendRegistry` auto-discovers which are available at startup, including available models for backends that support runtime discovery.
 
 | Backend | CLI Binary | Provider | Model Discovery |
 |---------|-----------|----------|----------------|
-| Claude | `claude` | Anthropic | Stable aliases (`haiku`/`sonnet`/`opus`) |
+| Claude | `claude` | Anthropic | Proxy listing (`/v1/models` or `/models`) when `ANTHROPIC_BASE_URL` is configured; otherwise static defaults |
 | Cursor | `cursor-agent` | Multi-provider | `--list-models` with auto tier classification |
-| Codex | `codex` | OpenAI | Static defaults (accepts any OpenAI model) |
+| Codex | `codex` | OpenAI | Proxy listing (`/v1/models` or `/models`) when `OPENAI_BASE_URL` is configured; otherwise static defaults |
 
 Model aliases (`fast`, `balanced`, `powerful`) resolve through: config override > runtime discovery > static defaults > pass-through. See [packages/agent/README.md](packages/agent/README.md) for the full resolution chain and LiteLLM/proxy override docs.
 
@@ -355,6 +355,9 @@ timeouts:
   stall: "10m"             # human-readable before agent is considered stalled
   shutdown: "1m"            # graceful shutdown before kill
   poll: "2s"               # orchestrator poll interval
+  rapidDeath: "15s"        # startup crash detection window
+  proxyDiscovery: "5s"     # HTTP timeout for proxy model discovery
+  nudge: true              # enable tier-1 stall nudge messages
 watch:
   interval: "60s"          # reactor tick interval
   maxRounds: 7             # max review rounds before escalation

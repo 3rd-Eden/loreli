@@ -247,6 +247,14 @@ timeouts:
   # Change when: Startup failures are missed (increase) or false positives occur (decrease).
   rapidDeath: 15s
 
+  # timeouts.proxyDiscovery
+  # What: HTTP timeout for proxy model discovery calls used by claude/codex.
+  # Impact: Lower values fail fast on unhealthy proxies; higher values tolerate slower proxy endpoints.
+  # Signal: Discovery often logs timeout failures on healthy but slow networks (increase),
+  #         or startup blocks too long on dead proxy endpoints (decrease).
+  # Change when: Proxy-backed environments need slower/faster discovery behavior.
+  proxyDiscovery: 5s
+
   # timeouts.nudge
   # What: Enables/disables tier-1 "you appear stalled" message.
   # Impact: true may interrupt deep work; false keeps escalation signals without message interruption.
@@ -521,6 +529,13 @@ feedback:
     - performance
     - security
 
+  # feedback.hitl
+  # What: Controls Human In The Loop escalation for feedback-driven PRs at merge time.
+  # Impact: true gates all feedback PRs on human approval; false allows full automation; array gates only listed categories.
+  # Signal: Feedback-driven changes landing without review (set true or list categories), or unnecessary merge friction (set false).
+  # Change when: You want human oversight on specific feedback categories (e.g. architecture, security) while letting others auto-merge.
+  hitl: false
+
 # --- Tmux ---
 tmux:
   # tmux.session
@@ -619,6 +634,16 @@ pr:
 - `pr.validation.command`: defaults to `npm test` and runs in the action agent workspace before PR creation. Non-zero exit blocks `pr/create` and returns command output.
 - `pr.selfReview.enabled`: defaults to `true` and switches `pr/create` into a two-step flow. First call returns a diff/stat preview. Second call must pass `confirm: true` to proceed.
 
+## Feedback HITL
+
+`feedback.hitl` controls per-category Human In The Loop escalation for feedback-driven PRs at merge time. It accepts three shapes:
+
+- **`false`** (default) — no HITL on feedback-driven PRs; they merge after agent sign-off.
+- **`true`** — HITL on all feedback-driven PRs; every such PR requires human approval before merge.
+- **`['architecture', 'security']`** — HITL only for listed categories; PRs driven by feedback in those categories require human approval; others auto-merge after agent sign-off.
+
+`merge.hitl` takes global precedence. When `merge.hitl` is `true`, all PRs (including feedback-driven ones) require human approval regardless of `feedback.hitl`.
+
 ## Built-in Defaults
 
 Every configurable value has a default in `defaults.js`. These are the lowest-priority layer and apply when no other layer provides a value. Backend model defaults may be overridden at runtime by auto-discovery (see [Model Discovery](#model-discovery)):
@@ -645,6 +670,7 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `scaling.cooldown` | `30000` | Min time between spawns for same role (ms) |
 | `merge.method` | `squash` | PR merge method |
 | `merge.hitl` | `false` | HITL mode: `false` = auto-merge, `true` = human reviewers |
+| `feedback.hitl` | `false` | Per-category HITL for feedback-driven PRs: `false` = none, `true` = all, `string[]` = listed categories only |
 | `merge.base` | `main` | Default PR base branch (scaffolding template sets `loreli` for safety — agents work on a dedicated branch, not main) |
 | `pr.validation.command` | `npm test` | Default shell command run before `pr/create`; non-zero exit blocks PR creation |
 | `pr.selfReview.enabled` | `true` | Require two-step self-review flow (`create` preview, then `create` with `confirm=true`) before PR creation |
@@ -668,6 +694,7 @@ Every configurable value has a default in `defaults.js`. These are the lowest-pr
 | `timeouts.shutdown` | `60000` | Graceful shutdown timeout (ms) |
 | `timeouts.poll` | `2000` | Poll interval (ms) |
 | `timeouts.rapidDeath` | `15000` | Spawn-window backend failure detection delay (ms) |
+| `timeouts.proxyDiscovery` | `5000` | Proxy model discovery HTTP timeout (ms) |
 | `timeouts.nudge` | `true` | Enable/disable tier-1 stall nudge messages |
 | `log.level` | `info` | Console log level |
 | `log.maxSize` | `10485760` | Max log file size (bytes) |
@@ -737,7 +764,7 @@ At startup, `BackendRegistry.discover()` probes available backends for their sup
 Model aliases (`fast`, `balanced`, `powerful`) resolve through four layers:
 
 1. **Config override** — `backends.{name}.models.{alias}.{provider}` from `loreli.yml`. Always wins. Required for LiteLLM/proxy setups where model names differ from upstream.
-2. **Runtime discovery** — models discovered from backend CLIs at startup. Currently supported for `cursor-agent` via `--list-models`. Discovered models are classified into tiers by name-pattern heuristics.
+2. **Runtime discovery** — models discovered from backend CLIs and configured proxy endpoints. `cursor-agent` uses `--list-models`; `claude`/`codex` query OpenAI-compatible model listing (`/v1/models` with `/models` fallback) when their base URL overrides are configured.
 3. **Static defaults** — built-in values from `defaults.js`. When discovery data is available, static fallbacks are validated against the discovered list. Invalid IDs trigger a warning and fall back to the backend's default discovered model.
 4. **Pass-through** — exact model strings bypass resolution entirely.
 
@@ -746,8 +773,8 @@ Model aliases (`fast`, `balanced`, `powerful`) resolve through four layers:
 | Backend | Method | Notes |
 |---------|--------|-------|
 | `cursor-agent` | `--list-models` CLI flag | Parseable output, classified into tiers per provider |
-| `claude` | N/A (stable aliases) | `haiku`/`sonnet`/`opus` auto-resolve to latest versions |
-| `codex` | N/A | Accepts any OpenAI model name directly |
+| `claude` | Proxy model listing (`/v1/models` / `/models`) when `ANTHROPIC_BASE_URL` is configured | Auth key order: `ANTHROPIC_API_KEY`, then `OPENAI_API_KEY` |
+| `codex` | Proxy model listing (`/v1/models` / `/models`) when `OPENAI_BASE_URL` is configured | Auth key order: `OPENAI_API_KEY`, then `ANTHROPIC_API_KEY` |
 
 ### Validation
 

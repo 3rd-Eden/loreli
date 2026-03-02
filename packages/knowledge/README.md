@@ -1,13 +1,13 @@
 # loreli/knowledge
 
-Knowledge capture engine — the write path. Classifies review and plan feedback via LLM, detects recurring patterns across PRs and discussions, proposes promotions via GitHub Discussions with smart target suggestions, and applies approved promotions by creating action issues.
+Knowledge capture engine — the write path. Classifies review and plan feedback via LLM, detects recurring patterns across PRs and discussions, and formats patterns into planning objectives for downstream tools.
 
 ## Overview
 
-The knowledge package closes the feedback loop in Loreli's agentic workflow. Review comments and plan verdict feedback are classified into categories via LLM, aggregated across PRs and discussions, and when recurring patterns emerge, promoted into permanent standards — AGENTS.md, custom prompts, or other configuration.
+The knowledge package closes the feedback loop in Loreli's agentic workflow. Review comments and plan verdict feedback are classified into categories via LLM, aggregated across PRs and discussions, and when recurring patterns emerge, converted to objectives via `objective()` and routed through `planner.plan()`.
 
 ```text
-classify → patterns → propose → [human approval] → apply
+classify → patterns → objective → planner.plan()
 ```
 
 Feedback is captured from two sources:
@@ -132,58 +132,29 @@ The `type` discriminator on each ref distinguishes whether the feedback originat
 
 Cross-provider patterns (multiple providers flagging the same category) lower the effective threshold by 1.
 
-### `propose(hub, repo, pattern)`
+### `objective(pattern)`
 
-Create a promotion discussion for a detected pattern. The discussion is created in the repo's "Loreli" discussion category with a `loreli:promotion` marker and a structured template.
-
-**Parameters:**
-
-| Name | Type | Description |
-|------|------|-------------|
-| `hub` | `object` | Hub instance with `category` and `discuss` methods. |
-| `repo` | `string` | `"owner/name"` repository. |
-| `pattern` | `Pattern` | A pattern object from `patterns()`. |
-
-**Returns:** `Promise<{ number: number, id: string, url: string }>`
-
-The generated discussion body includes:
-
-1. **Smart target suggestion** — The most likely promotion target is pre-checked based on feedback source distribution:
-   - Discussion-dominated feedback suggests the **Planner prompt** (`.loreli/planner.md`)
-   - PR-dominated feedback suggests the **Action prompt** (`.loreli/action.md`)
-   - Evenly mixed feedback suggests **AGENTS.md**
-2. **Mixed ref formatting** — Refs are prefixed with `PR #N` or `Discussion #N` based on their type.
-3. **Clear human instructions** — The Decision section tells the human to check one option and close the discussion to trigger the promotion pipeline.
-
-Available promotion targets:
-
-| Target | File Path | Use Case |
-|--------|-----------|----------|
-| AGENTS.md | `AGENTS.md` | Universal coding convention |
-| Planner prompt | `.loreli/planner.md` | Planning standards |
-| Reviewer prompt | `.loreli/review.md` | Review criteria |
-| Action prompt | `.loreli/action.md` | Implementation guidance |
-| Risk prompt | `.loreli/risk.md` | Risk assessment criteria |
-
-### `apply(hub, repo, promotion)`
-
-Execute an approved promotion by creating an action issue. Parses the selected target checkbox from the promotion discussion body and includes the concrete file path in the issue.
+Formats a detected feedback pattern into a planning objective string. Embeds a `loreli:feedback` marker so downstream tools can auto-detect the feedback category.
 
 **Parameters:**
 
 | Name | Type | Description |
 |------|------|-------------|
-| `hub` | `object` | Hub instance with `open` method. |
-| `repo` | `string` | `"owner/name"` repository. |
-| `promotion.summary` | `string` | Pattern summary for the issue title. |
-| `promotion.discussion` | `number` | Source discussion number. |
-| `promotion.body` | `string` | Full promotion discussion body (used to extract the selected target). |
+| `pattern` | `object` | Pattern object from `patterns()` with `category`, `count`, `refs` fields. |
 
-**Returns:** `Promise<{ number: number, url: string }>`
+**Returns:** `string` — Multi-line string containing the marker, a description of what to update, refs, and suggested target file.
 
-The created issue includes a `## Target` section with `**Target file**` pointing to the concrete path (e.g., `.loreli/action.md`), a `## Change` section with the promotion body, and a `## Reference` linking back to the discussion.
+The following example detects patterns, formats each as an objective, and passes it to the planner:
 
-If no target checkbox is checked, defaults to `AGENTS.md`.
+```js
+import { patterns, objective } from 'loreli/knowledge';
+
+const found = await patterns(hub, repo, { threshold: 5 });
+for (const pattern of found) {
+  const text = objective(pattern);
+  await planner.plan(repo, text, { feedbackCategory: pattern.category });
+}
+```
 
 ## Feedback Marker Format
 
@@ -199,13 +170,6 @@ The `loreli:feedback` marker is an HTML comment embedded in PR or discussion com
 | `confidence` | Classification confidence from `0.00` to `1.00`. |
 | `provider` | LLM provider that generated the feedback (e.g., `openai`, `anthropic`). |
 | `source` | Feedback origin: `pr` (PR review) or `plan` (plan verdict). |
-
-## Human Approval Workflow
-
-1. **Detection** — The `knowledge` reactor in `start.js` calls `patterns()` each tick. When a category crosses the threshold, `propose()` creates a promotion discussion.
-2. **Review** — Repo maintainers receive a GitHub notification. The discussion shows the recurring pattern with PR/discussion references, cross-provider consensus, and a suggested promotion target.
-3. **Decision** — The human checks one of: `[x] Approve` or `[x] Reject`, then **closes the discussion**.
-4. **Execution** — The `promotion-apply` reactor detects the closed, approved discussion and calls `apply()`, which creates an action issue targeting the selected file. An action agent picks up the issue and implements the change.
 
 ## Configuration
 
@@ -225,7 +189,7 @@ feedback:
 
 ### How each setting affects the system
 
-**`enabled`** — Master switch. When `false`, no `loreli:feedback` markers are posted during PR reviews (`forward()` in `loreli/review` checks this before calling `classify()`). Pattern detection and promotion reactors also check this flag before running.
+**`enabled`** — Master switch. When `false`, no `loreli:feedback` markers are posted during PR reviews (`forward()` in `loreli/review` checks this before calling `classify()`). Pattern detection reactors also check this flag before running.
 
 **`threshold`** — The minimum number of `loreli:feedback` markers in a single category before `patterns()` reports it as a recurring pattern. Cross-provider consensus (multiple LLM providers flagging the same category) lowers the effective threshold by 1.
 

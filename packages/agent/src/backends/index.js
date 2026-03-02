@@ -1,5 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { discover as discoverModels } from '../discover.js';
+import { logger } from 'loreli/log';
+
+const log = logger('backends');
 
 /**
  * Map of built-in backends with their module paths and metadata.
@@ -52,6 +55,22 @@ export class BackendRegistry {
      * @type {Map<string, {count: number, first: number, last: number}>}
      */
     this._warnings = new Map();
+
+    /**
+     * Tracks whether model/backends discovery has already been completed
+     * for oneshot calls in this registry instance.
+     *
+     * @type {boolean}
+     */
+    this._discoveredOnce = false;
+
+    /**
+     * In-flight discovery promise used to prevent concurrent oneshot
+     * calls from racing discovery and clearing shared state.
+     *
+     * @type {Promise<void>|null}
+     */
+    this._discovering = null;
   }
 
   /**
@@ -74,9 +93,10 @@ export class BackendRegistry {
    * Model discovery runs in parallel with backend class loading.
    * Results are stored in {@link models} for use during resolution.
    *
+   * @param {object} [config] - Optional config for discovery-time env overrides.
    * @returns {Promise<void>}
    */
-  async discover() {
+  async discover(config) {
     this.discovered.clear();
 
     for (const [name, meta] of Object.entries(BUILTIN_BACKENDS)) {
@@ -89,7 +109,8 @@ export class BackendRegistry {
       }
     }
 
-    this.models = await discoverModels(this);
+    this.models = await discoverModels(this, { config });
+    this._discoveredOnce = true;
   }
 
   /**
@@ -362,9 +383,8 @@ export class BackendRegistry {
   /**
    * One-shot LLM call using the best available backend.
    *
-   * Prefers a backend with runtime-discovered models so the resolved
-   * model is guaranteed valid. Falls back to {@link defaultBackend}
-   * when no backend has discovery data.
+   * Prefers backends with discovery data and falls back across all
+   * discovered oneshot-capable backends on failure.
    *
    * @param {string} prompt - Text prompt to send.
    * @param {object} [opts] - Options forwarded to the backend's oneshot().
@@ -374,27 +394,62 @@ export class BackendRegistry {
    * @returns {Promise<string>} LLM response text.
    */
   async oneshot(prompt, opts = {}) {
-    await this.discover();
-    const name = this._oneshotBackend();
-    const info = this.backends.get(name);
-    return info.cls.oneshot(prompt, { ...opts, discovered: this.models });
+    if (!this._discoveredOnce) {
+      if (!this._discovering) {
+        const self = this;
+        this._discovering = this.discover(opts.config).finally(function done() {
+          self._discovering = null;
+        });
+      }
+      await this._discovering;
+    }
+
+    const order = this._oneshotOrder();
+    if (!order.length) throw new Error('No backends available for oneshot');
+
+    let last;
+    for (const name of order) {
+      try {
+        const info = this.backends.get(name);
+        return await info.cls.oneshot(prompt, { ...opts, discovered: this.models });
+      } catch (err) {
+        last = err;
+        log.warn(`oneshot ${name} failed: ${err.message}`);
+      }
+    }
+
+    throw last;
   }
 
   /**
-   * Select the best backend for oneshot calls.
+   * Build backend order for oneshot calls.
    *
-   * Prefers backends with discovered models — their model resolution
-   * is validated against real availability. Without this, oneshot
-   * defaults to claude whose static model IDs may not match the
-   * active proxy/LiteLLM configuration.
+   * Backends with model discovery are tried first, followed by the
+   * remaining discovered backends that support static `oneshot()`.
    *
-   * @returns {string} Backend name.
+   * @returns {string[]} Ordered backend names.
    */
-  _oneshotBackend() {
+  _oneshotOrder() {
+    const order = [];
+    const seen = new Set();
+
     for (const [name] of this.models) {
-      if (this.backends.has(name)) return name;
+      if (!this.backends.has(name)) continue;
+      const info = this.backends.get(name);
+      if (typeof info?.cls?.oneshot !== 'function') continue;
+      order.push(name);
+      seen.add(name);
     }
-    return this.defaultBackend();
+
+    for (const [name] of this.discovered) {
+      if (seen.has(name) || !this.backends.has(name)) continue;
+      const info = this.backends.get(name);
+      if (typeof info?.cls?.oneshot !== 'function') continue;
+      order.push(name);
+      seen.add(name);
+    }
+
+    return order;
   }
 
   /**

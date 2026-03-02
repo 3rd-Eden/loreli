@@ -21,12 +21,15 @@ function stubOrch(agents = []) {
   for (const a of agents) agentMap.set(a.identity.name, a);
 
   const config = new Config();
+  const killed = [];
   return {
     agents: agentMap,
     cfg: config,
     identityRegistry: { pair() { return null; }, opposite() { return { provider: 'openai' }; } },
     takenNames: new Set(),
-    activity() {}
+    killed,
+    activity() {},
+    async kill(name) { killed.push(name); }
   };
 }
 
@@ -163,6 +166,22 @@ describe('PlannerWorkflow', function plannerDemandSuite() {
       assert.equal(signal.supply, 0, 'dormant planner does not count');
       assert.equal(signal.deficit, 1, 'need a replacement planner');
     });
+
+    it('treats stale pending planners as zero supply', async function stalePendingPlanner() {
+      const agents = [
+        { identity: { name: 'plan-1' }, role: 'planner', state: 'working' }
+      ];
+      const wf = new PlannerWorkflow(stubOrch(agents), stubHub([]));
+      wf.categoryId = 'cat-123';
+      wf.objective = 'Create user authentication system';
+      wf._dispatched = new Set(['plan-1']);
+      wf._dispatchedAt = new Map([['plan-1', Date.now() - 10 * 60 * 1000]]);
+
+      const signal = await wf.demand('owner/repo');
+      assert.equal(signal.workload, 1, 'objective is still pending');
+      assert.equal(signal.supply, 0, 'stale dispatched planner should not block replacement');
+      assert.equal(signal.deficit, 1, 'scale should spawn a replacement planner');
+    });
   });
 
   describe('#recover()', function recoverSuite() {
@@ -244,6 +263,33 @@ describe('PlannerWorkflow', function plannerDemandSuite() {
       const handlers = wf.reactor();
       assert.ok('planner-recover' in handlers,
         'reactor should include planner-recover handler');
+    });
+
+    it('kills stale dispatched planners before re-dispatching', async function killStaleDispatchedPlanner() {
+      const stale = fakePlanner('optimus-0');
+      const fresh = fakePlanner('grimlock-0');
+      const orch = stubOrch([stale, fresh]);
+      const wf = new PlannerWorkflow(orch, stubHub([]));
+      wf.categoryId = 'cat-123';
+      wf.repositoryId = 'repo-node-123';
+      wf.objective = 'Create user authentication system';
+      wf._dispatched = new Set(['optimus-0']);
+      wf._dispatchedAt = new Map([['optimus-0', Date.now() - 10 * 60 * 1000]]);
+
+      await wf.recover('owner/repo');
+
+      assert.deepEqual(orch.killed, ['optimus-0'],
+        'stale planner should be terminated so scale can replace it cleanly');
+      assert.equal(fresh.sent.length, 1,
+        'new planner should receive the objective');
+      assert.ok(wf._dispatched.has('grimlock-0'),
+        'fresh planner should be tracked as dispatched');
+      assert.equal(wf._dispatched.has('optimus-0'), false,
+        'stale planner should be removed from dispatched tracking');
+      assert.equal(wf._dispatchedAt.has('optimus-0'), false,
+        'stale planner dispatch timestamp should be cleared');
+      assert.ok(wf._dispatchedAt.has('grimlock-0'),
+        'fresh planner dispatch timestamp should be recorded');
     });
   });
 });

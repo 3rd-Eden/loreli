@@ -125,7 +125,7 @@ export async function patterns(hub, repo, opts = {}) {
       summary: `${category} feedback pattern (${bucket.items.length} occurrences)`,
       category,
       count: bucket.items.length,
-      fingerprint: fingerprint(`${category}:${bucket.items.length}`),
+      fingerprint: fingerprint(category),
       providers: bucket.providers,
       refs: bucket.items
     });
@@ -149,165 +149,50 @@ function target(refs) {
 }
 
 /**
- * Map of target keys to their display labels.
+ * Map of target keys to file paths for objective() output.
  *
  * @type {Record<string, string>}
  */
-const TARGETS = {
-  agents: 'AGENTS.md -- universal coding convention',
-  planner: 'Planner prompt -- planning standards (.loreli/planner.md)',
-  reviewer: 'Reviewer prompt -- review criteria (.loreli/review.md)',
-  action: 'Action prompt -- implementation guidance (.loreli/action.md)',
-  risk: 'Risk prompt -- risk assessment criteria (.loreli/risk.md)'
+const OBJECTIVE_FILES = {
+  agents: 'AGENTS.md',
+  planner: '.loreli/planner.md',
+  reviewer: '.loreli/review.md',
+  action: '.loreli/action.md',
+  risk: '.loreli/risk.md'
 };
 
 /**
- * Create a promotion discussion for a detected pattern.
+ * Format a detected feedback pattern into a planning objective string.
  *
- * The template includes a smart target suggestion pre-checked based on
- * feedback source distribution, mixed PR/discussion ref formatting, and
- * clear human instructions for the decision workflow.
+ * Embeds a `loreli:feedback` marker so downstream tools can auto-detect
+ * the feedback category and apply appropriate labels.
  *
- * @param {object} hub - Hub instance.
- * @param {string} repo - "owner/name" repository.
  * @param {object} pattern - Pattern from patterns().
- * @returns {Promise<{number: number, id: string, url: string}>}
+ * @returns {string} Planning objective text.
  */
-export async function propose(hub, repo, pattern) {
-  const fp = pattern.fingerprint;
-  const providerLine = Object.entries(pattern.providers)
-    .map(function fmt([p, n]) { return `${p} (${n})`; })
-    .join(', ');
-
+export function objective(pattern) {
+  const suggested = target(pattern.refs);
+  const file = OBJECTIVE_FILES[suggested] ?? 'AGENTS.md';
   const refs = pattern.refs
+    .slice(0, 10)
     .map(function fmt(r) {
       const prefix = r.type === 'discussion' ? 'Discussion' : 'PR';
       return `- ${prefix} #${r.ref}: "${r.excerpt}"`;
     })
     .join('\n');
 
-  const suggested = target(pattern.refs);
-  const targetCheckboxes = Object.entries(TARGETS)
-    .map(function fmt([key, label]) {
-      const checked = key === suggested ? 'x' : ' ';
-      return `- [${checked}] ${label}`;
-    })
-    .join('\n');
-
-  const body = [
-    mark('promotion', { fingerprint: fp, category: pattern.category, status: 'pending' }),
+  return [
+    mark('feedback', { category: pattern.category }),
     '',
-    '## Pattern',
+    `Update \`${file}\` to enforce a new standard for "${pattern.category}"`,
+    'based on recurring review feedback.',
     '',
-    `This review feedback appeared in ${pattern.count} reviews:`,
+    `This pattern appeared ${pattern.count} times:`,
     refs,
     '',
-    `**Category**: ${pattern.category}`,
-    `**Providers**: ${providerLine}`,
-    '',
-    '## Proposed Promotion',
-    '',
-    'Select the promotion target (suggested target is pre-selected based on feedback source):',
-    '',
-    targetCheckboxes,
-    '',
-    '> _Describe the rule or convention to promote here._',
-    '',
-    '## Decision',
-    '',
-    'Check **one** option below, then **close this discussion** to trigger the promotion pipeline.',
-    '',
-    '- [ ] Approve -- apply this as a standard',
-    '- [ ] Reject -- this is a preference, not a standard',
-    '',
-    '> Closing without checking a box takes no action. The discussion can be reopened to reconsider.'
+    `Category: ${pattern.category}`,
+    `Suggested target: ${file}`
   ].join('\n');
-
-  const cat = await hub.category(repo, 'Loreli');
-  const disc = await hub.discuss(repo, {
-    title: `Promotion: ${pattern.summary}`,
-    body,
-    categoryId: cat.id,
-    repositoryId: cat.repositoryId
-  });
-
-  log.info(`propose: created promotion discussion #${disc.number} for ${pattern.category}`);
-  return disc;
-}
-
-/**
- * Map of target checkbox labels to concrete file paths.
- *
- * @type {Record<string, string>}
- */
-const TARGET_FILES = {
-  'AGENTS.md': 'AGENTS.md',
-  'Planner prompt': '.loreli/planner.md',
-  'Reviewer prompt': '.loreli/review.md',
-  'Action prompt': '.loreli/action.md',
-  'Risk prompt': '.loreli/risk.md'
-};
-
-/**
- * Parse the selected target from a promotion discussion body by finding
- * the first checked checkbox (`- [x]`) that matches a known target label.
- *
- * @param {string} body - Promotion discussion body.
- * @returns {{label: string, file: string}}
- */
-function extractTarget(body) {
-  const checked = /- \[x\] (\w[\w\s]*?)(?:\s+--|\s*$)/gm;
-  let m;
-  while ((m = checked.exec(body)) !== null) {
-    const label = m[1].trim();
-    if (TARGET_FILES[label]) return { label, file: TARGET_FILES[label] };
-  }
-  return { label: 'AGENTS.md', file: 'AGENTS.md' };
-}
-
-/**
- * Execute an approved promotion by creating an action issue.
- *
- * Parses the selected promotion target from the discussion body and
- * includes the concrete file path in the action issue so the
- * implementing agent knows exactly which file to update.
- *
- * @param {object} hub - Hub instance.
- * @param {string} repo - "owner/name" repository.
- * @param {object} promotion - Promotion data.
- * @param {string} promotion.summary - Pattern summary.
- * @param {number} promotion.discussion - Discussion number.
- * @param {string} promotion.body - Full promotion discussion body.
- * @returns {Promise<{number: number, url: string}>}
- */
-export async function apply(hub, repo, promotion) {
-  const { label, file } = extractTarget(promotion.body);
-
-  const body = [
-    `Apply the approved promotion from discussion #${promotion.discussion}.`,
-    '',
-    '## Target',
-    '',
-    `**Target file**: \`${file}\``,
-    `**Selected by**: ${label}`,
-    '',
-    '## Change',
-    '',
-    promotion.body,
-    '',
-    '## Reference',
-    '',
-    `Promotion discussion: #${promotion.discussion}`
-  ].join('\n');
-
-  const issue = await hub.open(repo, {
-    title: `Apply promotion: ${promotion.summary}`,
-    body,
-    labels: ['loreli', 'loreli:action']
-  });
-
-  log.info(`apply: created action issue #${issue.number} for promotion from #${promotion.discussion}`);
-  return issue;
 }
 
 /**

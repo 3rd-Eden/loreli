@@ -73,8 +73,24 @@ export class CliAgent extends Agent {
         env: { ...process.env, ...vars },
         timeout: timeout ?? 60000,
         maxBuffer: 1024 * 1024
-      }, function done(err, stdout) {
-        if (err) return reject(err);
+      }, function done(err, stdout, stderrOutput) {
+        if (err) {
+          const code = err.code ?? 'none';
+          const signal = err.signal ?? 'none';
+          const killed = Boolean(err.killed);
+          const stderr = String(err.stderr ?? stderrOutput ?? '').slice(0, 200);
+          const wrapped = Object.assign(
+            new Error(`${binary} failed (code=${code}, signal=${signal}, killed=${killed}): ${stderr}`),
+            {
+              cause: err,
+              code: err.code,
+              signal: err.signal,
+              killed: err.killed,
+              stderr: err.stderr
+            }
+          );
+          return reject(wrapped);
+        }
         resolve(stdout.trim());
       });
 

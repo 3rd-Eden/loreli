@@ -1850,6 +1850,50 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       assert.ok(handlers['review-hydrate'], 'should have review-hydrate handler');
       assert.equal(typeof handlers['review-hydrate'], 'function');
     });
+
+    it('restores lastReviewId from feedback marker and CHANGES_REQUESTED reviews', async function hydrateLastReviewId() {
+      const reviewSubmitted = new Date(Date.now() - 60000).toISOString();
+      const feedbackCreated = new Date(Date.now() - 30000).toISOString();
+      const hub = claimAware({
+        pulls: async () => [{
+          number: 42,
+          head: 'optimus-0/issue-1',
+          base: 'main',
+          title: 'Test PR',
+          labels: []
+        }],
+        comments: async () => [
+          {
+            body: `${mark('review-claim', { agent: 'megatron-0' })}`,
+            created: new Date(Date.now() - 120000).toISOString()
+          },
+          {
+            body: `${mark('feedback', { category: 'architecture', confidence: '0.95', provider: 'anthropic' })}`,
+            created: feedbackCreated
+          }
+        ],
+        reviews: async () => [
+          { id: 101, state: 'CHANGES_REQUESTED', submitted: reviewSubmitted },
+          { id: 102, state: 'CHANGES_REQUESTED', submitted: new Date().toISOString() }
+        ]
+      });
+
+      const orch = new Orchestrator({
+        hub,
+        identityRegistry: registry,
+        backendRegistry: backends,
+        storage,
+        config
+      });
+
+      const workflow = new ReviewWorkflow(orch, hub);
+      await workflow.hydrate('owner/repo');
+
+      assert.ok(workflow._watched.has(42), 'PR #42 should be in _watched');
+      const tracking = workflow._watched.get(42);
+      assert.equal(tracking.lastReviewId, 101,
+        'should restore lastReviewId from CHANGES_REQUESTED review before feedback marker');
+    });
   });
 
   // ── Reap (HITL Timeout) ────────────────────────────────
