@@ -126,7 +126,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewLocalPolSuite() {
 
       assert.equal(wf._watched.has(42), false,
         'should evict — alive response confirmed unhealthy');
-      assert.equal(wf._evictedRounds.get(42), 1, 'should preserve round count');
+      assert.equal(wf._evictedRounds.get(42)?.rounds, 1, 'should preserve round count');
     });
 
     it('keeps local idle agent when alive response is healthy', async function healthyResponse() {

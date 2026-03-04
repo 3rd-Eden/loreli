@@ -88,7 +88,7 @@ describe('ReviewWorkflow', function reviewDemandSuite() {
         { number: 2, labels: [{ name: 'loreli:low-risk' }], head: 'agent/issue-2' }
       ];
       const wf = new ReviewWorkflow(stubOrch(), stubHub(prs));
-      wf._completed.add(2);
+      wf._completed.set(2, Date.now());
 
       const signal = await wf.demand('owner/repo');
       assert.equal(signal.workload, 1, 'completed PR should be excluded');

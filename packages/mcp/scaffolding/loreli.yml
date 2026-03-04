@@ -278,6 +278,36 @@ agents:
 #         anthropic: opus-4.6-thinking
 #         openai: gpt-5.1-codex-max
 
+# --- Classification ---
+classify:
+  # classify.model
+  # What: Model tier used for non-interactive classification prompts.
+  # Impact: Higher tiers may classify more accurately but cost more and respond slower.
+  # Signal: Misclassified pane states/feedback or excessive latency/cost.
+  # Change when: You want a different speed/accuracy trade-off for classification tasks.
+  model: fast
+
+  # classify.maxLines
+  # What: Max pane lines captured for classifier input.
+  # Impact: Higher values provide more context but increase token usage and prompt size.
+  # Signal: Classifier misses important terminal context (increase), or prompts are noisy/too large (decrease).
+  # Change when: Terminal-state classification needs more or less surrounding context.
+  maxLines: 100
+
+  # classify.timeout
+  # What: Timeout for non-interactive classifier calls.
+  # Impact: Higher values tolerate cold starts; lower values fail fast on stuck backends.
+  # Signal: Frequent classifier timeouts on healthy backends (increase), or long stalls waiting for dead ones (decrease).
+  # Change when: Your classifier backends are slower or faster than the default.
+  timeout: 30s
+
+  # classify.maxRetries
+  # What: Max consecutive classifier failures before the orchestrator gives up and escalates.
+  # Impact: Higher values are more tolerant of transient failures; lower values fail closed sooner.
+  # Signal: Temporary classifier hiccups cause unnecessary kills/escalations (increase), or repeated failures waste time (decrease).
+  # Change when: You need a stricter or more forgiving classifier failure budget.
+  maxRetries: 5
+
 # --- Trace capture ---
 trace:
   # trace.enabled

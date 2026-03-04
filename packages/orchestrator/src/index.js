@@ -800,7 +800,9 @@ export class Orchestrator extends EventEmitter {
    * Must be called after any action that changes the pane content
    * (sending keys, messages, etc.) to prevent `refresh()` from
    * misinterpreting the orchestrator's own output as agent activity
-   * on the next monitor cycle.
+   * on the next monitor cycle. The orchestrator also resets the
+   * stall timer here because a remediation attempt should buy the
+   * agent time to react before another nudge is sent.
    *
    * @param {string} name - Agent identity name.
    * @param {object} agent - Agent instance with a `capture()` method.
@@ -811,6 +813,7 @@ export class Orchestrator extends EventEmitter {
       const content = await agent.capture(50);
       const digest = createHash('md5').update(content ?? '').digest('hex');
       this._lastPaneHash.set(name, digest);
+      this._lastActivity.set(name, new Date().toISOString());
     } catch { /* capture can fail if pane died */ }
   }
 

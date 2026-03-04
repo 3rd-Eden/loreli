@@ -115,7 +115,7 @@ describe('ReviewWorkflow', function reviewEvictionPolSuite() {
 
       assert.equal(wf._watched.has(42), false,
         'should evict — proof-of-life request timed out with no response');
-      assert.equal(wf._evictedRounds.get(42), 1,
+      assert.equal(wf._evictedRounds.get(42)?.rounds, 1,
         'should preserve round count across eviction');
     });
 

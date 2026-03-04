@@ -37,6 +37,11 @@ describe('plan verdict trace', function planVerdictTrace() {
 
   it('verdict includes reasoning in the trace block when provided', async function verdictReasoning() {
     let commentPosted = null;
+    const backendRegistry = {
+      async oneshot() {
+        return '{"category":"documentation","confidence":0.77}';
+      }
+    };
     const hub = {
       discussion: async () => ({
         id: 'D_99', number: 99, title: 'Test Plan',
@@ -59,7 +64,7 @@ describe('plan verdict trace', function planVerdictTrace() {
       task: { type: 'review_discussion', discussion: 99, discussionId: 'D_99' }
     });
 
-    const ctx = { hub, storage, sessionId: sid, agentName: 'ratchet-0' };
+    const ctx = { hub, storage, sessionId: sid, agentName: 'ratchet-0', backendRegistry };
     const reasoning = 'The plan lacks concrete acceptance criteria for the edge case handling.';
     const result = await tools.plan.exec(
       { action: 'verdict', decision: 'changes-requested', comment: 'Needs more detail.', reasoning },

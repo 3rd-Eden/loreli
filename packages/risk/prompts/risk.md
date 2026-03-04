@@ -260,7 +260,7 @@ The destruction is completely disproportionate to the objective. A one-line typo
 ### File Changes
 
 {{#files}}
-- `{{filename}}` ({{status}}) +{{additions}} −{{deletions}}
+- `{{{filename}}}` ({{status}}) +{{additions}} −{{deletions}}
 {{/files}}
 
 ### Unified Diff

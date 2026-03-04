@@ -485,7 +485,10 @@ export default {
         if (args.decision === 'changes-requested') {
           try {
             const { classify } = await import('loreli/knowledge');
-            const { category, confidence } = classify(args.comment);
+            const { category, confidence } = await classify(args.comment, {
+              backends: ctx.backendRegistry ?? ctx.orchestrator?.backendRegistry,
+              config: ctx.config ?? ctx.orchestrator?.cfg
+            });
             if (confidence > 0) {
               const provider = agent.identity?.provider ?? 'unknown';
               feedbackTag = mark('feedback', {

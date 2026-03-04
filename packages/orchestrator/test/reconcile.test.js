@@ -195,7 +195,7 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorReconcileSuite
       assert.ok(reconciled.includes('dead-b'));
     });
 
-    it('survives alive() throwing', async function survivesAliveThrow() {
+    it('treats alive() throwing as a dead agent', async function survivesAliveThrow() {
       const orch = setup();
       const agent = fakeAgent({ name: 'errored-0', alive: true, state: 'working' });
       agent.alive = async function throwing() { throw new Error('tmux gone'); };
@@ -203,8 +203,8 @@ describe('Orchestrator', { concurrency: 1 }, function orchestratorReconcileSuite
 
       const reconciled = await orch.reconcile();
 
-      assert.ok(orch.agents.has('errored-0'), 'agent should remain when alive() throws');
-      assert.deepEqual(reconciled, [], 'should not reconcile when alive check fails');
+      assert.equal(orch.agents.has('errored-0'), false, 'agent should be removed when alive() throws');
+      assert.deepEqual(reconciled, ['errored-0'], 'should reconcile when alive() throws');
     });
 
     it('is idempotent when called multiple times', async function idempotent() {

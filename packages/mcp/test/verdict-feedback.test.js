@@ -33,6 +33,11 @@ describe('plan verdict feedback classification', function verdictFeedback() {
 
   it('embeds loreli:feedback marker in the verdict comment for changes-requested', async function feedbackMarker() {
     const posted = [];
+    const backendRegistry = {
+      async oneshot() {
+        return '{"category":"testing","confidence":0.82}';
+      }
+    };
     const hub = {
       discussion: async () => ({
         id: 'D_99', number: 99, title: 'Test Plan',
@@ -55,7 +60,7 @@ describe('plan verdict feedback classification', function verdictFeedback() {
       task: { type: 'review_discussion', discussion: 99, discussionId: 'D_99' }
     });
 
-    const ctx = { hub, storage, sessionId: sid, agentName: 'ratchet-0' };
+    const ctx = { hub, storage, sessionId: sid, agentName: 'ratchet-0', backendRegistry };
     const result = await tools.plan.exec(
       {
         action: 'verdict',
@@ -84,6 +89,11 @@ describe('plan verdict feedback classification', function verdictFeedback() {
 
   it('does not post feedback marker when verdict is approved', async function noMarkerOnApproval() {
     const posted = [];
+    const backendRegistry = {
+      async oneshot() {
+        return '{"category":"testing","confidence":0.82}';
+      }
+    };
     const hub = {
       discussion: async () => ({
         id: 'D_99', number: 99, title: 'Test Plan',
@@ -106,7 +116,7 @@ describe('plan verdict feedback classification', function verdictFeedback() {
       task: { type: 'review_discussion', discussion: 99, discussionId: 'D_99' }
     });
 
-    const ctx = { hub, storage, sessionId: sid, agentName: 'ratchet-0' };
+    const ctx = { hub, storage, sessionId: sid, agentName: 'ratchet-0', backendRegistry };
     await tools.plan.exec(
       { action: 'verdict', decision: 'approved', comment: 'Looks good.' },
       ctx

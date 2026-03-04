@@ -8,7 +8,8 @@
  */
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ReviewWorkflow } from '../src/index.js';
@@ -61,6 +62,56 @@ function claimAware(base) {
       };
     }
   };
+}
+
+/**
+ * Run a git command and return trimmed stdout.
+ *
+ * @param {string[]} args - Git arguments.
+ * @returns {string} Trimmed stdout.
+ */
+function git(args) {
+  return execFileSync('git', args, { encoding: 'utf8' }).trim();
+}
+
+/**
+ * Create a reviewer workspace backed by a local bare remote that contains
+ * the base branch and the PR head branch scan() expects to fetch.
+ *
+ * review.scan() now checks out the PR branch before dispatching so the
+ * reviewer sees the real diff in a git-backed workspace. These tests use
+ * fake hub data, so they must also create matching local git fixtures.
+ *
+ * @param {string} root - Temporary directory for the test.
+ * @param {string} name - Fixture name prefix.
+ * @param {string} head - PR branch name to push to origin.
+ * @param {string} [base='main'] - Base branch name.
+ * @returns {Promise<string>} Clone path for the reviewer workspace.
+ */
+async function reviewWorkspace(root, name, head, base = 'main') {
+  const bare = join(root, `${name}-remote.git`);
+  const setup = join(root, `${name}-setup`);
+  const clone = join(root, `${name}-clone`);
+
+  git(['init', '--bare', bare]);
+  git(['clone', bare, setup]);
+  git(['-C', setup, 'config', 'user.email', 'review-tests@example.com']);
+  git(['-C', setup, 'config', 'user.name', 'Review Tests']);
+
+  await writeFile(join(setup, 'README.md'), `${name} base\n`);
+  git(['-C', setup, 'add', '-A']);
+  git(['-C', setup, 'commit', '-m', 'initial']);
+  git(['-C', setup, 'branch', '-M', base]);
+  git(['-C', setup, 'push', 'origin', base]);
+
+  git(['-C', setup, 'checkout', '-b', head]);
+  await writeFile(join(setup, 'review-target.js'), `export const branch = ${JSON.stringify(head)};\n`);
+  git(['-C', setup, 'add', '-A']);
+  git(['-C', setup, 'commit', '-m', 'review target']);
+  git(['-C', setup, 'push', 'origin', head]);
+
+  git(['clone', '--single-branch', '--branch', base, bare, clone]);
+  return clone;
 }
 
 describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
@@ -179,10 +230,12 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       };
 
       const sent = [];
+      const reviewerCwd = await reviewWorkspace(tmpDir, 'single-side', `${action.identity.name}/issue-1`);
       const reviewer = {
         identity: { name: 'reviewer-0', provider: 'openai', faction: 'autobots', model: 'gpt-5.1-codex', labels: function labels() { return ['loreli']; } },
         role: 'reviewer',
         state: 'spawned',
+        cwd: reviewerCwd,
         async send(prompt) { sent.push(prompt); }
       };
 
@@ -203,15 +256,19 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'dispatches', `${action.identity.name}/issue-1`);
 
       const hub = claimAware({
         pulls: async () => [{ number: 42, head: `${action.identity.name}/issue-1`, base: 'main', title: 'Test PR', body: 'Closes #1' }],
         files: async () => [{ filename: 'test.js', status: 'added', additions: 10, deletions: 0 }]
       });
 
+      const dispatchConfig = new Config();
+      dispatchConfig.merge({ workflows: { risk: { skip: true } } });
+
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: backends, storage, config: dispatchConfig
       });
 
       await orch.spawn(action);
@@ -233,15 +290,19 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'tracked', `${action.identity.name}/issue-1`);
 
       const hub = claimAware({
         pulls: async () => [{ number: 42, head: `${action.identity.name}/issue-1`, base: 'main', title: 'Test', body: '' }],
         files: async () => []
       });
 
+      const trackedConfig = new Config();
+      trackedConfig.merge({ workflows: { risk: { skip: true } } });
+
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: backends, storage, config: trackedConfig
       });
 
       await orch.spawn(action);
@@ -263,15 +324,19 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'dormant', `${action.identity.name}/work`);
 
       const hub = claimAware({
         pulls: async () => [{ number: 55, head: `${action.identity.name}/work`, base: 'main', title: 'Test PR', body: 'Auto-created' }],
         files: async () => [{ filename: 'solution.js', status: 'added', additions: 5, deletions: 0 }]
       });
 
+      const dormantConfig = new Config();
+      dormantConfig.merge({ workflows: { risk: { skip: true } } });
+
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: backends, storage, config: dormantConfig
       });
 
       await orch.spawn(action);
@@ -298,15 +363,19 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'reassign', `${action.identity.name}/issue-1`);
 
       const hub = claimAware({
         pulls: async () => [{ number: 42, head: `${action.identity.name}/issue-1`, base: 'main', title: 'Test PR', body: 'Closes #1' }],
         files: async () => [{ filename: 'test.js', status: 'added', additions: 10, deletions: 0 }]
       });
 
+      const reassignConfig = new Config();
+      reassignConfig.merge({ workflows: { risk: { skip: true } } });
+
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: backends, storage, config: reassignConfig
       });
 
       await orch.spawn(action);
@@ -326,6 +395,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       // Step 3: Enlist a replacement reviewer (for scan to use)
       const replacement = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      replacement.cwd = await reviewWorkspace(tmpDir, 'reassign-replacement', `${action.identity.name}/issue-1`);
       await orch.spawn(replacement);
 
       // Step 4: scan() must detect the dead reviewer, untrack the PR,
@@ -347,6 +417,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'stalled', `${action.identity.name}/issue-5`);
 
       const hub = claimAware({
         pulls: async () => [{ number: 77, head: `${action.identity.name}/issue-5`, base: 'main', title: 'Test PR', body: 'Closes #5' }],
@@ -406,6 +477,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'low-risk', `${action.identity.name}/issue-1`);
 
       const hub = claimAware({
         pulls: async () => [{ number: 42, head: `${action.identity.name}/issue-1`, base: 'main', title: 'Test PR', body: '', labels: [] }],
@@ -438,6 +510,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'medium-risk', `${action.identity.name}/issue-1`);
 
       const hub = claimAware({
         pulls: async () => [{
@@ -476,6 +549,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'preserve-rounds', `${action.identity.name}/issue-8`);
 
       const hub = claimAware({
         pulls: async () => [{
@@ -553,6 +627,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'medium-risk', `${action.identity.name}/issue-1`);
       const { mark: mkr } = await import('loreli/marker');
 
       const riskBody = `${mkr('risk', { level: 'MEDIUM' })}\nSome concerns about scope.`;
@@ -638,15 +713,19 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'preserve-rounds', `${action.identity.name}/issue-8`);
 
       const hub = claimAware({
         pulls: async () => [{ number: 33, head: `${action.identity.name}/issue-8`, base: 'main', title: 'Test', body: '' }],
         files: async () => []
       });
 
+      const evictionConfig = new Config();
+      evictionConfig.merge({ workflows: { risk: { skip: true } } });
+
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: backends, storage, config: evictionConfig
       });
 
       await orch.spawn(action);
@@ -665,6 +744,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
       await orch.kill(reviewer.identity.name);
 
       const replacement = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      replacement.cwd = await reviewWorkspace(tmpDir, 'preserve-rounds-replacement', `${action.identity.name}/issue-8`);
       await orch.spawn(replacement);
 
       // Step 4: scan() should restore the round count from _evictedRounds
@@ -692,6 +772,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'completed-scan', `${action.identity.name}/issue-1`);
 
       const sent = [];
       action.send = async function send(prompt) { sent.push(prompt); };
@@ -1453,6 +1534,7 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
 
       const action = await createAgent(backends, registry, 'action', 'openai');
       const reviewer = await createAgent(backends, registry, 'reviewer', 'anthropic');
+      reviewer.cwd = await reviewWorkspace(tmpDir, 'completed-scan', `${action.identity.name}/work`);
 
       // Hub: PR is still open, approved, but merge fails with 405
       const hub = claimAware({
@@ -1468,9 +1550,12 @@ describe('ReviewWorkflow', { concurrency: 1 }, function reviewSuite() {
         as() { return { async comment() {} }; }
       });
 
+      const completedConfig = new Config();
+      completedConfig.merge({ workflows: { risk: { skip: true } } });
+
       const orch = new Orchestrator({
         hub, identityRegistry: registry,
-        backendRegistry: backends, storage, config
+        backendRegistry: backends, storage, config: completedConfig
       });
 
       await orch.spawn(action);
